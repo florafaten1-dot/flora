@@ -196,6 +196,19 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Search className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
 
+            {/* Direct WhatsApp Customer Service Button */}
+            <a
+              href="https://wa.me/966545672435?text=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7%D9%8B%20%D9%81%D9%84%D9%88%D8%B1%D8%A7%20%D9%81%D8%A7%D8%AA%D9%86%D8%8C%20%D8%A3%D9%88%D8%AF%20%D8%A7%D9%84%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D8%A8%D8%A7%D9%82%D8%A7%D8%AA%20%D8%A7%D9%84%D9%88%D8%B1%D8%AF%20%D9%88%D8%A7%D9%84%D9%87%D8%AF%D8%A7%D9%8A%D8%A7"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="تواصل مباشر عبر الواتساب: 0545672435"
+              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition flex items-center gap-1 text-xs font-bold shrink-0 cursor-pointer"
+              aria-label="محادثة واتساب مباشرة"
+            >
+              <Phone className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600" />
+              <span className="hidden sm:inline font-mono text-[11px]" dir="ltr">0545672435</span>
+            </a>
+
             {/* Tracking shortcut - Desktop only */}
             <button
               onClick={() => setCurrentTab('tracking')}

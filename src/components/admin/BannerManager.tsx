@@ -320,15 +320,15 @@ export const BannerManager: React.FC = () => {
           {/* Interval Seconds */}
           <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-1">
             <div className="flex justify-between items-center text-xs">
-              <span className="font-bold text-[#2D141E]">مدة الانتقال</span>
-              <span className="font-bold text-[#AD647D]">{bannerSliderSettings.intervalSeconds || 3} ثوانٍ</span>
+              <span className="font-bold text-[#2D141E]">مدة الانتقال التلقائي</span>
+              <span className="font-bold text-[#AD647D]">{bannerSliderSettings.intervalSeconds || 2} ثوانٍ</span>
             </div>
             <input
               type="range"
               min="2"
               max="8"
               step="1"
-              value={bannerSliderSettings.intervalSeconds || 3}
+              value={bannerSliderSettings.intervalSeconds || 2}
               onChange={(e) => updateBannerSliderSettings({ intervalSeconds: Number(e.target.value) })}
               className="w-full accent-[#AD647D] cursor-pointer"
             />
@@ -711,16 +711,26 @@ export const BannerManager: React.FC = () => {
 
                 {formData.linkType === 'product' && (
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">اختر المنتج</label>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                      اختر الباقة أو المنتج المرتبط بالصورة
+                    </label>
                     <select
                       value={formData.linkValue}
                       onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
                       className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
                     >
+                      <option value="">-- اختر الباقة أو الهدية من المتجر --</option>
                       {products.map((p) => (
-                        <option key={p.id} value={p.id}>{p.name} ({p.price} ر.س)</option>
+                        <option key={p.id} value={p.id}>
+                          🌸 {p.name} — {p.salePrice ? `${p.salePrice} ر.س (تخفيض)` : `${p.price} ر.س`}
+                        </option>
                       ))}
                     </select>
+                    {products.length === 0 && (
+                      <span className="text-[10px] text-amber-600 block mt-1">
+                        لا توجد منتجات مسجلة حالياً بالمتجر، يرجى إضافة باقات أولاً.
+                      </span>
+                    )}
                   </div>
                 )}
 

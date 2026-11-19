@@ -125,15 +125,22 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
       </div>
 
       {/* Occasion Products Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
-        {displayProducts.map((prod) => (
-          <ProductCard
-            key={prod.id}
-            product={prod}
-            onOpenDetails={onOpenProductDetails}
-          />
-        ))}
-      </div>
+      {displayProducts.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 text-center text-gray-400 max-w-md mx-auto space-y-1.5 shadow-xs">
+          <p className="text-xs font-bold text-[#2D141E]">لا توجد باقات معروضة لهذه المناسبة حالياً</p>
+          <p className="text-[11px] text-gray-400">يمكنك تصفح باقي المناسبات أو طلب تنسيق خاص عبر خدمة العملاء.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
+          {displayProducts.map((prod) => (
+            <ProductCard
+              key={prod.id}
+              product={prod}
+              onOpenDetails={onOpenProductDetails}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 };

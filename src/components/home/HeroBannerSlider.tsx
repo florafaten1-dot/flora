@@ -69,7 +69,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
       return;
     }
 
-    const intervalTime = Math.max(2, bannerSliderSettings.intervalSeconds || 3) * 1000;
+    const intervalTime = Math.max(2, bannerSliderSettings.intervalSeconds || 2) * 1000;
     const timer = setInterval(() => {
       goToNext();
     }, intervalTime);

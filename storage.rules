@@ -18,15 +18,70 @@ service firebase.storage {
       );
     }
 
-    // Public Assets (Product images, Banners, Categories, Logo)
-    // 1. Read: Public read so all storefront visitors can see flowers & banners
-    // 2. Upload / Delete: Only Super Admin and authorized Store Staff
-    // 3. Safety checks: Allowed image MIME types only (JPEG, PNG, WebP) and maximum 10MB per file
-    match /{allPaths=**} {
+    // Validation for image uploads: allowed MIME types only and file size limit
+    function isValidImage(maxSizeMB) {
+      return request.resource.size <= maxSizeMB * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp|svg\\+xml)');
+    }
+
+    // ========================================================
+    // 1. Public Store Assets (Strictly scoped image paths)
+    // - Read: Public read for storefront display
+    // - Upload / Delete: Only authorized Staff and Super Admin
+    // - Validation: Max 5MB (Banners 10MB), image MIME types only
+    // ========================================================
+    match /products/{fileName} {
       allow read: if true;
-      allow write: if isStaff() &&
-        request.resource.size < 10 * 1024 * 1024 &&
-        request.resource.contentType.matches('image/(jpeg|png|webp|svg\\+xml|gif)');
+      allow write: if isStaff() && isValidImage(5);
+    }
+
+    match /categories/{fileName} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(5);
+    }
+
+    match /banners/{fileName} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(10);
+    }
+
+    match /branding/{fileName} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(5);
+    }
+
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(5);
+    }
+
+    // ========================================================
+    // 2. User Private Uploads (Profile photos)
+    // - Read: Only the authenticated profile owner or Staff
+    // - Write: Only the owner, max 3MB, image MIME type only
+    // ========================================================
+    match /users/{userId}/{fileName} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isStaff());
+      allow write: if isAuthenticated() && request.auth.uid == userId && isValidImage(3);
+    }
+
+    // ========================================================
+    // 3. Private Orders & Receipts
+    // - Read / Write: Strictly Staff only (NEVER public)
+    // ========================================================
+    match /orders/{orderId}/{fileName} {
+      allow read, write: if isStaff();
+    }
+
+    match /receipts/{fileName} {
+      allow read, write: if isStaff();
+    }
+
+    // ========================================================
+    // 4. Default Deny for all other paths
+    // ========================================================
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

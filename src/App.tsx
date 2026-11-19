@@ -50,10 +50,67 @@ const MainAppContent: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // Handle Deep Linking for Products via URL (?product=ID or #/product/ID)
+  React.useEffect(() => {
+    if (loadingData || products.length === 0) return;
+
+    const parseProductFromUrl = () => {
+      try {
+        const urlParams = new URLSearchParams(window.location.search);
+        const productFromQuery = urlParams.get('product');
+
+        let productFromHash: string | null = null;
+        if (window.location.hash.includes('/product/')) {
+          const parts = window.location.hash.split('/product/');
+          if (parts[1]) {
+            productFromHash = parts[1].split('?')[0].split('&')[0];
+          }
+        }
+
+        const targetId = productFromQuery || productFromHash;
+        if (targetId) {
+          const matchedProduct = products.find(p => p.id === targetId);
+          if (matchedProduct) {
+            setSelectedProductForModal(matchedProduct);
+          }
+        }
+      } catch (e) {
+        console.warn('URL parsing error:', e);
+      }
+    };
+
+    parseProductFromUrl();
+
+    // Listen to popstate for back/forward navigation
+    window.addEventListener('popstate', parseProductFromUrl);
+    return () => window.removeEventListener('popstate', parseProductFromUrl);
+  }, [loadingData, products]);
+
+  // Sync URL when a product modal opens or closes
+  const handleOpenProduct = (product: Product) => {
+    setSelectedProductForModal(product);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('product', product.id);
+      window.history.pushState({ productId: product.id }, '', url.toString());
+    } catch (e) {}
+  };
+
+  const handleCloseProductModal = () => {
+    setSelectedProductForModal(null);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('product')) {
+        url.searchParams.delete('product');
+        window.history.pushState({}, '', url.toString());
+      }
+    } catch (e) {}
+  };
+
   const handleSelectProduct = (productId: string) => {
     const found = products.find(p => p.id === productId);
     if (found) {
-      setSelectedProductForModal(found);
+      handleOpenProduct(found);
     }
   };
 
@@ -67,7 +124,7 @@ const MainAppContent: React.FC = () => {
       return (
         <HomeView
           onNavigate={handleNavigate}
-          onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+          onOpenProductDetails={handleOpenProduct}
         />
       );
     }
@@ -75,7 +132,7 @@ const MainAppContent: React.FC = () => {
     if (currentTab === 'products') {
       return (
         <ProductsCatalogView
-          onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+          onOpenProductDetails={handleOpenProduct}
         />
       );
     }
@@ -85,7 +142,7 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialCategory={slug}
-          onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+          onOpenProductDetails={handleOpenProduct}
         />
       );
     }
@@ -94,7 +151,7 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialCategory={currentTab}
-          onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+          onOpenProductDetails={handleOpenProduct}
         />
       );
     }
@@ -107,7 +164,7 @@ const MainAppContent: React.FC = () => {
       return (
         <WishlistView
           onNavigate={handleNavigate}
-          onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+          onOpenProductDetails={handleOpenProduct}
         />
       );
     }
@@ -234,7 +291,7 @@ const MainAppContent: React.FC = () => {
       {selectedProductForModal && (
         <ProductModal
           product={selectedProductForModal}
-          onClose={() => setSelectedProductForModal(null)}
+          onClose={handleCloseProductModal}
           onOpenCart={() => setIsCartOpen(true)}
         />
       )}

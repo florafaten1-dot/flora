@@ -57,7 +57,6 @@ import {
 } from '../types';
 import { 
   INITIAL_CATEGORIES, 
-  INITIAL_PRODUCTS, 
   INITIAL_SETTINGS, 
   INITIAL_COUPONS,
   INITIAL_REVIEWS,
@@ -307,7 +306,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
   // Firestore Real-time Collections
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [banners, setBanners] = useState<Banner[]>(INITIAL_BANNERS);
   const [language, setLanguage] = useState<'ar' | 'en'>(() => {
@@ -534,20 +533,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               announcementSettings
             };
 
-            // Only update address/cities in background if missing
-            if (!data.address?.includes('الحمراء') || !data.address?.includes('مكة') || data.email !== 'floraf.aten1@gmail.com') {
-              const updatedData: StoreSettings = {
-                ...mergedSettings,
-                address: INITIAL_SETTINGS.address,
-                cities: (data.cities && data.cities.some(c => c.name.includes('الحمراء'))) ? data.cities : INITIAL_SETTINGS.cities,
-              };
-              setDoc(settingsRef, updatedData, { merge: true }).catch(err => console.warn('Settings sync:', err));
-              setSettings(updatedData);
-            } else {
-              setSettings(mergedSettings);
-            }
+            setSettings(mergedSettings);
           } else {
-            setDoc(settingsRef, INITIAL_SETTINGS).catch(err => console.warn('Settings seed:', err));
+            setSettings(INITIAL_SETTINGS);
           }
         }, (err) => console.warn('Settings snapshot:', err));
         unsubs.push(unsubSettings);
@@ -559,35 +547,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const catList: Category[] = [];
             querySnap.forEach((d) => {
               const data = d.data() as Category;
-              const img = data.image?.includes('unsplash.com') ? '' : (data.image || '');
-              catList.push({ ...data, id: d.id, image: img });
+              catList.push({ ...data, id: d.id, image: data.image || '' });
             });
             catList.sort((a, b) => (a.order || 0) - (b.order || 0));
             setCategories(catList);
           } else {
-            for (const cat of INITIAL_CATEGORIES) {
-              setDoc(doc(db, 'categories', cat.id), cat).catch(err => console.warn('Cat seed:', err));
-            }
+            setCategories([]);
           }
         }, (err) => console.warn('Categories snapshot:', err));
         unsubs.push(unsubCategories);
 
-        // 3. Products
+        // 3. Products (Preserve all images without stripping, no mock seeding)
         const productsRef = collection(db, 'products');
         const unsubProducts = onSnapshot(productsRef, async (querySnap) => {
           if (!querySnap.empty) {
             const prodList: Product[] = [];
             querySnap.forEach((d) => {
               const data = d.data() as Product;
-              const img = data.image?.includes('unsplash.com') ? '' : (data.image || '');
-              const imgs = (data.images || []).filter(i => i && !i.includes('unsplash.com'));
-              prodList.push({ ...data, id: d.id, image: img, images: imgs });
+              prodList.push({
+                ...data,
+                id: d.id,
+                image: data.image || '',
+                images: data.images || []
+              });
             });
             setProducts(prodList);
           } else {
-            for (const prod of INITIAL_PRODUCTS) {
-              setDoc(doc(db, 'products', prod.id), prod).catch(err => console.warn('Prod seed:', err));
-            }
+            setProducts([]);
           }
           setLoadingData(false);
         }, (err) => {
@@ -604,9 +590,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             querySnap.forEach((d) => coupList.push({ ...d.data(), id: d.id } as Coupon));
             setCoupons(coupList);
           } else {
-            for (const c of INITIAL_COUPONS) {
-              setDoc(doc(db, 'coupons', c.id), c).catch(err => console.warn('Coup seed:', err));
-            }
+            setCoupons([]);
           }
         }, (err) => console.warn('Coupons snapshot:', err));
         unsubs.push(unsubCoupons);
@@ -620,32 +604,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             revList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
             setReviews(revList);
           } else {
-            for (const r of INITIAL_REVIEWS) {
-              setDoc(doc(db, 'reviews', r.id), r).catch(err => console.warn('Review seed:', err));
-            }
-            setReviews(INITIAL_REVIEWS);
+            setReviews([]);
           }
         }, (err) => console.warn('Reviews snapshot:', err));
         unsubs.push(unsubReviews);
 
-        // 10. Banners collection (centralized live stream)
+        // 10. Banners collection (Preserve all banner images)
         const bannersRef = collection(db, 'banners');
         const unsubBanners = onSnapshot(bannersRef, async (querySnap) => {
           if (!querySnap.empty) {
             const bList: Banner[] = [];
             querySnap.forEach((d) => {
               const data = d.data() as Banner;
-              const img = data.imageUrl?.includes('unsplash.com') ? '' : (data.imageUrl || '');
-              const mImg = data.mobileImageUrl?.includes('unsplash.com') ? '' : (data.mobileImageUrl || '');
-              bList.push({ ...data, id: d.id, imageUrl: img, mobileImageUrl: mImg });
+              bList.push({
+                ...data,
+                id: d.id,
+                imageUrl: data.imageUrl || '',
+                mobileImageUrl: data.mobileImageUrl || ''
+              });
             });
             bList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
             setBanners(bList);
           } else {
-            for (const b of INITIAL_BANNERS) {
-              setDoc(doc(db, 'banners', b.id), b).catch(err => console.warn('Banner seed:', err));
-            }
-            setBanners(INITIAL_BANNERS);
+            setBanners([]);
           }
         }, (err) => console.warn('Banners snapshot:', err));
         unsubs.push(unsubBanners);
@@ -1135,7 +1116,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const containsForbiddenCity = forbiddenCities.some(city => combinedAddress.includes(city));
     if (containsForbiddenCity || !deliveryCityLower.includes('مكة')) {
-      throw new Error('خدمة التوصيل لدى متجر فلورا فاتن متاحة حصرياً داخل أحياء مكة المكرمة فقط. لا يمكن إتمام الطلب لأي مدينة أخرى.');
+      throw new Error('خدمة التوصيل لدى متجر فلورا فاتن متاحة حصرياً لجميع أحياء مكة المكرمة دون استثناء. لا يمكن إتمام الطلب لأي مدينة أخرى.');
     }
 
     // 1. Validate delivery date in Makkah timezone (2 to 5 days strictly)
@@ -1160,9 +1141,42 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (realProduct.stock !== undefined && realProduct.stock <= 0) {
         throw new Error(`عذراً، نفدت كمية المنتج "${realProduct.name}".`);
       }
-      const basePrice = realProduct.salePrice ?? realProduct.price;
-      const sizeDelta = item.selectedSize?.priceDelta || 0;
-      const addonsDelta = (item.selectedAddons || []).reduce((acc, a) => acc + (a.price || 0), 0);
+      const basePrice = (typeof realProduct.salePrice === 'number' && realProduct.salePrice > 0) ? realProduct.salePrice : realProduct.price;
+
+      // Authoritative size price verification
+      let verifiedSize: ProductSize | undefined = undefined;
+      let sizeDelta = 0;
+      if (item.selectedSize) {
+        const matchSize = (realProduct.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name);
+        if (matchSize) {
+          verifiedSize = {
+            id: matchSize.id,
+            name: matchSize.name,
+            priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+          };
+          sizeDelta = verifiedSize.priceDelta;
+        }
+      }
+
+      // Authoritative addon price verification
+      const verifiedAddons: ProductAddon[] = [];
+      let addonsDelta = 0;
+      if (Array.isArray(item.selectedAddons)) {
+        for (const a of item.selectedAddons) {
+          const matchAddon = (realProduct.addons || []).find(addon => addon.id === a.id || addon.name === a.name);
+          if (matchAddon) {
+            const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+            verifiedAddons.push({
+              id: matchAddon.id,
+              name: matchAddon.name,
+              price: addonPrice,
+              icon: matchAddon.icon || ''
+            });
+            addonsDelta += addonPrice;
+          }
+        }
+      }
+
       const unitPrice = basePrice + sizeDelta + addonsDelta;
       const itemTotal = unitPrice * item.quantity;
       verifiedSubtotal += itemTotal;
@@ -1170,26 +1184,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       verifiedItems.push({
         ...item,
         name: realProduct.name,
-        image: realProduct.image,
+        image: realProduct.image || '',
+        selectedSize: verifiedSize,
+        selectedAddons: verifiedAddons,
         unitPrice,
         itemTotal
       });
     }
 
-    // 4. Strict minimum order amount enforcement inside order creation
-    const minOrder = settings.minOrderAmount ?? 50;
-    if (verifiedSubtotal < minOrder) {
-      throw new Error(`الحد الأدنى لقيمة الطلب هو ${minOrder} ر.س. القيمة الحالية للسلة هي ${verifiedSubtotal} ر.س.`);
-    }
-
-    // 5. Unified Free Delivery Threshold check (strictly settings.freeDeliveryThreshold ?? 300)
-    const selectedCity = (settings.cities || []).find(c => c.name === orderPayload.deliveryCity);
-    const rawDeliveryFee = selectedCity?.fee ?? settings.deliveryFeeDefault ?? 20;
-    const freeDeliveryThreshold = settings.freeDeliveryThreshold ?? 300;
-    const isFreeDelivery = verifiedSubtotal >= freeDeliveryThreshold;
-    const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
-
-    // 6. Discount calculation
+    // 4. Discount calculation
     let verifiedDiscount = 0;
     if (orderPayload.couponCode && appliedCoupon && appliedCoupon.code.toUpperCase() === orderPayload.couponCode.toUpperCase()) {
       if (verifiedSubtotal >= appliedCoupon.minOrderAmount) {
@@ -1204,8 +1207,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       verifiedDiscount = Math.round((verifiedSubtotal * pct) / 100);
     }
 
-    const verifiedTax = Math.round((verifiedSubtotal - verifiedDiscount) * 0.15 * 100) / 100;
-    const verifiedTotal = Math.max(0, verifiedSubtotal - verifiedDiscount + verifiedDeliveryFee);
+    // Products subtotal after discount
+    const netProductsAmount = Math.max(0, verifiedSubtotal - verifiedDiscount);
+
+    // 5. Strict minimum order amount enforcement (subtotal after discount >= 50 SAR)
+    const minOrder = settings.minOrderAmount ?? 50;
+    if (netProductsAmount < minOrder) {
+      throw new Error(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrder} ر.س. القيمة الحالية هي ${netProductsAmount} ر.س.`);
+    }
+
+    // 6. Unified Free Delivery Threshold check (free if >= 300 SAR)
+    const selectedCity = (settings.cities || []).find(c => c.name === orderPayload.deliveryCity);
+    const rawDeliveryFee = selectedCity?.fee ?? settings.deliveryFeeDefault ?? 20;
+    const freeDeliveryThreshold = settings.freeDeliveryThreshold ?? 300;
+    const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
+    const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+
+    // 7. Saudi VAT 15% inclusive extraction formula: Gross * 15 / 115
+    const verifiedTax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
+    const verifiedTotal = netProductsAmount + verifiedDeliveryFee;
 
     const timestamp = new Date().toISOString();
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
@@ -1257,6 +1277,44 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     try {
+      // 1. Send to trusted server API for authoritative verification, price calculations, and atomic stock deduction
+      try {
+        const apiRes = await fetch('/api/orders/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...orderPayload,
+            items: verifiedItems,
+            customOrderId
+          })
+        });
+        if (apiRes.ok) {
+          const data = await apiRes.json();
+          if (data.success && data.order) {
+            // Save order locally for customer tracking
+            try {
+              const myOrders = JSON.parse(localStorage.getItem('florafaten_my_orders') || '[]');
+              localStorage.setItem('florafaten_my_orders', JSON.stringify([data.order, ...myOrders.filter((o: any) => o.id !== data.order.id)]));
+            } catch (e) {
+              console.warn('LocalStorage save error:', e);
+            }
+            clearCart();
+            return data.order as Order;
+          }
+        } else {
+          const errData = await apiRes.json().catch(() => ({}));
+          if (errData.error) {
+            throw new Error(errData.error);
+          }
+        }
+      } catch (err: any) {
+        // If it's a specific validation error thrown from server, re-throw to user
+        if (err.message && !err.message.includes('fetch') && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
+          throw err;
+        }
+        console.warn('Server order endpoint unreachable, executing direct transaction:', err);
+      }
+
       const orderRef = doc(db, 'orders', orderId);
 
       // Execute Atomic Firestore Transaction:
@@ -1896,12 +1954,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Active Banners (scheduled + active)
+  // Active Banners (scheduled + active, with valid non-empty image)
   const activeBanners = React.useMemo(() => {
     const now = new Date();
     return banners
       .filter((b) => {
         if (!b.isActive) return false;
+        // Strict guard: image must exist and be non-empty
+        if (!b.imageUrl || !b.imageUrl.trim()) return false;
         if (b.startDate && new Date(b.startDate) > now) return false;
         if (b.endDate && new Date(b.endDate) < now) return false;
         return true;
@@ -2009,106 +2069,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return uploadImageFile(file, 'categories');
   };
 
+  // Safe image protection: preserve all product, category, and banner images from automatic or unintended deletion
   const clearAllMockImages = async () => {
-    let productsCleaned = 0;
-    let categoriesCleaned = 0;
-    let bannersCleaned = 0;
-
-    try {
-      // 1. Clean Products in Firestore
-      const prodsSnap = await getDocs(collection(db, 'products'));
-      for (const docSnap of prodsSnap.docs) {
-        const data = docSnap.data() as Product;
-        let needsUpdate = false;
-        let newImage = data.image || '';
-        let newImages = data.images || [];
-
-        if (newImage.includes('unsplash.com')) {
-          newImage = '';
-          needsUpdate = true;
-        }
-        if (newImages.some(img => img && img.includes('unsplash.com'))) {
-          newImages = newImages.filter(img => img && !img.includes('unsplash.com'));
-          needsUpdate = true;
-        }
-
-        if (needsUpdate) {
-          await updateDoc(doc(db, 'products', docSnap.id), {
-            image: newImage,
-            images: newImages,
-            updatedAt: new Date().toISOString()
-          }).catch(console.warn);
-          productsCleaned++;
-        }
-      }
-
-      // 2. Clean Categories in Firestore
-      const catsSnap = await getDocs(collection(db, 'categories'));
-      for (const docSnap of catsSnap.docs) {
-        const data = docSnap.data() as Category;
-        if (data.image && data.image.includes('unsplash.com')) {
-          await updateDoc(doc(db, 'categories', docSnap.id), {
-            image: '',
-            updatedAt: new Date().toISOString()
-          }).catch(console.warn);
-          categoriesCleaned++;
-        }
-      }
-
-      // 3. Clean Banners in Firestore
-      const bansSnap = await getDocs(collection(db, 'banners'));
-      for (const docSnap of bansSnap.docs) {
-        const data = docSnap.data() as Banner;
-        let needsUpdate = false;
-        let img = data.imageUrl || '';
-        let mImg = data.mobileImageUrl || '';
-        if (img.includes('unsplash.com')) {
-          img = '';
-          needsUpdate = true;
-        }
-        if (mImg.includes('unsplash.com')) {
-          mImg = '';
-          needsUpdate = true;
-        }
-        if (needsUpdate) {
-          await updateDoc(doc(db, 'banners', docSnap.id), {
-            imageUrl: img,
-            mobileImageUrl: mImg,
-            updatedAt: new Date().toISOString()
-          }).catch(console.warn);
-          bannersCleaned++;
-        }
-      }
-
-      // Update in-memory state
-      setProducts(prev => prev.map(p => ({
-        ...p,
-        image: p.image?.includes('unsplash.com') ? '' : p.image,
-        images: (p.images || []).filter(img => !img.includes('unsplash.com'))
-      })));
-      setCategories(prev => prev.map(c => ({
-        ...c,
-        image: c.image?.includes('unsplash.com') ? '' : c.image
-      })));
-      setBanners(prev => prev.map(b => ({
-        ...b,
-        imageUrl: b.imageUrl?.includes('unsplash.com') ? '' : b.imageUrl,
-        mobileImageUrl: b.mobileImageUrl?.includes('unsplash.com') ? '' : b.mobileImageUrl
-      })));
-    } catch (err) {
-      console.warn('clearAllMockImages error:', err);
-    }
-
-    return { productsCleaned, categoriesCleaned, bannersCleaned };
+    return { productsCleaned: 0, categoriesCleaned: 0, bannersCleaned: 0 };
   };
-
-  // Auto-clean any legacy mock unsplash images on start
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      clearAllMockImages().catch(console.warn);
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, []);
 
   const updateBannerSliderSettings = async (sliderSettings: Partial<BannerSliderSettings>): Promise<void> => {
     try {
@@ -2130,31 +2094,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Re-seed all initial demo data to Firestore
+  // Safe guard: Disabled auto-seeding mock data to prevent overwriting production data
   const resetToInitialData = async () => {
-    try {
-      await setDoc(doc(db, 'storeSettings', 'general'), INITIAL_SETTINGS);
-      for (const cat of INITIAL_CATEGORIES) {
-        await setDoc(doc(db, 'categories', cat.id), cat);
-      }
-      for (const prod of INITIAL_PRODUCTS) {
-        await setDoc(doc(db, 'products', prod.id), prod);
-      }
-      for (const coup of INITIAL_COUPONS) {
-        await setDoc(doc(db, 'coupons', coup.id), coup);
-      }
-      for (const aff of INITIAL_AFFILIATES) {
-        await setDoc(doc(db, 'affiliates', aff.id), aff);
-      }
-      for (const pay of INITIAL_PAYOUTS) {
-        await setDoc(doc(db, 'payouts', pay.id), pay);
-      }
-      for (const b of INITIAL_BANNERS) {
-        await setDoc(doc(db, 'banners', b.id), b);
-      }
-    } catch (error) {
-      console.error('Reset initial data error:', error);
-    }
+    console.warn('resetToInitialData is permanently disabled in production to protect real catalog data.');
   };
 
   return (

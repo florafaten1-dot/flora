@@ -243,15 +243,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6">
-          {bestSellerProducts.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              onOpenDetails={onOpenProductDetails}
-            />
-          ))}
-        </div>
+        {bestSellerProducts.length === 0 ? (
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 sm:p-12 text-center text-gray-500 max-w-md mx-auto space-y-2 shadow-xs">
+            <Flower2 className="w-8 h-8 text-[#AD647D] mx-auto opacity-60" />
+            <h4 className="text-sm font-bold text-[#2D141E]">لا توجد باقات معروضة حاليًا</h4>
+            <p className="text-xs text-gray-400">سيتم إضافة باقات جديدة وتنسيقات ملكية قريباً من قبل إدارة المتجر.</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6">
+            {bestSellerProducts.map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                onOpenDetails={onOpenProductDetails}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 4. GIFTS BY OCCASION (Real products categorized into 8 core occasions) */}

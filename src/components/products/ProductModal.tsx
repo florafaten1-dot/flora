@@ -17,7 +17,10 @@ import {
   User as UserIcon,
   Clock,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Share2,
+  Copy,
+  MessageCircle
 } from 'lucide-react';
 import { Product, ProductSize, ProductAddon, ProductReview } from '../../types';
 import { useStore } from '../../context/StoreContext';
@@ -68,6 +71,64 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const [giftCardMessage, setGiftCardMessage] = useState('');
   const [recipientName, setRecipientName] = useState('');
   const [addedSuccess, setAddedSuccess] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  // Generate clean persistent product URL
+  const getProductShareUrl = () => {
+    try {
+      const baseUrl = window.location.origin + window.location.pathname;
+      return `${baseUrl}?product=${encodeURIComponent(liveProduct.id)}`;
+    } catch (e) {
+      return `https://www.florafaten.store/?product=${encodeURIComponent(liveProduct.id)}`;
+    }
+  };
+
+  const handleShareProduct = async () => {
+    const shareUrl = getProductShareUrl();
+    const currentPrice = liveProduct.salePrice || liveProduct.price;
+    const shareTitle = `${liveProduct.name} | متجر Flora Faten`;
+    const shareText = `شاهد باقة "${liveProduct.name}" بسعر ${currentPrice} ر.س من بوتيك فلورا فاتن بمكة المكرمة 🌸✨`;
+
+    // 1. Try Native Web Share API (Mobile / Modern Browsers)
+    if (navigator.share && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: shareUrl
+        });
+        return;
+      } catch (err: any) {
+        // User cancelled or aborted sharing dialog
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    // 2. Fallback to Clipboard copy
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const tempInput = document.createElement('textarea');
+        tempInput.value = shareUrl;
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 3000);
+    } catch (err) {
+      console.warn('Failed to copy share link:', err);
+    }
+  };
+
+  const handleShareWhatsApp = () => {
+    const shareUrl = getProductShareUrl();
+    const currentPrice = liveProduct.salePrice || liveProduct.price;
+    const text = `🌸 مرحباً، شاهدت باقة "${liveProduct.name}" بسعر ${currentPrice} ر.س في متجر فلورا فاتن:\n${shareUrl}`;
+    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  };
 
   // Reset variation state when product changes
   useEffect(() => {
@@ -75,6 +136,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     setSelectedSize(liveProduct.sizes && liveProduct.sizes.length > 0 ? liveProduct.sizes[0] : undefined);
     setSelectedAddons([]);
     setQuantity(1);
+    setCopiedLink(false);
     setGiftCardMessage('');
     setRecipientName('');
     setActiveTab('details');
@@ -216,14 +278,41 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/60 backdrop-blur-xs overflow-y-auto animate-fadeIn">
       <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-[#F8DDE6] overflow-hidden my-8 max-h-[92vh] flex flex-col md:flex-row">
         
-        {/* Close Button */}
-        <button
-          onClick={onClose}
-          className="absolute top-4 left-4 z-20 w-10 h-10 rounded-full bg-white/90 text-[#AD647D] hover:bg-[#F8DDE6] transition flex items-center justify-center shadow-md cursor-pointer"
-          aria-label="إغلاق"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        {/* Action Buttons: Close & Share */}
+        <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
+          {/* Share Product Button */}
+          <div className="relative">
+            <button
+              onClick={() => handleShareProduct()}
+              className="w-10 h-10 rounded-full bg-white/95 text-[#AD647D] hover:bg-[#FFF0F4] border border-[#F8DDE6] transition flex items-center justify-center shadow-md cursor-pointer group"
+              title="مشاركة رابط الباقة"
+              aria-label="مشاركة المنتج"
+            >
+              {copiedLink ? (
+                <Check className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <Share2 className="w-4 h-4 group-hover:scale-110 transition-transform" />
+              )}
+            </button>
+
+            {/* Quick Share Notification Popup */}
+            {copiedLink && (
+              <div className="absolute top-12 left-0 bg-[#2D141E] text-white text-[11px] font-bold px-3 py-1.5 rounded-xl shadow-xl whitespace-nowrap animate-fadeIn z-30 flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span>تم نسخ رابط المنتج بنجاح!</span>
+              </div>
+            )}
+          </div>
+
+          {/* Close Button */}
+          <button
+            onClick={onClose}
+            className="w-10 h-10 rounded-full bg-white/95 text-[#AD647D] hover:bg-[#F8DDE6] border border-[#F8DDE6] transition flex items-center justify-center shadow-md cursor-pointer"
+            aria-label="إغلاق"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
         {/* Left Column: Image Gallery & Badges */}
         <div className="w-full md:w-1/2 bg-[#FFF9FA] p-5 sm:p-6 flex flex-col justify-between relative border-b md:border-b-0 md:border-l border-[#F8DDE6]">
@@ -355,9 +444,34 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               </button>
             </div>
 
-            <h2 className="text-xl font-bold text-[#2D141E] mt-1 font-serif-lux">
-              {liveProduct.name}
-            </h2>
+            <div className="flex items-center justify-between gap-3 mt-1 flex-wrap">
+              <h2 className="text-xl font-bold text-[#2D141E] font-serif-lux flex-1 min-w-[200px]">
+                {liveProduct.name}
+              </h2>
+
+              {/* Share Actions Strip */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleShareWhatsApp}
+                  className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                  title="مشاركة عبر الواتساب"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>واتساب</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShareProduct}
+                  className="px-2.5 py-1 rounded-full bg-[#FFF0F4] text-[#AD647D] hover:bg-[#F8DDE6] border border-[#F8DDE6] text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                  title="مشاركة أو نسخ الرابط"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5" />}
+                  <span>{copiedLink ? 'تم النسخ!' : 'مشاركة'}</span>
+                </button>
+              </div>
+            </div>
 
             {/* Navigation Tabs (Details vs Reviews) */}
             <div className="flex border-b border-[#F8DDE6] mt-4 gap-2">

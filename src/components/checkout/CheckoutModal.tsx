@@ -111,9 +111,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Calculations
   const selectedCityObj = activeCities.find(c => c.name === deliveryCity);
-  const rawDeliveryFee = selectedCityObj?.fee ?? settings.deliveryFeeDefault ?? 25;
-  const isFreeDelivery = cartSubtotal >= (settings.freeDeliveryThreshold ?? 300);
-  const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+  const rawDeliveryFee = selectedCityObj?.fee ?? settings.deliveryFeeDefault ?? 20;
 
   let discountAmount = 0;
   if (appliedCoupon) {
@@ -124,8 +122,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   }
 
-  const tax = Math.round((cartSubtotal - discountAmount) * 0.15 * 100) / 100; // 15% VAT included in calculation or displayed
-  const total = Math.max(0, cartSubtotal - discountAmount + deliveryFee);
+  const netProductsAmount = Math.max(0, cartSubtotal - discountAmount);
+  const isFreeDelivery = netProductsAmount >= (settings.freeDeliveryThreshold ?? 300);
+  const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+
+  // Saudi 15% VAT included in gross price: extracted as Gross * 15 / 115
+  const tax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
+  const total = netProductsAmount + deliveryFee;
 
   const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,10 +144,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setErrorMessage('يرجى إدخال الحي والعنوان التفصيلي للتوصيل داخل مكة المكرمة');
         return;
       }
-      const forbiddenCities = ['جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر', 'jeddah', 'riyadh', 'dammam'];
+      const forbiddenCities = [
+        'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
+        'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
+        'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
+      ];
       const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
       if (forbiddenCities.some(c => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
-        setErrorMessage('عذراً، خدمة التوصيل متاحة حصرياً داخل أحياء مكة المكرمة فقط. لا نقبل طلبات خارج مكة.');
+        setErrorMessage('عذراً، خدمة التوصيل متاحة حصرياً لجميع أحياء مكة المكرمة دون استثناء. لا نقبل طلبات خارج مكة.');
         return;
       }
       setStep(3);
@@ -155,15 +162,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (isSubmitting) return; // Prevent duplicate order creation on double-click
     setErrorMessage(null);
 
-    // Validate minimum order amount
+    // Validate minimum order amount after discount
     const minAmount = settings.minOrderAmount || 50;
-    if (cartSubtotal < minAmount) {
-      setErrorMessage(`الحد الأدنى لقيمة الطلب هو ${minAmount} ر.س.`);
+    if (netProductsAmount < minAmount) {
+      setErrorMessage(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minAmount} ر.س.`);
       return;
     }
 
     // Verify Makkah delivery zone
-    const forbiddenCities = ['جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر', 'jeddah', 'riyadh', 'dammam'];
+    const forbiddenCities = [
+      'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
+      'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
+      'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
+    ];
     const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
     if (forbiddenCities.some(c => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
       setErrorMessage('عذراً، خدمة التوصيل متاحة حصرياً داخل أحياء مكة المكرمة فقط.');

@@ -69,9 +69,9 @@ assert(r4.valid === false && r4.error?.includes('حصرياً داخل أحيا�
 const r5 = validateOrderAddress('مكة المكرمة', 'الرياض العليا', 'شارع رئيسي');
 assert(r5.valid === false && r5.error?.includes('حصرياً داخل أحياء مكة'), '1.5 Sneaked forbidden city in district is detected & rejected');
 
-// --- 2. Minimum Order Amount (50 SAR) ---
+// --- 2. Minimum Order Amount (20 SAR) ---
 console.log('\n--- 2. Minimum Order Amount Validation ---');
-const minOrderAmount = INITIAL_SETTINGS.minOrderAmount ?? 50;
+const minOrderAmount = INITIAL_SETTINGS.minOrderAmount ?? 20;
 
 function validateMinOrder(subtotal: number): boolean {
   if (subtotal < minOrderAmount) {
@@ -80,9 +80,9 @@ function validateMinOrder(subtotal: number): boolean {
   return true;
 }
 
-assert(validateMinOrder(45) === false, '2.1 Subtotal 45 SAR (< 50) is rejected');
-assert(validateMinOrder(50) === true, '2.2 Subtotal 50 SAR (== 50) is accepted');
-assert(validateMinOrder(180) === true, '2.3 Subtotal 180 SAR (> 50) is accepted');
+assert(validateMinOrder(19.99) === false, '2.1 Subtotal 19.99 SAR (< 20) is rejected');
+assert(validateMinOrder(20) === true, '2.2 Subtotal 20 SAR (== 20) is accepted');
+assert(validateMinOrder(180) === true, '2.3 Subtotal 180 SAR (> 20) is accepted');
 
 // --- 3. Free Delivery Threshold (300 SAR) ---
 console.log('\n--- 3. Free Delivery Threshold Validation ---');

@@ -183,9 +183,17 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </ul>
 
             <ul className="space-y-2.5 text-xs pt-2 border-t border-[#F8DDE6]/50">
-              <li className="flex items-center gap-2">
-                <Phone className="w-3.5 h-3.5 text-[#AD647D]" />
-                <span dir="ltr">{settings.phone}</span>
+              <li>
+                <a 
+                  href="https://wa.me/966545672435?text=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7%D9%8B%20%D9%81%D9%84%D9%88%D8%B1%D8%A7%20%D9%81%D8%A7%D8%AA%D9%86" 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2 hover:text-emerald-700 font-bold transition text-emerald-800"
+                >
+                  <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>واتساب وخدمة العملاء:</span>
+                  <span dir="ltr" className="font-mono">{settings.phone || '0545672435'}</span>
+                </a>
               </li>
               <li className="flex items-center gap-2">
                 <Mail className="w-3.5 h-3.5 text-[#AD647D]" />
