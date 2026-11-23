@@ -44,14 +44,17 @@ import {
   Image as ImageIcon,
   Star,
   MessageSquare,
-  Flower2
+  Flower2,
+  EyeOff,
+  SlidersHorizontal,
+  Compass
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
   Product, 
+  ProductColor,
   Order, 
   OrderStatus, 
-  Category, 
   Coupon, 
   StoreSettings, 
   AffiliateProfile, 
@@ -63,20 +66,25 @@ import {
 import { INITIAL_SETTINGS, DEFAULT_ANNOUNCEMENT_SETTINGS } from '../../lib/initialData';
 import { AnnouncementSettingsManager } from './AnnouncementSettingsManager';
 import { BannerManager } from './BannerManager';
+import { PackagesManager } from './PackagesManager';
+import { CategoriesFiltersManager } from './CategoriesFiltersManager';
+import { BottomNavManager } from './BottomNavManager';
 
 export const AdminDashboard: React.FC = () => {
   const { 
     orders, 
     products, 
+    packages,
+    occasions,
     categories, 
+    filterSettings,
     coupons, 
     settings, 
     updateOrderStatus, 
     deleteOrder, 
     saveProduct, 
+    toggleProductActive,
     deleteProduct, 
-    saveCategory, 
-    deleteCategory, 
     saveSettings, 
     uploadStoreLogo,
     removeStoreLogo,
@@ -84,7 +92,6 @@ export const AdminDashboard: React.FC = () => {
     deleteCoupon, 
     resetToInitialData,
     currentUser,
-    isDemoAdmin,
     isOwner,
     allUsers,
     updateUserRole,
@@ -97,19 +104,16 @@ export const AdminDashboard: React.FC = () => {
     reviews,
     deleteProductReview,
     uploadProductImage,
-    uploadCategoryImage,
     clearAllMockImages
   } = useStore();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'products' | 'categories' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users'>('overview');
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState(false);
   const [announcementSaveSuccess, setAnnouncementSaveSuccess] = useState(false);
 
   // Image Uploading & Mock Cleaning State
   const productFileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const categoryFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [isUploadingProductImage, setIsUploadingProductImage] = useState(false);
-  const [isUploadingCategoryImage, setIsUploadingCategoryImage] = useState(false);
   const [isCleaningMockImages, setIsCleaningMockImages] = useState(false);
   const [cleaningResultMsg, setCleaningResultMsg] = useState<string | null>(null);
 
@@ -149,10 +153,6 @@ export const AdminDashboard: React.FC = () => {
   // Product modal
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
-
-  // Category modal
-  const [editingCategory, setEditingCategory] = useState<Partial<Category> | null>(null);
-  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
   // Coupon modal
   const [editingCoupon, setEditingCoupon] = useState<Partial<Coupon> | null>(null);
@@ -284,7 +284,7 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Product & Category Image Upload Handlers
+  // Product Image Upload Handler
   const handleProductMainImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -296,20 +296,6 @@ export const AdminDashboard: React.FC = () => {
       alert('فشل رفع صورة المنتج: ' + (err?.message || 'خطأ غير معروف'));
     } finally {
       setIsUploadingProductImage(false);
-    }
-  };
-
-  const handleCategoryImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setIsUploadingCategoryImage(true);
-      const url = await uploadCategoryImage(file);
-      setEditingCategory(prev => prev ? { ...prev, image: url } : null);
-    } catch (err: any) {
-      alert('فشل رفع صورة التصنيف: ' + (err?.message || 'خطأ غير معروف'));
-    } finally {
-      setIsUploadingCategoryImage(false);
     }
   };
 
@@ -388,18 +374,6 @@ export const AdminDashboard: React.FC = () => {
     await saveProduct(editingProduct as any);
     setIsProductModalOpen(false);
     setEditingProduct(null);
-  };
-
-  // Handle Save Category
-  const handleSaveCategorySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingCategory?.name || !editingCategory?.slug) {
-      alert('يرجى ملء اسم التصنيف والاسم اللطيف (Slug)');
-      return;
-    }
-    await saveCategory(editingCategory as any);
-    setIsCategoryModalOpen(false);
-    setEditingCategory(null);
   };
 
   // Handle Save Coupon
@@ -709,6 +683,18 @@ export const AdminDashboard: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('packages')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+            activeTab === 'packages'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <PackageOpen className="w-4 h-4 text-[#C9A46A]" />
+          <span>إدارة الباقات ({packages.length})</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('categories')}
           className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
             activeTab === 'categories'
@@ -716,8 +702,20 @@ export const AdminDashboard: React.FC = () => {
               : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
           }`}
         >
-          <Tag className="w-4 h-4" />
-          <span>التصنيفات ({categories.length})</span>
+          <SlidersHorizontal className="w-4 h-4 text-[#C9A46A]" />
+          <span>إدارة التصنيفات والفلاتر</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('bottom_nav')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+            activeTab === 'bottom_nav'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <Compass className="w-4 h-4 text-[#C9A46A]" />
+          <span>إدارة روابط أسفل الصفحة</span>
         </button>
 
         <button
@@ -1198,13 +1196,17 @@ export const AdminDashboard: React.FC = () => {
               onClick={() => {
                 setEditingProduct({
                   name: '',
+                  nameEn: '',
                   description: '',
                   price: 260,
                   category: categories[0]?.slug || 'pink-white-bouquets',
                   stock: 12,
+                  colors: [],
+                  isActive: true,
                   flowerType: 'natural',
                   image: '',
                   images: [],
+                  occasions: [],
                   featured: false
                 });
                 setIsProductModalOpen(true);
@@ -1217,132 +1219,117 @@ export const AdminDashboard: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
-            {products.map((p) => (
-              <div key={p.id} className="bg-white rounded-3xl border border-[#F8DDE6] p-4 flex flex-col justify-between shadow-xs">
-                <div>
-                  <div className="relative aspect-square rounded-2xl overflow-hidden mb-3 bg-[#FFF9FA]">
-                    {p.image ? (
-                      <img src={p.image} alt={p.name} className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-pink-50 to-[#FFF0F4] text-[#AD647D] p-2 text-center">
-                        <Sparkles className="w-6 h-6 text-[#C9A46A] mb-1" />
-                        <span className="text-[10px] font-bold text-[#4A2030]">بانتظار الصورة</span>
+            {products.map((p) => {
+              const isHidden = p.isActive === false;
+              return (
+                <div
+                  key={p.id}
+                  className={`bg-white rounded-3xl border p-4 flex flex-col justify-between shadow-xs ${
+                    isHidden ? 'border-amber-300 bg-amber-50/20 opacity-85' : 'border-[#F8DDE6]'
+                  }`}
+                >
+                  <div>
+                    <div className="relative aspect-square rounded-2xl overflow-hidden mb-3 bg-[#FFF9FA]">
+                      {p.image ? (
+                        <img src={p.image} alt={p.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-pink-50 to-[#FFF0F4] text-[#AD647D] p-2 text-center">
+                          <Sparkles className="w-6 h-6 text-[#C9A46A] mb-1" />
+                          <span className="text-[10px] font-bold text-[#4A2030]">بانتظار الصورة</span>
+                        </div>
+                      )}
+                      <span className="absolute top-2 right-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
+                        {p.flowerType === 'natural' ? 'طبيعي' : 'صناعي'}
+                      </span>
+                      {isHidden && (
+                        <span className="absolute top-2 left-2 bg-amber-600 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
+                          مخفي عن المتجر
+                        </span>
+                      )}
+                      <span className="absolute bottom-2 left-2 bg-white/90 text-[#AD647D] text-[10px] px-2 py-0.5 rounded-full font-bold shadow-2xs">
+                        المخزون: {p.stock}
+                      </span>
+                    </div>
+
+                    <span className="text-[10px] text-[#C9A46A] font-semibold">{p.categoryName}</span>
+                    <h4 className="font-bold text-xs text-[#2D141E] line-clamp-1">{p.name}</h4>
+                    <div className="flex items-baseline gap-1 mt-1 text-[#AD647D] font-black text-sm">
+                      <span>{p.salePrice ?? p.price} ر.س</span>
+                      {p.salePrice && (
+                        <span className="text-[10px] text-gray-400 line-through">{p.price} ر.س</span>
+                      )}
+                    </div>
+
+                    {p.colors && p.colors.length > 0 && (
+                      <div className="flex items-center gap-1 mt-2 flex-wrap">
+                        {p.colors.map((c) => (
+                          <span
+                            key={c.id}
+                            className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-[#FFF9FA] border border-[#F8DDE6]"
+                            title={`${c.name}: ${c.stock}`}
+                          >
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: c.hex }} />
+                            <span>{c.name} ({c.stock})</span>
+                          </span>
+                        ))}
                       </div>
                     )}
-                    <span className="absolute top-2 right-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
-                      {p.flowerType === 'natural' ? 'طبيعي' : 'صناعي'}
-                    </span>
-                    <span className="absolute bottom-2 left-2 bg-white/90 text-[#AD647D] text-[10px] px-2 py-0.5 rounded-full font-bold shadow-2xs">
-                      المخزون: {p.stock}
-                    </span>
                   </div>
 
-                  <span className="text-[10px] text-[#C9A46A] font-semibold">{p.categoryName}</span>
-                  <h4 className="font-bold text-xs text-[#2D141E] line-clamp-1">{p.name}</h4>
-                  <div className="flex items-baseline gap-1 mt-1 text-[#AD647D] font-black text-sm">
-                    <span>{p.salePrice ?? p.price} ر.س</span>
-                    {p.salePrice && (
-                      <span className="text-[10px] text-gray-400 line-through">{p.price} ر.س</span>
-                    )}
+                  <div className="pt-3 mt-3 border-t border-pink-50 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => {
+                        setEditingProduct(p);
+                        setIsProductModalOpen(true);
+                      }}
+                      className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>تعديل</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleProductActive(p.id, isHidden)}
+                        className={`text-[10px] font-bold px-2 py-1 rounded-lg border flex items-center gap-1 cursor-pointer ${
+                          isHidden
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                        title={isHidden ? 'إعادة إظهار المنتج في المتجر' : 'إخفاء مؤقت عن العملاء دون حذف'}
+                      >
+                        {isHidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        <span>{isHidden ? 'استعادة' : 'إخفاء'}</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          if (confirm(`هل أنت متأكد من حذف المنتج "${p.name}" نهائيًا من المتجر وقاعدة البيانات؟`)) {
+                            deleteProduct(p.id);
+                          }
+                        }}
+                        className="text-xs font-bold text-gray-400 hover:text-red-500 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                <div className="pt-3 mt-3 border-t border-pink-50 flex items-center justify-between">
-                  <button
-                    onClick={() => {
-                      setEditingProduct(p);
-                      setIsProductModalOpen(true);
-                    }}
-                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>تعديل</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      if (confirm(`هل أنت متأكد من حذف المنتج "${p.name}" نهائيًا من المتجر وقاعدة البيانات؟`)) {
-                        deleteProduct(p.id);
-                      }
-                    }}
-                    className="text-xs font-bold text-gray-400 hover:text-red-500 transition"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* TAB 4: CATEGORIES MANAGEMENT */}
-      {activeTab === 'categories' && (
-        <div className="space-y-6 animate-fadeIn">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-[#2D141E]">
-              إدارة تصنيفات المتجر ({categories.length})
-            </h3>
-            <button
-              onClick={() => {
-                setEditingCategory({
-                  name: '',
-                  nameEn: '',
-                  slug: '',
-                  image: '',
-                  description: '',
-                  order: categories.length + 1
-                });
-                setIsCategoryModalOpen(true);
-              }}
-              className="py-2 px-4 bg-[#AD647D] text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة تصنيف جديد</span>
-            </button>
-          </div>
+      {/* TAB 3B: PACKAGES & OCCASIONS MANAGEMENT */}
+      {activeTab === 'packages' && <PackagesManager />}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            {categories.map((c) => (
-              <div key={c.id} className="bg-white rounded-2xl border border-[#F8DDE6] p-4 flex items-center gap-3">
-                {c.image ? (
-                  <img src={c.image} alt={c.name} className="w-16 h-16 rounded-xl object-cover border border-[#F8DDE6] shrink-0" />
-                ) : (
-                  <div className="w-16 h-16 rounded-xl bg-pink-50 border border-[#F8DDE6] flex items-center justify-center text-[#AD647D] shrink-0">
-                    <Flower2 className="w-6 h-6 text-[#C9A46A]" />
-                  </div>
-                )}
-                <div className="flex-1">
-                  <h4 className="font-bold text-xs text-[#2D141E]">{c.name}</h4>
-                  <span className="text-[10px] text-gray-400 font-mono">{c.slug}</span>
-                  <div className="text-[10px] text-[#C9A46A] mt-1">الترتيب: {c.order}</div>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <button
-                    onClick={() => {
-                      setEditingCategory(c);
-                      setIsCategoryModalOpen(true);
-                    }}
-                    className="p-1.5 text-[#AD647D] hover:bg-pink-50 rounded"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (confirm(`هل أنت متأكد من حذف تصنيف "${c.name}"؟`)) {
-                        deleteCategory(c.id);
-                      }
-                    }}
-                    className="p-1.5 text-gray-400 hover:text-red-500 rounded"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* TAB 4: CATEGORIES & FILTERS MANAGEMENT */}
+      {activeTab === 'categories' && <CategoriesFiltersManager />}
+
+      {/* TAB 4B: BOTTOM NAVIGATION LINKS MANAGEMENT */}
+      {activeTab === 'bottom_nav' && <BottomNavManager />}
 
       {/* TAB 5: INVENTORY & STOCK */}
       {activeTab === 'inventory' && (
@@ -3114,15 +3101,28 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveProductSubmit} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-bold mb-1">اسم الباقة أو المنتج *</label>
-                <input
-                  type="text"
-                  required
-                  value={editingProduct.name || ''}
-                  onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                  className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold mb-1">اسم الباقة أو المنتج *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingProduct.name || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                    className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">الاسم بالإنجليزية (اختياري)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="Product Name EN"
+                    value={editingProduct.nameEn || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, nameEn: e.target.value })}
+                    className="w-full border border-[#F8DDE6] rounded-xl p-2.5 text-left"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -3164,13 +3164,15 @@ export const AdminDashboard: React.FC = () => {
                 <div>
                   <label className="block font-bold mb-1">نوع الورد *</label>
                   <select
-                    value={editingProduct.flowerType || 'natural'}
+                    value={editingProduct.flowerType || filterSettings.flowerTypes[0]?.value || 'natural'}
                     onChange={(e) => setEditingProduct({ ...editingProduct, flowerType: e.target.value as any })}
                     className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
                   >
-                    <option value="natural">طبيعي هولندي</option>
-                    <option value="artificial">صناعي فاخر دائم</option>
-                    <option value="mix">تنسيق مدمج</option>
+                    {filterSettings.flowerTypes.map((ft) => (
+                      <option key={ft.id} value={ft.value}>
+                        {ft.emoji ? `${ft.emoji} ` : ''}{ft.name}{!ft.isActive ? ' (مخفي)' : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -3179,10 +3181,116 @@ export const AdminDashboard: React.FC = () => {
                 <label className="block font-bold mb-1">المخزون المتوفر</label>
                 <input
                   type="number"
-                  value={editingProduct.stock || 0}
+                  min={0}
+                  disabled={(editingProduct.colors || []).length > 0}
+                  value={
+                    (editingProduct.colors || []).length > 0
+                      ? (editingProduct.colors || []).reduce((s, c) => s + (c.isActive !== false ? (c.stock || 0) : 0), 0)
+                      : (editingProduct.stock ?? 0)
+                  }
                   onChange={(e) => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })}
-                  className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
+                  className="w-full border border-[#F8DDE6] rounded-xl p-2.5 disabled:bg-gray-100"
                 />
+                {(editingProduct.colors || []).length > 0 && (
+                  <span className="text-[10px] text-[#AD647D] mt-0.5 block">
+                    يتم احتساب المخزون الإجمالي تلقائياً من مجموع كميات الألوان النشطة بالأسفل.
+                  </span>
+                )}
+              </div>
+
+              {/* Colors & Per-Color Stock Editor */}
+              <div className="p-3 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-[#AD647D]">الألوان المتوفرة والكمية لكل لون (اختياري)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextColors: ProductColor[] = [
+                        ...(editingProduct.colors || []),
+                        {
+                          id: `col_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+                          name: 'وردي فاتح',
+                          hex: '#E7A0B4',
+                          stock: 5,
+                          isActive: true
+                        }
+                      ];
+                      setEditingProduct({ ...editingProduct, colors: nextColors });
+                    }}
+                    className="text-[11px] font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة لون</span>
+                  </button>
+                </div>
+
+                {(editingProduct.colors || []).length > 0 && (
+                  <div className="space-y-2">
+                    {(editingProduct.colors || []).map((col, idx) => (
+                      <div key={col.id || idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-xl border border-pink-100">
+                        <input
+                          type="color"
+                          value={col.hex || '#E7A0B4'}
+                          onChange={(e) => {
+                            const next = [...(editingProduct.colors || [])];
+                            next[idx] = { ...next[idx], hex: e.target.value };
+                            setEditingProduct({ ...editingProduct, colors: next });
+                          }}
+                          className="col-span-2 w-full h-8 rounded cursor-pointer border-0"
+                          title="اختر درجة اللون"
+                        />
+                        <input
+                          type="text"
+                          placeholder="اسم اللون"
+                          value={col.name}
+                          onChange={(e) => {
+                            const next = [...(editingProduct.colors || [])];
+                            next[idx] = { ...next[idx], name: e.target.value };
+                            setEditingProduct({ ...editingProduct, colors: next });
+                          }}
+                          className="col-span-4 border border-[#F8DDE6] rounded-lg p-1.5 text-[11px]"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="الكمية"
+                          value={col.stock}
+                          onChange={(e) => {
+                            const next = [...(editingProduct.colors || [])];
+                            next[idx] = { ...next[idx], stock: Math.max(0, Number(e.target.value) || 0) };
+                            setEditingProduct({ ...editingProduct, colors: next });
+                          }}
+                          className="col-span-3 border border-[#F8DDE6] rounded-lg p-1.5 text-[11px] text-center font-bold"
+                        />
+                        <label className="col-span-2 flex items-center justify-center gap-1 text-[10px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={col.isActive !== false}
+                            onChange={(e) => {
+                              const next = [...(editingProduct.colors || [])];
+                              next[idx] = { ...next[idx], isActive: e.target.checked };
+                              setEditingProduct({ ...editingProduct, colors: next });
+                            }}
+                            className="accent-[#AD647D]"
+                          />
+                          <span>نشط</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...(editingProduct.colors || [])];
+                            next.splice(idx, 1);
+                            setEditingProduct({ ...editingProduct, colors: next });
+                          }}
+                          className="col-span-1 text-red-500 hover:bg-red-50 p-1 rounded cursor-pointer flex justify-center"
+                          title="حذف اللون"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -3239,7 +3347,17 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div className="flex gap-4 pt-2">
+              <div className="flex flex-wrap gap-4 pt-2">
+                <label className="flex items-center gap-1.5 cursor-pointer font-bold text-emerald-700">
+                  <input
+                    type="checkbox"
+                    checked={editingProduct.isActive !== false}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, isActive: e.target.checked })}
+                    className="accent-emerald-600"
+                  />
+                  <span>ظاهر للعملاء بالمتجر (نشط)</span>
+                </label>
+
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -3266,18 +3384,9 @@ export const AdminDashboard: React.FC = () => {
                 <label className="block text-xs font-bold text-gray-700 mb-2">
                   المناسبات الملائمة للباقة (تظهر في تصنيف وقسم الهدايا حسب المناسبة):
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[
-                    { id: 'celebrations', label: 'الاحتفالات والمناسبات الخاصة ✨' },
-                    { id: 'wedding', label: 'الزواج والذكرى 💍' },
-                    { id: 'graduation', label: 'التخرج والنجاح 🎓' },
-                    { id: 'newborn', label: 'المواليد 👶' },
-                    { id: 'apology', label: 'الاعتذار 🕊️' },
-                    { id: 'gratitude', label: 'الشكر والتقدير 💐' },
-                    { id: 'romantic', label: 'الرومانسية 💖' },
-                    { id: 'seasonal', label: 'المواسم السعيدة ✨' },
-                  ].map((occ) => {
-                    const isChecked = editingProduct.occasions?.includes(occ.id as any) ?? false;
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {occasions.map((occ) => {
+                    const isChecked = editingProduct.occasions?.includes(occ.id) ?? false;
                     return (
                       <label key={occ.id} className="flex items-center gap-1.5 p-2 rounded-xl bg-pink-50/50 border border-pink-100 text-xs font-medium cursor-pointer hover:bg-pink-100/50 transition">
                         <input
@@ -3286,13 +3395,15 @@ export const AdminDashboard: React.FC = () => {
                           onChange={(e) => {
                             const current = editingProduct.occasions || [];
                             const next = e.target.checked
-                              ? [...current, occ.id as any]
+                              ? [...current, occ.id]
                               : current.filter(x => x !== occ.id);
                             setEditingProduct({ ...editingProduct, occasions: next });
                           }}
                           className="accent-[#AD647D] w-3.5 h-3.5"
                         />
-                        <span className="text-[11px] text-gray-700">{occ.label}</span>
+                        <span className="text-[11px] text-gray-700 truncate">
+                          {occ.emoji} {occ.name} {!occ.isActive ? '(مخفية)' : ''}
+                        </span>
                       </label>
                     );
                   })}
@@ -3313,80 +3424,6 @@ export const AdminDashboard: React.FC = () => {
                 >
                   حفظ في قاعدة البيانات
                 </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* CATEGORY MODAL */}
-      {isCategoryModalOpen && editingCategory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
-          <div className="bg-white rounded-3xl p-6 w-full max-w-md space-y-4">
-            <h3 className="font-bold text-sm">إضافة / تعديل تصنيف</h3>
-            <form onSubmit={handleSaveCategorySubmit} className="space-y-3 text-xs">
-              <input
-                type="text"
-                required
-                placeholder="اسم التصنيف بالعربية (مثال: بوكسات العيد)"
-                value={editingCategory.name || ''}
-                onChange={(e) => setEditingCategory({ ...editingCategory, name: e.target.value })}
-                className="w-full border rounded-xl p-2.5"
-              />
-              <input
-                type="text"
-                required
-                placeholder="الاسم اللطيف بالإنجليزية (slug مثال: eid-boxes)"
-                value={editingCategory.slug || ''}
-                onChange={(e) => setEditingCategory({ ...editingCategory, slug: e.target.value })}
-                className="w-full border rounded-xl p-2.5"
-              />
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-bold">صورة التصنيف</label>
-                  <button
-                    type="button"
-                    onClick={() => categoryFileInputRef.current?.click()}
-                    disabled={isUploadingCategoryImage}
-                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    {isUploadingCategoryImage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع صورة من جهازك</span>
-                  </button>
-                  <input
-                    type="file"
-                    ref={categoryFileInputRef}
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handleCategoryImageUpload}
-                  />
-                </div>
-                <input
-                  type="url"
-                  placeholder="https://... أو اضغط 'رفع صورة من جهازك' بالأعلى"
-                  value={editingCategory.image || ''}
-                  onChange={(e) => setEditingCategory({ ...editingCategory, image: e.target.value })}
-                  className="w-full border rounded-xl p-2.5 font-mono text-[11px]"
-                />
-                {editingCategory.image && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#F8DDE6] bg-pink-50">
-                      <img src={editingCategory.image} alt="معاينة" className="w-full h-full object-cover" />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setEditingCategory({ ...editingCategory, image: '' })}
-                      className="text-xs text-red-600 font-bold hover:underline flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>إزالة الصورة</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setIsCategoryModalOpen(false)} className="px-3 py-1.5 border rounded-xl">إلغاء</button>
-                <button type="submit" className="px-4 py-1.5 bg-[#AD647D] text-white rounded-xl font-bold">حفظ</button>
               </div>
             </form>
           </div>

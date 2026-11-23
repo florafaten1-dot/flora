@@ -32,14 +32,14 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
     compareList, 
     removeFromCompare, 
     clearCompare, 
-    products, 
+    visibleProducts, 
     addToCart 
   } = useStore();
 
   if (!isOpen) return null;
 
   const compareProducts = compareList
-    .map(id => products.find(p => p.id === id))
+    .map(id => visibleProducts.find(p => p.id === id))
     .filter((p): p is Product => Boolean(p));
 
   const flowerTypeLabels: Record<string, string> = {
@@ -272,7 +272,16 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            addToCart(prod, 1);
+                            const activeColors = (prod.colors || []).filter(c => c.isActive !== false && c.stock > 0);
+                            if (prod.colors && prod.colors.length > 0 && activeColors.length === 0) {
+                              return;
+                            }
+                            if (activeColors.length > 1 && onOpenProductDetails) {
+                              onOpenProductDetails(prod);
+                              onClose();
+                              return;
+                            }
+                            addToCart(prod, 1, undefined, [], undefined, activeColors[0]);
                             if (onOpenCart) onOpenCart();
                           }}
                           disabled={prod.stock === 0}

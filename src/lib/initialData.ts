@@ -8,7 +8,9 @@ import {
   Banner,
   BannerSliderSettings,
   OccasionInfo,
-  OccasionType
+  OccasionType,
+  FilterSettings,
+  BottomNavSettings
 } from '../types';
 
 export const STORE_OCCASIONS: OccasionInfo[] = [
@@ -19,7 +21,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '✨',
     description: 'باقات وتنسيقات ملكية استثنائية للاحتفاء بأجمل اللحظات',
     badge: 'فخامة وتميز',
-    bgGradient: 'from-pink-500/15 via-rose-400/10 to-amber-200/15'
+    bgGradient: 'from-pink-500/15 via-rose-400/10 to-amber-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 1
   },
   {
     id: 'wedding',
@@ -28,7 +33,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '💍',
     description: 'تنسيقات ملكية بالوردي والأبيض وأفخم زهور الجوري والبيوني',
     badge: 'فخامة ملكية',
-    bgGradient: 'from-amber-500/15 via-pink-400/10 to-rose-200/15'
+    bgGradient: 'from-amber-500/15 via-pink-400/10 to-rose-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 2
   },
   {
     id: 'graduation',
@@ -37,7 +45,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '🎓',
     description: 'باقات النخبة مع مجسمات قبعات التخرج وشرائط مبارك التخرج',
     badge: 'مبروك النجاح',
-    bgGradient: 'from-purple-500/15 via-pink-400/10 to-indigo-200/15'
+    bgGradient: 'from-purple-500/15 via-pink-400/10 to-indigo-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 3
   },
   {
     id: 'newborn',
@@ -46,7 +57,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '👶',
     description: 'ستاندات استقبال المواليد مع الورود الناعمة وتوزيعات الشوكولاتة',
     badge: 'أهلاً بالقمر',
-    bgGradient: 'from-rose-500/15 via-pink-300/10 to-sky-200/15'
+    bgGradient: 'from-rose-500/15 via-pink-300/10 to-sky-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 4
   },
   {
     id: 'apology',
@@ -55,7 +69,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '🕊️',
     description: 'ورود نقية بيضاء وزهرية تعبّر عن أصدق المشاعر وتذيب الجليد',
     badge: 'أصدق تعبير',
-    bgGradient: 'from-teal-500/15 via-pink-400/10 to-emerald-200/15'
+    bgGradient: 'from-teal-500/15 via-pink-400/10 to-emerald-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 5
   },
   {
     id: 'gratitude',
@@ -64,7 +81,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '🌸',
     description: 'هدايا راقية تعبّر عن الامتنان لمن كان لهم أثر جميل في حياتك',
     badge: 'شكراً من القلب',
-    bgGradient: 'from-emerald-500/15 via-pink-400/10 to-amber-200/15'
+    bgGradient: 'from-emerald-500/15 via-pink-400/10 to-amber-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 6
   },
   {
     id: 'romantic',
@@ -73,7 +93,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '💖',
     description: 'أرقى باقات الجوري الهولندي وبوكسات المخمل الوردي الفاخر',
     badge: 'مشاعر راقية',
-    bgGradient: 'from-red-500/15 via-pink-500/10 to-rose-200/15'
+    bgGradient: 'from-red-500/15 via-pink-500/10 to-rose-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 7
   },
   {
     id: 'seasonal',
@@ -82,7 +105,10 @@ export const STORE_OCCASIONS: OccasionInfo[] = [
     emoji: '🌙',
     description: 'توزيعات وهدايا موسمية لعيد الفطر وعيد الأضحى وشهر رمضان',
     badge: 'مواسم الخير',
-    bgGradient: 'from-amber-500/15 via-yellow-400/10 to-pink-200/15'
+    bgGradient: 'from-amber-500/15 via-yellow-400/10 to-pink-200/15',
+    isActive: true,
+    isDefault: true,
+    order: 8
   }
 ];
 
@@ -451,6 +477,160 @@ export const DEFAULT_ANNOUNCEMENT_SETTINGS: AnnouncementSettings = {
   ]
 };
 
+export const DEFAULT_FILTER_SETTINGS: FilterSettings = {
+  groups: [
+    { id: 'sort', label: 'خيارات الترتيب', labelEn: 'Sort Options', enabled: true, order: 1 },
+    { id: 'categories', label: 'تصنيفات المنتجات', labelEn: 'Product Categories', enabled: true, order: 2 },
+    { id: 'occasions', label: 'المناسبات', labelEn: 'Occasions', enabled: true, order: 3 },
+    { id: 'flowerTypes', label: 'نوع الزهور', labelEn: 'Flower Type', enabled: true, order: 4 }
+  ],
+  sortOptions: [
+    { id: 'featured', label: 'المميز والأكثر طلباً', labelEn: 'Featured & Popular', enabled: true, order: 1 },
+    { id: 'price_asc', label: 'السعر: من الأقل للأعلى', labelEn: 'Price: Low to High', enabled: true, order: 2 },
+    { id: 'price_desc', label: 'السعر: من الأعلى للأقل', labelEn: 'Price: High to Low', enabled: true, order: 3 },
+    { id: 'rating', label: 'الأعلى تقييماً', labelEn: 'Highest Rated', enabled: true, order: 4 }
+  ],
+  flowerTypes: [
+    { id: 'ft_natural', value: 'natural', name: 'طبيعي هولندي', nameEn: 'Dutch Natural', emoji: '🌸', isActive: true, order: 1 },
+    { id: 'ft_artificial', value: 'artificial', name: 'صناعي فاخر دائم', nameEn: 'Luxury Permanent Silk', emoji: '✨', isActive: true, order: 2 },
+    { id: 'ft_mix', value: 'mix', name: 'تنسيق مدمج', nameEn: 'Mixed Arrangement', emoji: '💐', isActive: true, order: 3 }
+  ],
+  hiddenCategorySlugs: []
+};
+
+export const DEFAULT_BOTTOM_NAV_SETTINGS: BottomNavSettings = {
+  enabled: true,
+  title: 'تصفح أقسام فلورا فاتن',
+  titleEn: 'Explore Flora Faten Boutique',
+  subtitle: 'انتقل مباشرة إلى تصنيفات الورود الفاخرة، هدايا المناسبات، وبرامجنا المميزة',
+  subtitleEn: 'Navigate directly to luxury floral collections, occasion gifts, and boutique services',
+  groups: [
+    {
+      id: 'grp_collections',
+      title: 'أقسام الورود والهدايا',
+      titleEn: 'Floral & Gift Collections',
+      isActive: true,
+      order: 1
+    },
+    {
+      id: 'grp_occasions',
+      title: 'الباقات والمناسبات',
+      titleEn: 'Packages & Occasions',
+      isActive: true,
+      order: 2
+    },
+    {
+      id: 'grp_boutique',
+      title: 'عالم فلورا فاتن وخدمة العملاء',
+      titleEn: 'Flora Faten & Customer Care',
+      isActive: true,
+      order: 3
+    }
+  ],
+  links: [
+    {
+      id: 'bn_natural',
+      groupId: 'grp_collections',
+      label: 'الورود الطبيعية الهولندية',
+      labelEn: 'Dutch Natural Flowers',
+      linkType: 'category',
+      target: 'natural-flowers',
+      isActive: true,
+      order: 1
+    },
+    {
+      id: 'bn_luxury_boxes',
+      groupId: 'grp_collections',
+      label: 'بوكسات الفخامة والجلد',
+      labelEn: 'Luxury Leather & Velvet Boxes',
+      linkType: 'category',
+      target: 'luxury-boxes',
+      isActive: true,
+      order: 2
+    },
+    {
+      id: 'bn_choco',
+      groupId: 'grp_collections',
+      label: 'ورد وشوكولاتة فاخرة',
+      labelEn: 'Flowers & Belgian Chocolate',
+      linkType: 'category',
+      target: 'flowers-chocolate',
+      isActive: true,
+      order: 3
+    },
+    {
+      id: 'bn_artificial',
+      groupId: 'grp_collections',
+      label: 'الورود الصناعية الفاخرة',
+      labelEn: 'Permanent Silk Flowers',
+      linkType: 'category',
+      target: 'artificial-flowers',
+      isActive: true,
+      order: 4
+    },
+    {
+      id: 'bn_all',
+      groupId: 'grp_occasions',
+      label: 'جميع الباقات والمنتجات',
+      labelEn: 'All Packages & Products',
+      linkType: 'page',
+      target: 'products',
+      isActive: true,
+      order: 1
+    },
+    {
+      id: 'bn_occasions',
+      groupId: 'grp_occasions',
+      label: 'هدايا حسب المناسبة',
+      labelEn: 'Gifts by Occasion',
+      linkType: 'page',
+      target: 'occasions',
+      isActive: true,
+      order: 2
+    },
+    {
+      id: 'bn_balloons',
+      groupId: 'grp_occasions',
+      label: 'بالونات وتوزيعات هيليوم',
+      labelEn: 'Helium Balloons & Party',
+      linkType: 'category',
+      target: 'balloons-party',
+      isActive: true,
+      order: 3
+    },
+    {
+      id: 'bn_affiliate',
+      groupId: 'grp_boutique',
+      label: 'التسويق بالعمولة',
+      labelEn: 'Affiliate Program',
+      linkType: 'page',
+      target: 'affiliate',
+      isActive: true,
+      order: 1
+    },
+    {
+      id: 'bn_about',
+      groupId: 'grp_boutique',
+      label: 'من نحن',
+      labelEn: 'About Us',
+      linkType: 'page',
+      target: 'about',
+      isActive: true,
+      order: 2
+    },
+    {
+      id: 'bn_contact',
+      groupId: 'grp_boutique',
+      label: 'اتصل بنا',
+      labelEn: 'Contact Us',
+      linkType: 'page',
+      target: 'contact',
+      isActive: true,
+      order: 3
+    }
+  ]
+};
+
 export const INITIAL_SETTINGS: StoreSettings = {
   storeName: 'Flora Faten | فلورا فاتن',
   storeNameEn: 'Flora Faten Boutique - Makkah',
@@ -477,6 +657,8 @@ export const INITIAL_SETTINGS: StoreSettings = {
     aspectRatioMobile: '16/9',
     containerMaxWidth: 'full'
   },
+  filterSettings: DEFAULT_FILTER_SETTINGS,
+  bottomNavSettings: DEFAULT_BOTTOM_NAV_SETTINGS,
   cities: [
     { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 15, active: true },
     { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 15, active: true },

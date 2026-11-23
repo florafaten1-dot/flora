@@ -6,23 +6,17 @@ import {
   Menu, 
   X, 
   User as UserIcon, 
-  Sparkles, 
   ShieldCheck, 
   Phone, 
-  MapPin, 
   Compass, 
-  LogOut,
-  Flower2,
   Share2,
   Globe,
   Scale,
-  Gift,
-  ChevronDown
+  Gift
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { BrandLogo } from '../common/BrandLogo';
 import { AnnouncementBar } from './AnnouncementBar';
-import { STORE_OCCASIONS } from '../../lib/initialData';
 
 interface NavbarProps {
   currentTab: string;
@@ -30,6 +24,7 @@ interface NavbarProps {
   onOpenCart: () => void;
   onOpenCompare?: () => void;
   onSelectProduct: (productId: string) => void;
+  onSelectPackage?: (packageId: string) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
 }
@@ -40,39 +35,46 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenCart,
   onOpenCompare,
   onSelectProduct,
+  onSelectPackage,
   searchQuery,
   setSearchQuery
 }) => {
   const { 
-    settings, 
     cartTotalCount, 
     wishlist, 
     compareList,
-    currentUser, 
-    isAdmin, 
     isStaff, 
+    authLoading,
     isAffiliate,
-    isDemoAdmin, 
-    setDemoAdminMode, 
-    logout,
-    products,
-    categories,
+    visibleProducts,
+    visiblePackages,
     language,
     toggleLanguage
   } = useStore();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
-  const [occasionsDropdownOpen, setOccasionsDropdownOpen] = useState(false);
 
-  // Filter products for live search preview
-  const searchResults = searchQuery.trim() 
-    ? products.filter(p => 
-        p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (p.categoryName && p.categoryName.toLowerCase().includes(searchQuery.toLowerCase()))
-      ).slice(0, 5)
+  // Filter active products and active packages for live search preview
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const searchProductResults = trimmedSearch
+    ? visibleProducts.filter(p => 
+        p.name.toLowerCase().includes(trimmedSearch) ||
+        (p.nameEn && p.nameEn.toLowerCase().includes(trimmedSearch)) ||
+        p.description.toLowerCase().includes(trimmedSearch) ||
+        (p.categoryName && p.categoryName.toLowerCase().includes(trimmedSearch))
+      ).slice(0, 4)
     : [];
+
+  const searchPackageResults = trimmedSearch
+    ? visiblePackages.filter(pkg =>
+        pkg.name.toLowerCase().includes(trimmedSearch) ||
+        (pkg.nameEn && pkg.nameEn.toLowerCase().includes(trimmedSearch)) ||
+        (pkg.description && pkg.description.toLowerCase().includes(trimmedSearch))
+      ).slice(0, 3)
+    : [];
+
+  const totalSearchCount = searchProductResults.length + searchPackageResults.length;
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#F8DDE6] shadow-xs w-full max-w-full overflow-x-clip">
@@ -125,10 +127,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             {/* Live Search Popup */}
-            {searchQuery.trim().length > 0 && (
+            {trimmedSearch.length > 0 && (
               <div className="absolute top-12 right-0 left-0 bg-white border border-[#F8DDE6] rounded-2xl shadow-xl overflow-hidden z-50 animate-fadeIn">
                 <div className="p-2 border-b border-[#F8DDE6] bg-[#FFF9FA] text-xs font-medium text-[#AD647D] flex justify-between">
-                  <span>نتائج البحث ({searchResults.length})</span>
+                  <span>نتائج البحث ({totalSearchCount})</span>
                   <button 
                     onClick={() => {
                       setCurrentTab('products');
@@ -139,9 +141,47 @@ export const Navbar: React.FC<NavbarProps> = ({
                     عرض الكل في المتجر
                   </button>
                 </div>
-                {searchResults.length > 0 ? (
+                {totalSearchCount > 0 ? (
                   <div className="divide-y divide-pink-50 max-h-80 overflow-y-auto">
-                    {searchResults.map((prod) => (
+                    {searchPackageResults.map((pkg) => (
+                      <div
+                        key={`pkg-${pkg.id}`}
+                        onClick={() => {
+                          if (onSelectPackage) {
+                            onSelectPackage(pkg.id);
+                          } else {
+                            setCurrentTab('products');
+                          }
+                          setSearchQuery('');
+                        }}
+                        className="flex items-center gap-3 p-3 hover:bg-[#FFF4F7] cursor-pointer transition bg-[#FFFDFB]"
+                      >
+                        {pkg.image ? (
+                          <img 
+                            src={pkg.image} 
+                            alt={pkg.name} 
+                            className="w-12 h-12 rounded-xl object-cover border border-[#C9A46A]/40"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#FFF0F4] border border-[#F8DDE6] flex items-center justify-center">
+                            <Gift className="w-5 h-5 text-[#AD647D]" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A]/40">
+                              باقة
+                            </span>
+                            <h4 className="text-xs font-semibold text-[#2D141E] truncate">{pkg.name}</h4>
+                          </div>
+                          <span className="text-[11px] text-[#AD647D]">{pkg.items.length} منتجات منسقة</span>
+                        </div>
+                        <div className="text-left font-bold text-xs text-[#AD647D] shrink-0">
+                          {pkg.price} ر.س
+                        </div>
+                      </div>
+                    ))}
+                    {searchProductResults.map((prod) => (
                       <div
                         key={prod.id}
                         onClick={() => {
@@ -155,11 +195,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                           alt={prod.name} 
                           className="w-12 h-12 rounded-xl object-cover border border-[#F8DDE6]"
                         />
-                        <div className="flex-1">
-                          <h4 className="text-xs font-semibold text-[#2D141E]">{prod.name}</h4>
+                        <div className="flex-1 min-w-0">
+                          <h4 className="text-xs font-semibold text-[#2D141E] truncate">{prod.name}</h4>
                           <span className="text-[11px] text-[#AD647D]">{prod.categoryName}</span>
                         </div>
-                        <div className="text-left font-bold text-xs text-[#AD647D]">
+                        <div className="text-left font-bold text-xs text-[#AD647D] shrink-0">
                           {prod.salePrice ? prod.salePrice : prod.price} ر.س
                         </div>
                       </div>
@@ -167,7 +207,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </div>
                 ) : (
                   <div className="p-6 text-center text-xs text-gray-500">
-                    لا توجد منتجات مطابقة للبحث "{searchQuery}"
+                    لا توجد منتجات أو باقات مطابقة للبحث "{searchQuery}"
                   </div>
                 )}
               </div>
@@ -302,8 +342,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
-            {/* Admin Dashboard Badge / Button - Desktop only */}
-            {isStaff ? (
+            {/* Admin Dashboard Badge / Button - Strictly Verified Staff Only */}
+            {!authLoading && isStaff ? (
               <button
                 onClick={() => setCurrentTab('admin')}
                 className={`hidden md:flex px-3 py-1.5 rounded-full text-xs font-bold items-center gap-1.5 border transition cursor-pointer ${
@@ -318,136 +358,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             ) : null}
           </div>
         </div>
-
-        {/* Desktop Navigation Links */}
-        <nav className="hidden md:flex items-center justify-center gap-1 lg:gap-6 py-2.5 border-t border-[#F8DDE6]/60 text-xs font-medium text-[#4A2030]">
-          <button
-            onClick={() => setCurrentTab('home')}
-            className={`px-3 py-1.5 rounded-full transition ${
-              currentTab === 'home'
-                ? 'bg-[#E7A0B4] text-white font-bold'
-                : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-            }`}
-          >
-            الرئيسية
-          </button>
-          
-          <button
-            onClick={() => setCurrentTab('products')}
-            className={`px-3 py-1.5 rounded-full transition ${
-              currentTab === 'products'
-                ? 'bg-[#E7A0B4] text-white font-bold'
-                : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-            }`}
-          >
-            جميع الباقات والمنتجات
-          </button>
-
-          {/* Occasions Dropdown */}
-          <div 
-            className="relative"
-            onMouseEnter={() => setOccasionsDropdownOpen(true)}
-            onMouseLeave={() => setOccasionsDropdownOpen(false)}
-          >
-            <button
-              type="button"
-              onClick={() => setOccasionsDropdownOpen(prev => !prev)}
-              className={`px-3 py-1.5 rounded-full transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                currentTab.startsWith('occ_')
-                  ? 'bg-[#E7A0B4] text-white font-bold'
-                  : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-              }`}
-            >
-              <Gift className="w-3.5 h-3.5 text-[#C9A46A]" />
-              <span>هدايا حسب المناسبة</span>
-              <ChevronDown className="w-3 h-3 transition-transform" />
-            </button>
-
-            {occasionsDropdownOpen && (
-              <div className="absolute top-full right-0 mt-1 w-64 bg-white rounded-2xl shadow-xl border border-[#F8DDE6] py-2 z-50 animate-fadeIn">
-                <div className="px-3 py-1 text-[10px] font-bold text-[#AD647D] uppercase tracking-wider border-b border-pink-50">
-                  اختر المناسبة
-                </div>
-                <div className="py-1">
-                  {STORE_OCCASIONS.map((occ) => (
-                    <button
-                      key={occ.id}
-                      type="button"
-                      onClick={() => {
-                        setCurrentTab(`occ_${occ.id}`);
-                        setOccasionsDropdownOpen(false);
-                      }}
-                      className="w-full px-3 py-2 text-right hover:bg-[#FFF5F7] flex items-center justify-between text-xs text-[#2D141E] hover:text-[#AD647D] transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span>{occ.emoji}</span>
-                        <span className="font-medium">{occ.name}</span>
-                      </div>
-                      <span className="text-[10px] text-gray-400 font-bold">
-                        {products.filter(p => p.occasions && p.occasions.includes(occ.id)).length}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {categories.slice(0, 5).map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => {
-                setCurrentTab(`cat_${cat.slug}`);
-              }}
-              className={`px-3 py-1.5 rounded-full transition whitespace-nowrap ${
-                currentTab === `cat_${cat.slug}`
-                  ? 'bg-[#E7A0B4] text-white font-bold'
-                  : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-              }`}
-            >
-              {cat.name}
-            </button>
-          ))}
-
-          <button
-            onClick={() => setCurrentTab('affiliate')}
-            className={`px-3 py-1.5 rounded-full transition flex items-center gap-1 ${
-              currentTab === 'affiliate'
-                ? 'bg-[#E7A0B4] text-white font-bold'
-                : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-            }`}
-          >
-            <Sparkles className="w-3 h-3 text-[#C9A46A]" />
-            <span>التسويق بالعمولة</span>
-          </button>
-
-          <button
-            onClick={() => setCurrentTab('about')}
-            className={`px-3 py-1.5 rounded-full transition ${
-              currentTab === 'about'
-                ? 'bg-[#E7A0B4] text-white font-bold'
-                : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-            }`}
-          >
-            من نحن
-          </button>
-
-          <button
-            onClick={() => setCurrentTab('contact')}
-            className={`px-3 py-1.5 rounded-full transition ${
-              currentTab === 'contact'
-                ? 'bg-[#E7A0B4] text-white font-bold'
-                : 'hover:text-[#AD647D] hover:bg-[#FFF0F4]'
-            }`}
-          >
-            اتصل بنا
-          </button>
-        </nav>
       </div>
 
-      {/* Mobile Drawer Menu */}
+      {/* Mobile Drawer Menu (Essential utility navigation only — category & boutique links live cleanly in BottomNavSection) */}
       {mobileMenuOpen && (
-        <div className="md:hidden bg-white border-t border-[#F8DDE6] px-4 py-4 space-y-2 animate-fadeIn shadow-lg">
+        <div className="md:hidden bg-white border-t border-[#F8DDE6] px-4 py-4 space-y-2.5 animate-fadeIn shadow-lg">
           <div className="relative pb-3 border-b border-pink-100">
             <input
               type="text"
@@ -459,10 +374,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Search className="w-4 h-4 text-[#AD647D] absolute right-3 top-2.5 pointer-events-none" />
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-2">
+          <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               onClick={() => { setCurrentTab('home'); setMobileMenuOpen(false); }}
-              className={`p-2.5 text-right rounded-xl text-xs font-semibold ${
+              className={`p-2.5 text-right rounded-xl text-xs font-semibold cursor-pointer ${
                 currentTab === 'home' ? 'bg-[#E7A0B4] text-white' : 'bg-[#FFF9FA] text-[#4A2030]'
               }`}
             >
@@ -470,93 +385,52 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
             <button
               onClick={() => { setCurrentTab('products'); setMobileMenuOpen(false); }}
-              className={`p-2.5 text-right rounded-xl text-xs font-semibold ${
+              className={`p-2.5 text-right rounded-xl text-xs font-semibold cursor-pointer ${
                 currentTab === 'products' ? 'bg-[#E7A0B4] text-white' : 'bg-[#FFF9FA] text-[#4A2030]'
               }`}
             >
-              جميع المنتجات
+              تصفح المتجر والفلترة
             </button>
           </div>
 
-          <div className="text-[11px] font-bold text-[#AD647D] pt-2 px-1">التصنيفات</div>
-          <div className="grid grid-cols-1 gap-1">
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => {
-                  setCurrentTab(`cat_${cat.slug}`);
-                  setMobileMenuOpen(false);
-                }}
-                className={`p-2 text-right rounded-lg text-xs ${
-                  currentTab === `cat_${cat.slug}` ? 'bg-[#F8DDE6] text-[#AD647D] font-bold' : 'hover:bg-pink-50'
-                }`}
-              >
-                • {cat.name}
-              </button>
-            ))}
-          </div>
-
-          {/* Occasions Section in Mobile Drawer */}
-          <div className="text-[11px] font-bold text-[#AD647D] pt-2 px-1 flex items-center gap-1">
-            <Gift className="w-3.5 h-3.5 text-[#C9A46A]" />
-            <span>الهدايا حسب المناسبة</span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {STORE_OCCASIONS.map((occ) => {
-              const count = products.filter(p => p.occasions && p.occasions.includes(occ.id)).length;
-              return (
-                <button
-                  key={occ.id}
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab(`occ_${occ.id}`);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`p-2 text-right rounded-xl text-xs flex items-center justify-between transition cursor-pointer ${
-                    currentTab === `occ_${occ.id}` 
-                      ? 'bg-[#F8DDE6] text-[#AD647D] font-bold' 
-                      : 'bg-[#FFF9FA] text-[#4A2030] hover:bg-pink-50'
-                  }`}
-                >
-                  <span className="truncate">{occ.emoji} {occ.name}</span>
-                  <span className="text-[10px] text-gray-400 font-normal">({count})</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="pt-3 border-t border-pink-100 flex flex-col gap-2">
+          <div className="pt-2 border-t border-pink-100 flex flex-col gap-2">
             <button
               onClick={() => { setCurrentTab('tracking'); setMobileMenuOpen(false); }}
-              className="w-full py-2 px-3 bg-[#FFF4F7] text-[#AD647D] rounded-xl text-xs font-semibold text-right flex items-center justify-between"
+              className="w-full py-2.5 px-3 bg-[#FFF4F7] text-[#AD647D] rounded-xl text-xs font-semibold text-right flex items-center justify-between cursor-pointer"
             >
               <span>تتبع شحنتك وطلبك</span>
               <Compass className="w-4 h-4" />
             </button>
 
             <button
-              onClick={() => { setCurrentTab('affiliate'); setMobileMenuOpen(false); }}
-              className="w-full py-2 px-3 bg-[#FFF0F4] text-[#AD647D] border border-[#F8DDE6] rounded-xl text-xs font-bold text-right flex items-center justify-between"
-            >
-              <span>برنامج التسويق بالعمولة وصناع المحتوى</span>
-              <Share2 className="w-4 h-4 text-[#C9A46A]" />
-            </button>
-
-            <button
               onClick={() => { setCurrentTab('account'); setMobileMenuOpen(false); }}
-              className="w-full py-2 px-3 bg-[#FFF4F7] text-[#AD647D] rounded-xl text-xs font-semibold text-right flex items-center justify-between"
+              className="w-full py-2.5 px-3 bg-[#FFF4F7] text-[#AD647D] rounded-xl text-xs font-semibold text-right flex items-center justify-between cursor-pointer"
             >
               <span>حسابي وطلباتي</span>
               <UserIcon className="w-4 h-4" />
             </button>
 
             <button
-              onClick={() => { setCurrentTab('admin'); setMobileMenuOpen(false); }}
-              className="w-full py-2 px-3 bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A] rounded-xl text-xs font-bold text-right flex items-center justify-between"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                const el = document.getElementById('bottom-navigation-section');
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="w-full py-2.5 px-3 bg-[#FFF9FA] border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-semibold text-right flex items-center justify-between cursor-pointer"
             >
-              <span>لوحة التحكم الإدارية</span>
-              <ShieldCheck className="w-4 h-4 text-[#C9A46A]" />
+              <span>دليل أقسام البوتيك والروابط</span>
+              <Gift className="w-4 h-4 text-[#C9A46A]" />
             </button>
+
+            {!authLoading && isStaff && (
+              <button
+                onClick={() => { setCurrentTab('admin'); setMobileMenuOpen(false); }}
+                className="w-full py-2.5 px-3 bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A] rounded-xl text-xs font-bold text-right flex items-center justify-between cursor-pointer"
+              >
+                <span>لوحة التحكم الإدارية</span>
+                <ShieldCheck className="w-4 h-4 text-[#C9A46A]" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -581,9 +455,30 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Search className="w-4 h-4 text-[#AD647D] absolute right-3 top-3.5" />
             </div>
 
-            {searchQuery && (
+            {trimmedSearch && (
               <div className="mt-3 max-h-60 overflow-y-auto divide-y divide-pink-50">
-                {searchResults.map(prod => (
+                {searchPackageResults.map(pkg => (
+                  <div
+                    key={`m-pkg-${pkg.id}`}
+                    onClick={() => {
+                      if (onSelectPackage) {
+                        onSelectPackage(pkg.id);
+                      } else {
+                        setCurrentTab('products');
+                      }
+                      setShowSearchModal(false);
+                      setSearchQuery('');
+                    }}
+                    className="py-2 flex items-center gap-3 cursor-pointer"
+                  >
+                    <img src={pkg.image} className="w-10 h-10 rounded-lg object-cover border border-[#C9A46A]/40" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-bold truncate">🎁 {pkg.name}</div>
+                      <div className="text-[11px] text-[#AD647D]">{pkg.price} ر.س</div>
+                    </div>
+                  </div>
+                ))}
+                {searchProductResults.map(prod => (
                   <div
                     key={prod.id}
                     onClick={() => {
@@ -594,12 +489,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="py-2 flex items-center gap-3 cursor-pointer"
                   >
                     <img src={prod.image} className="w-10 h-10 rounded-lg object-cover" />
-                    <div className="flex-1">
-                      <div className="text-xs font-bold">{prod.name}</div>
-                      <div className="text-[11px] text-[#AD647D]">{prod.price} ر.س</div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-bold truncate">{prod.name}</div>
+                      <div className="text-[11px] text-[#AD647D]">{prod.salePrice || prod.price} ر.س</div>
                     </div>
                   </div>
                 ))}
+                {totalSearchCount === 0 && (
+                  <div className="py-4 text-center text-xs text-gray-500">
+                    لا توجد نتائج مطابقة للبحث
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -127,7 +127,8 @@ export async function testConnection() {
     }
   }
 }
-testConnection();
+if (typeof window !== 'undefined') {
+  testConnection();
+}
 
-// Bootstrapped admin email
-export const SUPER_ADMIN_EMAIL = "floraf.aten1@gmail.com";
+export { SUPER_ADMIN_EMAIL } from './constants';

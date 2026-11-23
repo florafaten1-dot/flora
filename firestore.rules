@@ -3,227 +3,490 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ==========================================
-    // 0. Helper Functions & Access Control
+    // Global Safety Net (Default Deny)
     // ==========================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
+    // 0. Helper Primitives & Access Control
+    // ==========================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isAuthenticated() {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
     function isSuperAdmin() {
-      return isAuthenticated() && request.auth.token.email.lower() == 'floraf.aten1@gmail.com';
+      return isEmailVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'floraf.aten1@gmail.com';
     }
 
     function isStaff() {
       return isSuperAdmin() || (
-        isAuthenticated() && 
+        isAuthenticated() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin', 'employee']
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin', 'employee'] &&
+        (
+          !('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'suspended'
+        )
       );
+    }
+
+    // ==========================================
+    // Validation Blueprints (Pure static checks)
+    // ==========================================
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll(['storeName']) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 200 &&
+        (!('storeNameEn' in data) || (data.storeNameEn is string && data.storeNameEn.size() <= 200)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 300)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
+        (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 10000)) &&
+        (!('deliveryFeeDefault' in data) || (data.deliveryFeeDefault is number && data.deliveryFeeDefault >= 0 && data.deliveryFeeDefault <= 1000)) &&
+        (!('freeDeliveryThreshold' in data) || (data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0 && data.freeDeliveryThreshold <= 50000)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'price', 'category']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'nameEn', 'description', 'price', 'salePrice', 'category', 'categoryName',
+          'image', 'images', 'stock', 'colors', 'isActive', 'featured', 'isBestSeller', 'isNew',
+          'flowerType', 'sizes', 'addons', 'occasions', 'rating', 'reviewsCount',
+          'allowCardMessage', 'lastOrderId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 200)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
+        data.price is number && data.price > 0 && data.price <= 100000 &&
+        (!('salePrice' in data) || data.salePrice == null || (data.salePrice is number && data.salePrice >= 0 && data.salePrice <= 100000)) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 128 &&
+        (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 150)) &&
+        (!('image' in data) || (data.image is string && data.image.size() <= 2000000)) &&
+        (!('images' in data) || (data.images is list && data.images.size() <= 20 && (data.images.size() == 0 || data.images[0] is string))) &&
+        (!('stock' in data) || (data.stock is number && data.stock >= 0 && data.stock <= 100000)) &&
+        (!('colors' in data) || (data.colors is list && data.colors.size() <= 30 && (data.colors.size() == 0 || data.colors[0] is map))) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (!('featured' in data) || data.featured is bool) &&
+        (!('isBestSeller' in data) || data.isBestSeller is bool) &&
+        (!('isNew' in data) || data.isNew is bool) &&
+        (!('flowerType' in data) || (data.flowerType is string && data.flowerType.size() <= 40)) &&
+        (!('sizes' in data) || (data.sizes is list && data.sizes.size() <= 20 && (data.sizes.size() == 0 || data.sizes[0] is map))) &&
+        (!('addons' in data) || (data.addons is list && data.addons.size() <= 30 && (data.addons.size() == 0 || data.addons[0] is map))) &&
+        (!('occasions' in data) || (data.occasions is list && data.occasions.size() <= 30 && (data.occasions.size() == 0 || data.occasions[0] is string))) &&
+        (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+        (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0 && data.reviewsCount <= 1000000)) &&
+        (!('allowCardMessage' in data) || data.allowCardMessage is bool) &&
+        (!('lastOrderId' in data) || (data.lastOrderId is string && isValidId(data.lastOrderId))) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidPackage(data) {
+      return data.keys().hasAll(['id', 'name', 'price', 'items', 'occasionIds', 'isActive', 'displayOrder']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'nameEn', 'description', 'descriptionEn', 'image', 'images',
+          'price', 'originalPrice', 'items', 'occasionIds', 'isActive', 'displayOrder',
+          'allowCardMessage', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 200 &&
+        (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 200)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 4000)) &&
+        (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 4000)) &&
+        (!('image' in data) || (data.image is string && data.image.size() <= 2000000)) &&
+        (!('images' in data) || (data.images is list && data.images.size() <= 15 && (data.images.size() == 0 || data.images[0] is string))) &&
+        data.price is number && data.price > 0 && data.price <= 100000 &&
+        (!('originalPrice' in data) || data.originalPrice == null || (data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 100000)) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.occasionIds is list && data.occasionIds.size() <= 30 && (data.occasionIds.size() == 0 || data.occasionIds[0] is string) &&
+        data.isActive is bool &&
+        data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 10000 &&
+        (!('allowCardMessage' in data) || data.allowCardMessage is bool) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidOccasion(data) {
+      return data.keys().hasAll(['id', 'name', 'isActive']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'nameEn', 'emoji', 'description', 'badge',
+          'bgGradient', 'isActive', 'order', 'isDefault', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 150 &&
+        (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 150)) &&
+        (!('emoji' in data) || (data.emoji is string && data.emoji.size() <= 16)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('badge' in data) || (data.badge is string && data.badge.size() <= 80)) &&
+        (!('bgGradient' in data) || (data.bgGradient is string && data.bgGradient.size() <= 200)) &&
+        data.isActive is bool &&
+        (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 1000)) &&
+        (!('isDefault' in data) || data.isDefault is bool) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'slug']) &&
+        data.keys().hasOnly(['id', 'name', 'nameEn', 'slug', 'image', 'description', 'order']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+        (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 150)) &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 128 &&
+        (!('image' in data) || (data.image is string && data.image.size() <= 2000000)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 1000));
+    }
+
+    function isValidBanner(data) {
+      return data.keys().hasAll(['title', 'imageUrl']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'subtitle', 'imageUrl', 'mobileImageUrl', 'altText',
+          'linkType', 'linkValue', 'buttonText', 'isActive', 'order',
+          'startDate', 'endDate', 'objectFit', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() <= 250 &&
+        (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 400)) &&
+        data.imageUrl is string && data.imageUrl.size() <= 2000000 &&
+        (!('mobileImageUrl' in data) || (data.mobileImageUrl is string && data.mobileImageUrl.size() <= 2000000)) &&
+        (!('altText' in data) || (data.altText is string && data.altText.size() <= 250)) &&
+        (!('linkType' in data) || (data.linkType is string && data.linkType.size() <= 40)) &&
+        (!('linkValue' in data) || (data.linkValue is string && data.linkValue.size() <= 500)) &&
+        (!('buttonText' in data) || (data.buttonText is string && data.buttonText.size() <= 100)) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 1000));
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll(['code', 'discountType', 'discountValue']) &&
+        data.keys().hasOnly([
+          'id', 'code', 'discountType', 'discountValue', 'minOrderAmount',
+          'isActive', 'usageCount', 'lastOrderId', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 64 &&
+        data.discountType in ['percentage', 'fixed'] &&
+        data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 10000 &&
+        (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 50000)) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (!('usageCount' in data) || (data.usageCount is number && data.usageCount >= 0 && data.usageCount <= 10000000)) &&
+        (!('lastOrderId' in data) || (data.lastOrderId is string && isValidId(data.lastOrderId))) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'customerName', 'customerPhone', 'deliveryCity', 'deliveryDistrict',
+          'deliveryAddress', 'subtotal', 'total', 'status', 'paymentStatus', 'items'
+        ]) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 150 &&
+        data.customerPhone is string && data.customerPhone.size() >= 9 && data.customerPhone.size() <= 30 &&
+        data.deliveryCity is string && data.deliveryCity.size() >= 3 && data.deliveryCity.size() <= 150 &&
+        data.deliveryCity.matches('.*مكة.*') &&
+        data.deliveryDistrict is string && data.deliveryDistrict.size() >= 2 && data.deliveryDistrict.size() <= 150 &&
+        data.deliveryAddress is string && data.deliveryAddress.size() >= 3 && data.deliveryAddress.size() <= 500 &&
+        data.subtotal is number && data.subtotal >= 20 && data.subtotal <= 500000 &&
+        data.total is number && data.total >= 20 && data.total <= 500000 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map &&
+        (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 64)) &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['productId', 'rating', 'comment']) &&
+        data.keys().hasOnly(['id', 'productId', 'userId', 'userName', 'userEmail', 'rating', 'comment', 'createdAt', 'verifiedPurchase']) &&
+        data.productId is string && isValidId(data.productId) &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 2000 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+        (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
+        (!('verifiedPurchase' in data) || data.verifiedPurchase is bool);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'role']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone', 'role', 'status',
+          'emailVerified', 'affiliateId', 'wishlist', 'addresses',
+          'defaultAddress', 'district', 'photoURL', 'createdAt', 'updatedAt'
+        ]) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.role in ['owner', 'admin', 'employee', 'customer', 'affiliate'] &&
+        (!('status' in data) || data.status in ['active', 'suspended']) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('wishlist' in data) || (data.wishlist is list && data.wishlist.size() <= 200));
+    }
+
+    function isValidAffiliate(data) {
+      return data.keys().hasAll(['userId', 'status']) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.status in ['pending', 'approved', 'rejected', 'suspended', 'active'] &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 150)) &&
+        (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 150)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('iban' in data) || (data.iban is string && data.iban.size() <= 64));
+    }
+
+    function isValidPayout(data) {
+      return data.keys().hasAll(['affiliateId', 'amount', 'status']) &&
+        data.affiliateId is string && data.affiliateId.size() <= 128 &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
+        data.status in ['pending', 'approved', 'paid', 'rejected'];
     }
 
     // ==========================================
     // 1. Store Settings
     // ==========================================
-    // Public read: store info, delivery thresholds (minOrder: 50, freeDelivery: 300)
-    // Write: Strictly SuperAdmin and Store Staff
     match /storeSettings/{settingId} {
-      allow read: if true;
-      allow write: if isStaff() || isSuperAdmin();
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create, update: if isValidId(settingId) && isStaff() && isValidStoreSettings(incoming());
+      allow delete: if isValidId(settingId) && isStaff();
     }
 
     // ==========================================
-    // 2. Products Catalog
+    // 2. Products Catalog (with Pillar 7 Atomic Order Stock Decrement)
     // ==========================================
-    // Public read: browsing catalog
-    // NO DIRECT CLIENT UPDATE: Non-staff users CANNOT modify products, prices, or stock.
-    // Prevents direct unauthorized stock decrements or price tampering.
     match /products/{productId} {
-      allow read: if true;
-      allow write: if isStaff();
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isValidId(productId) && isStaff() && isValidProduct(incoming());
+      allow update: if isValidId(productId) && isValidProduct(incoming()) && (
+        isStaff() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'colors', 'lastOrderId', 'updatedAt']) &&
+          'lastOrderId' in incoming() &&
+          isValidId(incoming().lastOrderId) &&
+          (!('stock' in incoming()) || (
+            incoming().stock is number &&
+            incoming().stock >= 0 &&
+            (!('stock' in existing()) || incoming().stock <= existing().stock)
+          )) &&
+          !exists(/databases/$(database)/documents/orders/$(incoming().lastOrderId)) &&
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)) &&
+          getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.id == incoming().lastOrderId
+        )
+      );
+      allow delete: if isValidId(productId) && isStaff();
     }
 
     // ==========================================
-    // 3. Categories & Banners
+    // 3. Coordinated Packages (Strict Active-Only Public Visibility)
+    // ==========================================
+    match /packages/{packageId} {
+      allow get: if isValidId(packageId) && (existing().isActive == true || isStaff());
+      allow list: if resource.data.isActive == true || isStaff();
+      allow create: if isValidId(packageId) && isStaff() && isValidPackage(incoming()) && incoming().id == packageId;
+      allow update: if isValidId(packageId) && isStaff() && isValidPackage(incoming()) && incoming().id == packageId;
+      allow delete: if isValidId(packageId) && isStaff();
+    }
+
+    // ==========================================
+    // 4. Dynamic Occasions (Strict Active-Only Public Visibility)
+    // ==========================================
+    match /occasions/{occasionId} {
+      allow get: if isValidId(occasionId) && (existing().isActive == true || isStaff());
+      allow list: if resource.data.isActive == true || isStaff();
+      allow create: if isValidId(occasionId) && isStaff() && isValidOccasion(incoming()) && incoming().id == occasionId;
+      allow update: if isValidId(occasionId) && isStaff() && isValidOccasion(incoming()) && incoming().id == occasionId;
+      allow delete: if isValidId(occasionId) && isStaff();
+    }
+
+    // ==========================================
+    // 5. Categories & Banners
     // ==========================================
     match /categories/{categoryId} {
-      allow read: if true;
-      allow write: if isStaff();
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create, update: if isValidId(categoryId) && isStaff() && isValidCategory(incoming());
+      allow delete: if isValidId(categoryId) && isStaff();
     }
 
     match /banners/{bannerId} {
-      allow read: if true;
-      allow write: if isStaff();
+      allow get: if isValidId(bannerId);
+      allow list: if true;
+      allow create, update: if isValidId(bannerId) && isStaff() && isValidBanner(incoming());
+      allow delete: if isValidId(bannerId) && isStaff();
     }
 
     // ==========================================
-    // 4. Coupons & Discounts
+    // 6. Coupons & Discounts (Pillar 7 Atomic Usage Increment)
     // ==========================================
-    // Public read: validating coupon codes during checkout
-    // Non-staff CANNOT modify coupons, discount values, or usageCount directly.
     match /coupons/{couponId} {
-      allow read: if true;
-      allow write: if isStaff();
+      allow get: if isValidId(couponId);
+      allow list: if true;
+      allow create: if isValidId(couponId) && isStaff() && isValidCoupon(incoming());
+      allow update: if isValidId(couponId) && isValidCoupon(incoming()) && (
+        isStaff() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'lastOrderId', 'updatedAt']) &&
+          'lastOrderId' in incoming() &&
+          isValidId(incoming().lastOrderId) &&
+          incoming().usageCount is number &&
+          (!('usageCount' in existing()) || incoming().usageCount == existing().usageCount + 1) &&
+          !exists(/databases/$(database)/documents/orders/$(incoming().lastOrderId)) &&
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)) &&
+          getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.id == incoming().lastOrderId
+        )
+      );
+      allow delete: if isValidId(couponId) && isStaff();
     }
 
     // ==========================================
-    // 5. Orders
+    // 7. Orders (PII Protected, Minimum 20 SAR, Makkah Only)
     // ==========================================
-    // Privacy & Security:
-    // - NO GENERAL READ: Strangers cannot list or view other customers' orders.
-    // - Staff can view and list all orders.
-    // - Authenticated customers can ONLY view/list their own orders (userId == request.auth.uid).
-    // - Updates & Deletions: Staff only.
-    // - Order Creation (Strict Schema):
-    //   * customerName (min 2 chars)
-    //   * customerPhone (min 9 chars)
-    //   * deliveryCity MUST contain Makkah (مكة)
-    //   * deliveryDistrict (min 2 chars)
-    //   * deliveryAddress (min 3 chars)
-    //   * subtotal >= 50 SAR & total >= 50 SAR
-    //   * status must be 'new' or 'pending_payment'
-    //   * paymentStatus must be 'unpaid' or 'pending'
-    //   * items must be non-empty list
-    //   * If user is authenticated, userId must match request.auth.uid
     match /orders/{orderId} {
-      allow create: if 
-        request.resource.data.customerName is string &&
-        request.resource.data.customerName.size() >= 2 &&
-        request.resource.data.customerPhone is string &&
-        request.resource.data.customerPhone.size() >= 9 &&
-        request.resource.data.deliveryCity is string &&
-        request.resource.data.deliveryCity.matches('.*مكة.*') &&
-        request.resource.data.deliveryDistrict is string &&
-        request.resource.data.deliveryDistrict.size() >= 2 &&
-        request.resource.data.deliveryAddress is string &&
-        request.resource.data.deliveryAddress.size() >= 3 &&
-        request.resource.data.subtotal is number &&
-        request.resource.data.subtotal >= 50 &&
-        request.resource.data.total is number &&
-        request.resource.data.total >= 50 &&
-        request.resource.data.status in ['new', 'pending_payment'] &&
-        request.resource.data.paymentStatus in ['unpaid', 'pending'] &&
-        request.resource.data.items is list &&
-        request.resource.data.items.size() > 0 &&
-        (!isAuthenticated() || request.resource.data.userId == request.auth.uid);
+      allow create: if isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().status in ['new', 'pending_payment'] &&
+        incoming().paymentStatus in ['unpaid', 'pending'] &&
+        (!isAuthenticated() || incoming().userId == request.auth.uid);
 
       allow list: if isStaff() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
       );
 
-      allow get: if isStaff() || (
-        isAuthenticated() && resource.data.userId == request.auth.uid
-      );
-
-      allow update, delete: if isStaff();
-    }
-
-    // ==========================================
-    // 6. Product Reviews
-    // ==========================================
-    match /reviews/{reviewId} {
-      allow read: if true;
-      allow create: if request.resource.data.rating is int &&
-        request.resource.data.rating >= 1 && 
-        request.resource.data.rating <= 5 &&
-        request.resource.data.comment is string &&
-        request.resource.data.comment.size() >= 2;
-      allow update, delete: if isStaff();
-    }
-
-    // ==========================================
-    // 7. Users Profiles & Anti-Privilege Escalation
-    // ==========================================
-    // - Read: User can read own document, Staff can read all.
-    // - Create: Regular users can ONLY create profile with role == 'customer'.
-    // - Update: Regular users can ONLY modify safe personal profile fields:
-    //   (displayName, phone, addresses, defaultAddress, district, photoURL, updatedAt)
-    // - CANNOT modify: role, isStaff, permissions, or email!
-    // - Anti-Privilege Escalation:
-    //   * Users CANNOT activate isStaff or change their role to 'admin'/'employee'/'owner'.
-    //   * Only SuperAdmin can assign 'owner' role or delete users.
-    match /users/{userId} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isStaff());
-
-      allow create: if isAuthenticated() && request.auth.uid == userId && (
-        isSuperAdmin() || (
-          request.resource.data.role == 'customer' &&
-          !('isStaff' in request.resource.data && request.resource.data.isStaff == true)
+      allow get: if isValidId(orderId) && (
+        isStaff() || (
+          isAuthenticated() && existing().userId == request.auth.uid
         )
       );
 
-      allow update: if isSuperAdmin() || (
-        isStaff() && request.resource.data.role != 'owner' && resource.data.role != 'owner'
-      ) || (
-        isAuthenticated() && request.auth.uid == userId &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'displayName', 'phone', 'addresses', 'defaultAddress', 'district', 'photoURL', 'updatedAt'
-        ]) &&
-        (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) &&
-        (!('isStaff' in request.resource.data) || request.resource.data.isStaff == resource.data.isStaff)
-      );
-
-      allow delete: if isSuperAdmin();
+      allow update: if isValidId(orderId) && isStaff() && isValidOrder(incoming());
+      allow delete: if isValidId(orderId) && isStaff();
     }
 
     // ==========================================
-    // 8. Affiliates & Marketing Program
+    // 8. Product Reviews
     // ==========================================
-    // - Read: Staff can read all; Affiliate can read own profile.
-    // - Create: Authenticated user can submit application with initial 0 financial balances.
-    // - Update: Staff full control.
-    //   Affiliate can ONLY update personal profile/bank details (fullName, phone, email, bankName, iban, accountHolder, socialLinks, updatedAt).
-    //   CANNOT tamper with: totalOrders, totalSales, totalEarnings, pendingBalance, paidBalance, commissionValue, status.
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isValidId(reviewId) &&
+        isValidReview(incoming()) &&
+        exists(/databases/$(database)/documents/products/$(incoming().productId));
+      allow update: if isValidId(reviewId) && isStaff() && isValidReview(incoming());
+      allow delete: if isValidId(reviewId) && isStaff();
+    }
+
+    // ==========================================
+    // 9. Users Profiles & Anti-Privilege Escalation
+    // ==========================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isAuthenticated() && (request.auth.uid == userId || isStaff());
+      allow list: if isStaff();
+
+      allow create: if isValidId(userId) &&
+        isAuthenticated() &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) && (
+          isSuperAdmin() || (
+            incoming().role == 'customer' &&
+            (!('status' in incoming()) || incoming().status == 'active')
+          )
+        );
+
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) && (
+          isSuperAdmin() || (
+            isStaff() &&
+            incoming().role != 'owner' &&
+            existing().role != 'owner'
+          ) || (
+            isAuthenticated() &&
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'addresses', 'defaultAddress',
+              'district', 'photoURL', 'wishlist', 'emailVerified', 'updatedAt'
+            ]) &&
+            incoming().role == existing().role &&
+            (!('status' in incoming()) || !('status' in existing()) || incoming().status == existing().status)
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // ==========================================
+    // 10. Affiliates & Marketing Program
+    // ==========================================
     match /affiliates/{affiliateId} {
-      allow read: if isStaff() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(affiliateId) && (isStaff() || (isAuthenticated() && existing().userId == request.auth.uid));
+      allow list: if isStaff() || (isAuthenticated() && resource.data.userId == request.auth.uid);
 
-      allow create: if isAuthenticated() && 
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.status in ['pending', 'active'] &&
-        (!('totalEarnings' in request.resource.data) || request.resource.data.totalEarnings == 0) &&
-        (!('pendingBalance' in request.resource.data) || request.resource.data.pendingBalance == 0) &&
-        (!('totalOrders' in request.resource.data) || request.resource.data.totalOrders == 0);
+      allow create: if isValidId(affiliateId) &&
+        isAuthenticated() &&
+        isValidAffiliate(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status in ['pending', 'active'] &&
+        (!('totalEarnings' in incoming()) || incoming().totalEarnings == 0) &&
+        (!('pendingBalance' in incoming()) || incoming().pendingBalance == 0) &&
+        (!('totalOrders' in incoming()) || incoming().totalOrders == 0);
 
-      allow update: if isStaff() || (
-        isAuthenticated() && resource.data.userId == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'fullName', 'phone', 'email', 'bankName', 'iban', 'accountHolder', 'socialLinks', 'updatedAt'
-        ])
+      allow update: if isValidId(affiliateId) && isValidAffiliate(incoming()) && (
+        isStaff() || (
+          isAuthenticated() &&
+          existing().userId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'bankName', 'iban', 'accountHolder', 'socialLinks', 'updatedAt'
+          ]) &&
+          incoming().userId == existing().userId &&
+          incoming().status == existing().status
+        )
       );
 
-      allow delete: if isStaff();
+      allow delete: if isValidId(affiliateId) && isStaff();
     }
 
     // ==========================================
-    // 9. Payout Requests
+    // 11. Payout Requests
     // ==========================================
-    // - Read: Staff, or Affiliate for own payouts.
-    // - Create: Affiliate can submit a payout request in 'pending' status with amount > 0.
-    // - Update / Delete: Staff only. (Affiliates cannot mark as paid or tamper with amounts).
     match /payouts/{payoutId} {
-      allow read: if isStaff() || (isAuthenticated() && resource.data.affiliateId == request.auth.uid);
-      allow create: if isAuthenticated() && 
-        request.resource.data.affiliateId == request.auth.uid &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.amount is number &&
-        request.resource.data.amount > 0;
-      allow update, delete: if isStaff();
+      allow get: if isValidId(payoutId) && (isStaff() || (isAuthenticated() && existing().affiliateId == request.auth.uid));
+      allow list: if isStaff() || (isAuthenticated() && resource.data.affiliateId == request.auth.uid);
+
+      allow create: if isValidId(payoutId) &&
+        isAuthenticated() &&
+        isValidPayout(incoming()) &&
+        incoming().affiliateId == request.auth.uid &&
+        incoming().status == 'pending';
+
+      allow update: if isValidId(payoutId) && isStaff() && isValidPayout(incoming());
+      allow delete: if isValidId(payoutId) && isStaff();
     }
 
     // ==========================================
-    // 10. Affiliate Transactions
+    // 12. Affiliate Transactions
     // ==========================================
-    // - Read: Staff, or Affiliate for own transaction records.
-    // - Write: Staff only (cannot be created or forged directly by clients).
     match /affiliateTransactions/{transId} {
-      allow read: if isStaff() || (isAuthenticated() && resource.data.affiliateId == request.auth.uid);
-      allow write: if isStaff();
-    }
-
-    // ==========================================
-    // 11. Default Deny for all other collections
-    // ==========================================
-    match /{document=**} {
-      allow read, write: if isStaff();
+      allow get: if isValidId(transId) && (isStaff() || (isAuthenticated() && existing().affiliateId == request.auth.uid));
+      allow list: if isStaff() || (isAuthenticated() && resource.data.affiliateId == request.auth.uid);
+      allow create, update, delete: if isValidId(transId) && isStaff();
     }
   }
 }

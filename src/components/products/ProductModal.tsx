@@ -22,7 +22,7 @@ import {
   Copy,
   MessageCircle
 } from 'lucide-react';
-import { Product, ProductSize, ProductAddon, ProductReview } from '../../types';
+import { Product, ProductSize, ProductAddon, ProductColor } from '../../types';
 import { useStore } from '../../context/StoreContext';
 
 interface ProductModalProps {
@@ -37,7 +37,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   onOpenCart
 }) => {
   const { 
-    products,
+    visibleProducts,
     addToCart, 
     isInWishlist, 
     toggleWishlist,
@@ -49,8 +49,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
   if (!product) return null;
 
-  // Track live product with updated rating & reviewsCount
-  const liveProduct = products.find(p => p.id === product.id) || product;
+  // Track live active product with updated rating & reviewsCount
+  const liveProduct = visibleProducts.find(p => p.id === product.id) || (product.isActive !== false ? product : null);
+  if (!liveProduct) return null;
   const productReviews = getProductReviews(liveProduct.id);
 
   // Active view tab inside modal
@@ -62,7 +63,17 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   }, [liveProduct]);
   const [selectedImage, setSelectedImage] = useState<string>(liveProduct.image);
 
+  // Active colors if configured
+  const activeColors = React.useMemo(
+    () => (liveProduct.colors || []).filter(c => c.isActive !== false),
+    [liveProduct.colors]
+  );
+
   // Selected variations
+  const [selectedColor, setSelectedColor] = useState<ProductColor | undefined>(() => {
+    const firstAvailable = activeColors.find(c => c.stock > 0);
+    return firstAvailable || activeColors[0];
+  });
   const [selectedSize, setSelectedSize] = useState<ProductSize | undefined>(
     liveProduct.sizes && liveProduct.sizes.length > 0 ? liveProduct.sizes[0] : undefined
   );
@@ -72,6 +83,12 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const [recipientName, setRecipientName] = useState('');
   const [addedSuccess, setAddedSuccess] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const availableStock = selectedColor
+    ? selectedColor.stock
+    : activeColors.length > 0
+    ? 0
+    : liveProduct.stock;
 
   // Generate clean persistent product URL
   const getProductShareUrl = () => {
@@ -133,6 +150,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   // Reset variation state when product changes
   useEffect(() => {
     setSelectedImage(liveProduct.image);
+    const nextColors = (liveProduct.colors || []).filter(c => c.isActive !== false);
+    const firstAvailColor = nextColors.find(c => c.stock > 0) || nextColors[0];
+    setSelectedColor(firstAvailColor);
     setSelectedSize(liveProduct.sizes && liveProduct.sizes.length > 0 ? liveProduct.sizes[0] : undefined);
     setSelectedAddons([]);
     setQuantity(1);
@@ -142,17 +162,25 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     setActiveTab('details');
   }, [liveProduct.id]);
 
+  // Clamp quantity when available stock changes
+  useEffect(() => {
+    if (availableStock > 0 && quantity > availableStock) {
+      setQuantity(availableStock);
+    }
+  }, [availableStock, quantity]);
+
   // Complementary suggested items (Cross-sell: chocolates, balloons, teddy, complementary gifts)
   const [addedCompId, setAddedCompId] = useState<string | null>(null);
   const suggestedComplementaryProducts = React.useMemo(() => {
-    return products
+    return visibleProducts
       .filter(p => 
         p.id !== liveProduct.id && 
         p.stock > 0 &&
+        (!p.colors || p.colors.length === 0) &&
         (p.category === 'chocolates-treats' || p.category === 'balloons-party' || p.category === 'occasions-gifts' || p.category === liveProduct.category)
       )
       .slice(0, 2);
-  }, [products, liveProduct]);
+  }, [visibleProducts, liveProduct]);
 
   const handleAddComplementary = (compProduct: Product) => {
     addToCart(compProduct, 1);
@@ -202,11 +230,12 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   };
 
   const handleAddToCart = () => {
+    if (availableStock <= 0) return;
     const fullCardText = giftCardMessage.trim() 
       ? `${recipientName ? `إلى: ${recipientName}\n` : ''}${giftCardMessage}`
       : undefined;
 
-    addToCart(liveProduct, quantity, selectedSize, selectedAddons, fullCardText);
+    addToCart(liveProduct, Math.min(quantity, availableStock), selectedSize, selectedAddons, fullCardText, selectedColor);
     setAddedSuccess(true);
     setTimeout(() => {
       setAddedSuccess(false);
@@ -533,10 +562,10 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                   </div>
 
                   <div className="text-left">
-                    {liveProduct.stock > 0 ? (
+                    {availableStock > 0 ? (
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200/60 inline-flex items-center gap-1">
                         <Check className="w-3 h-3 text-emerald-600" />
-                        <span>متوفر للتجهيز والتوصيل</span>
+                        <span>متوفر ({availableStock} قطعة)</span>
                       </span>
                     ) : (
                       <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-full border border-rose-200/60">
@@ -545,6 +574,48 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Color Selection */}
+                {activeColors.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-bold text-[#AD647D] mb-2 flex items-center justify-between">
+                      <span>اختر اللون المفضل:</span>
+                      <span className="text-[11px] text-[#C9A46A] font-semibold">
+                        {selectedColor ? selectedColor.name : 'يرجى تحديد اللون'}
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {activeColors.map((c) => {
+                        const isSelected = selectedColor?.id === c.id;
+                        const isOut = c.stock <= 0;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            disabled={isOut}
+                            onClick={() => setSelectedColor(c)}
+                            className={`px-3 py-2 rounded-2xl border text-xs flex items-center gap-2 transition cursor-pointer ${
+                              isOut
+                                ? 'border-gray-200 bg-gray-50 text-gray-400 opacity-60 cursor-not-allowed line-through'
+                                : isSelected
+                                ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold ring-2 ring-[#AD647D]/20 shadow-xs'
+                                : 'border-[#F8DDE6] bg-white hover:bg-[#FFF9FA] text-[#4A2030]'
+                            }`}
+                          >
+                            <span
+                              className="w-4 h-4 rounded-full border border-black/15 shrink-0 shadow-inner"
+                              style={{ backgroundColor: c.hex || '#E7A0B4' }}
+                            />
+                            <span>{c.name}</span>
+                            <span className={`text-[10px] ${isOut ? 'text-rose-500' : 'text-gray-400'}`}>
+                              {isOut ? '(نفد)' : `(${c.stock})`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Sizes Selection */}
                 {liveProduct.sizes && liveProduct.sizes.length > 0 && (
@@ -1125,8 +1196,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <span className="w-7 text-center text-xs font-black text-[#2D141E]">{quantity}</span>
                 <button
                   type="button"
-                  onClick={() => setQuantity(quantity + 1)}
-                  className="w-8 h-8 rounded-xl bg-white text-[#AD647D] hover:bg-[#AD647D] hover:text-white transition flex items-center justify-center cursor-pointer shadow-2xs"
+                  disabled={availableStock <= 0 || quantity >= availableStock}
+                  onClick={() => setQuantity(Math.min(availableStock || 1, quantity + 1))}
+                  className="w-8 h-8 rounded-xl bg-white text-[#AD647D] hover:bg-[#AD647D] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center justify-center cursor-pointer shadow-2xs"
                   aria-label="زيادة الكمية"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1150,11 +1222,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddToCart}
-                disabled={liveProduct.stock === 0}
+                disabled={availableStock <= 0}
                 className={`flex-1 py-3.5 px-4 rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md active:scale-95 cursor-pointer ${
                   addedSuccess
                     ? 'bg-emerald-600 text-white animate-pulse'
-                    : liveProduct.stock === 0
+                    : availableStock <= 0
                     ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
                     : 'bg-gradient-to-r from-[#E7A0B4] via-[#AD647D] to-[#8C465F] hover:brightness-105 text-white'
                 }`}
@@ -1167,7 +1239,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 ) : (
                   <>
                     <ShoppingBag className="w-4 h-4" />
-                    <span>{liveProduct.stock === 0 ? 'نفدت الكمية حالياً' : 'إضافة إلى السلة'}</span>
+                    <span>{availableStock <= 0 ? 'نفدت الكمية حالياً' : 'إضافة إلى السلة'}</span>
                   </>
                 )}
               </button>

@@ -1,41 +1,49 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
-  Sparkles, 
   ArrowLeft, 
-  Gift, 
-  Heart, 
-  Check, 
-  Flame,
-  Star 
+  Gift,
+  Package
 } from 'lucide-react';
-import { STORE_OCCASIONS } from '../../lib/initialData';
 import { useStore } from '../../context/StoreContext';
 import { ProductCard } from '../products/ProductCard';
-import { OccasionType, Product } from '../../types';
+import { PackageCard } from '../packages/PackageCard';
+import { Product, GiftPackage } from '../../types';
 
 interface OccasionsSectionProps {
   onNavigate: (tab: string) => void;
   onOpenProductDetails: (product: Product) => void;
+  onOpenPackageDetails?: (pkg: GiftPackage) => void;
 }
 
 export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
   onNavigate,
-  onOpenProductDetails
+  onOpenProductDetails,
+  onOpenPackageDetails
 }) => {
-  const { products } = useStore();
-  const [selectedOccasion, setSelectedOccasion] = useState<OccasionType>('celebrations');
-
-  const activeOccasionInfo = STORE_OCCASIONS.find(o => o.id === selectedOccasion) || STORE_OCCASIONS[0];
-
-  // Real products associated with selected occasion
-  const occasionProducts = products.filter(p => 
-    p.occasions && p.occasions.includes(selectedOccasion)
+  const { visibleProducts, visiblePackages, activeOccasions } = useStore();
+  const [selectedOccasion, setSelectedOccasion] = useState<string>(
+    activeOccasions[0]?.id || 'celebrations'
   );
 
-  // If none explicitly tagged (should not happen with our catalog), fallback to real store products
-  const displayProducts = occasionProducts.length > 0 
-    ? occasionProducts 
-    : products.filter(p => p.category === 'occasions-gifts').slice(0, 4);
+  useEffect(() => {
+    if (activeOccasions.length > 0 && !activeOccasions.some(o => o.id === selectedOccasion)) {
+      setSelectedOccasion(activeOccasions[0].id);
+    }
+  }, [activeOccasions, selectedOccasion]);
+
+  if (activeOccasions.length === 0) {
+    return null;
+  }
+
+  const activeOccasionInfo = activeOccasions.find(o => o.id === selectedOccasion) || activeOccasions[0];
+
+  // Active products & packages associated with selected occasion
+  const occasionProducts = visibleProducts.filter(
+    p => p.occasions && p.occasions.includes(activeOccasionInfo.id)
+  );
+  const occasionPackages = visiblePackages.filter(
+    pkg => pkg.occasionIds && pkg.occasionIds.includes(activeOccasionInfo.id)
+  );
 
   return (
     <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full max-w-full overflow-hidden space-y-6 sm:space-y-8">
@@ -50,25 +58,27 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
             الهدايا والزهور حسب المناسبة
           </h2>
           <p className="text-xs text-gray-500 mt-1 max-w-xl">
-            اختر المناسبة واستكشف باقات الجوري، الشوكولاتة البلجيكية، والبالونات المنسقة بعناية لتعبر عن مشاعرك بصدق.
+            اختر المناسبة واستكشف باقات الجوري، البكجات المنسقة، الشوكولاتة البلجيكية، والبالونات لتعبر عن مشاعرك بصدق.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => onNavigate('products')}
+          onClick={() => onNavigate(`occ_${activeOccasionInfo.id}`)}
           className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 self-start sm:self-auto cursor-pointer"
         >
-          <span>عرض كافة هدايا المناسبات</span>
+          <span>عرض كافة هدايا المناسبة</span>
           <ArrowLeft className="w-3.5 h-3.5" />
         </button>
       </div>
 
       {/* Occasions Pills / Tabs */}
       <div className="flex items-center gap-2 sm:gap-2.5 overflow-x-auto pb-2 pt-1 no-scrollbar scroll-smooth w-full max-w-full">
-        {STORE_OCCASIONS.map((occ) => {
-          const isSelected = selectedOccasion === occ.id;
-          const count = products.filter(p => p.occasions && p.occasions.includes(occ.id)).length;
+        {activeOccasions.map((occ) => {
+          const isSelected = activeOccasionInfo.id === occ.id;
+          const prodCount = visibleProducts.filter(p => p.occasions && p.occasions.includes(occ.id)).length;
+          const pkgCount = visiblePackages.filter(pkg => pkg.occasionIds && pkg.occasionIds.includes(occ.id)).length;
+          const count = prodCount + pkgCount;
 
           return (
             <button
@@ -100,13 +110,15 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
             {activeOccasionInfo.emoji}
           </div>
           <div>
-            <div className="flex items-center gap-2 justify-center sm:justify-start">
+            <div className="flex items-center gap-2 justify-center sm:justify-start flex-wrap">
               <h3 className="text-base font-black text-[#2D141E] font-serif-lux">
                 {activeOccasionInfo.name}
               </h3>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#AD647D] text-white">
-                {activeOccasionInfo.badge}
-              </span>
+              {activeOccasionInfo.badge && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#AD647D] text-white">
+                  {activeOccasionInfo.badge}
+                </span>
+              )}
             </div>
             <p className="text-xs text-[#5D2B3D]/80 mt-0.5">
               {activeOccasionInfo.description}
@@ -116,7 +128,7 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('products')}
+          onClick={() => onNavigate(`occ_${activeOccasionInfo.id}`)}
           className="shrink-0 py-2.5 px-5 rounded-xl bg-white border border-[#F8DDE6] hover:border-[#AD647D] text-[#AD647D] hover:bg-[#AD647D] hover:text-white text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer"
         >
           <span>تصفح كامل القسم في المتجر</span>
@@ -124,21 +136,52 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
         </button>
       </div>
 
-      {/* Occasion Products Grid */}
-      {displayProducts.length === 0 ? (
+      {/* Occasion Content */}
+      {occasionProducts.length === 0 && occasionPackages.length === 0 ? (
         <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 text-center text-gray-400 max-w-md mx-auto space-y-1.5 shadow-xs">
-          <p className="text-xs font-bold text-[#2D141E]">لا توجد باقات معروضة لهذه المناسبة حالياً</p>
+          <p className="text-xs font-bold text-[#2D141E]">لا توجد منتجات أو باقات معروضة لهذه المناسبة حالياً</p>
           <p className="text-[11px] text-gray-400">يمكنك تصفح باقي المناسبات أو طلب تنسيق خاص عبر خدمة العملاء.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
-          {displayProducts.map((prod) => (
-            <ProductCard
-              key={prod.id}
-              product={prod}
-              onOpenDetails={onOpenProductDetails}
-            />
-          ))}
+        <div className="space-y-8">
+          {/* Active Packages for Occasion */}
+          {occasionPackages.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-xs font-black text-[#AD647D]">
+                <Package className="w-4 h-4 text-[#C9A46A]" />
+                <span>البكجات المنسقة لمناسبة {activeOccasionInfo.name} ({occasionPackages.length})</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
+                {occasionPackages.map((pkg) => (
+                  <PackageCard
+                    key={pkg.id}
+                    pkg={pkg}
+                    onOpenDetails={(selected) => onOpenPackageDetails?.(selected)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Active Products for Occasion */}
+          {occasionProducts.length > 0 && (
+            <div className="space-y-3">
+              {occasionPackages.length > 0 && (
+                <div className="flex items-center gap-2 text-xs font-black text-[#2D141E]">
+                  <span>المنتجات والباقات المختارة ({occasionProducts.length})</span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
+                {occasionProducts.map((prod) => (
+                  <ProductCard
+                    key={prod.id}
+                    product={prod}
+                    onOpenDetails={onOpenProductDetails}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

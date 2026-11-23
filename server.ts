@@ -2,10 +2,16 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
-import { db } from './src/lib/firebase';
-import { doc, getDoc, runTransaction } from 'firebase/firestore';
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getFirestore, doc, getDoc, runTransaction } from 'firebase/firestore/lite';
+import { SUPER_ADMIN_EMAIL } from './src/lib/constants';
 import { isValidMakkahDeliveryDate } from './src/lib/dateUtils';
+import firebaseConfig from './firebase-applet-config.json';
+
+const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
+const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 
 dotenv.config();
 
@@ -17,15 +23,247 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
+// ==========================================
+// Server-Side Cryptographic Firebase Auth Verification
+// ==========================================
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+
+  const response = await fetch(FIREBASE_CERTS_URL);
+  if (!response.ok) {
+    throw new Error('Failed to fetch Google public certificates for ID token verification.');
+  }
+
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+
+  cachedCerts = (await response.json()) as Record<string, string>;
+  certsExpiresAt = now + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+function decodeBase64Url(input: string): Buffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + padding, 'base64');
+}
+
+interface VerifiedFirebaseToken {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
+  if (!idToken || typeof idToken !== 'string') {
+    throw new Error('Missing Firebase ID token.');
+  }
+
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase ID token.');
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported Firebase ID token algorithm.');
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Firebase ID token signing key is unknown or expired.');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+
+  const signatureValid = verifier.verify(certPem, decodeBase64Url(signatureB64));
+  if (!signatureValid) {
+    throw new Error('Invalid Firebase ID token signature.');
+  }
+
+  const projectId = firebaseConfig.projectId;
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (payload.aud !== projectId) {
+    throw new Error('Firebase ID token audience mismatch.');
+  }
+  if (payload.iss !== expectedIssuer) {
+    throw new Error('Firebase ID token issuer mismatch.');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Firebase ID token has expired.');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Firebase ID token issued-at timestamp is invalid.');
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
+    throw new Error('Firebase ID token subject (uid) is missing.');
+  }
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    emailVerified: payload.email_verified === true
+  };
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  return authHeader.slice('Bearer '.length).trim() || null;
+}
+
+async function fetchUserProfileWithToken(
+  idToken: string,
+  uid: string
+): Promise<{ role?: string; status?: string } | null> {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` }
+  });
+
+  if (!res.ok) {
+    return null;
+  }
+
+  const docJson = (await res.json()) as {
+    fields?: {
+      role?: { stringValue?: string };
+      status?: { stringValue?: string };
+    };
+  };
+
+  return {
+    role: docJson.fields?.role?.stringValue,
+    status: docJson.fields?.status?.stringValue
+  };
+}
+
+async function verifyStaffAuthorization(
+  idToken: string
+): Promise<{ authorized: boolean; uid: string; email?: string; role: string }> {
+  const decoded = await verifyFirebaseIdToken(idToken);
+
+  if (
+    decoded.emailVerified &&
+    decoded.email &&
+    decoded.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return {
+      authorized: true,
+      uid: decoded.uid,
+      email: decoded.email,
+      role: 'owner'
+    };
+  }
+
+  const profile = await fetchUserProfileWithToken(idToken, decoded.uid);
+  const role = profile?.role || 'customer';
+  const status = profile?.status || 'active';
+
+  const isValidStaffRole = ['owner', 'admin', 'employee'].includes(role) && status !== 'suspended';
+
+  return {
+    authorized: isValidStaffRole,
+    uid: decoded.uid,
+    email: decoded.email,
+    role
+  };
+}
+
 // Health Check
-app.get('/api/health', (req, res) => {
+app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'flora-faten-api', timestamp: new Date().toISOString() });
 });
 
-// Trusted Server-Side Order Creation & Atomic Stock Deduction
+// Server-Side Staff Role Verification Endpoint
+app.post('/api/admin/verify', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        authorized: false,
+        error: 'يرجى تسجيل الدخول بحساب مصرح له.'
+      });
+    }
+
+    const result = await verifyStaffAuthorization(token);
+    if (!result.authorized) {
+      return res.status(403).json({
+        success: false,
+        authorized: false,
+        role: result.role,
+        error: 'عذراً، هذا الحساب لا يملك صلاحيات الوصول إلى لوحة التحكم الإدارية.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      authorized: true,
+      uid: result.uid,
+      email: result.email,
+      role: result.role
+    });
+  } catch (error: any) {
+    return res.status(401).json({
+      success: false,
+      authorized: false,
+      error: error?.message || 'فشل التحقق من الجلسة.'
+    });
+  }
+});
+
+// Trusted Server-Side Order Creation & Atomic Inventory / Package Deduction
 app.post('/api/orders/create', async (req, res) => {
   try {
     const payload = req.body;
+
+    // 0. If userId is supplied, verify caller's Firebase ID Token to prevent spoofing
+    let verifiedUid: string | null = null;
+    const token = extractBearerToken(req);
+    if (token) {
+      try {
+        const decoded = await verifyFirebaseIdToken(token);
+        verifiedUid = decoded.uid;
+      } catch {
+        return res.status(401).json({
+          success: false,
+          error: 'جلسة الدخول غير صالحة أو منتهية. يرجى إعادة تسجيل الدخول.'
+        });
+      }
+    }
+
+    if (payload.userId) {
+      if (!verifiedUid || verifiedUid !== payload.userId) {
+        return res.status(403).json({
+          success: false,
+          error: 'غير مصرح لك بإنشاء طلب باسم مستخدم آخر.'
+        });
+      }
+    }
 
     // 1. Strict Makkah delivery validation
     const forbiddenCities = [
@@ -38,7 +276,7 @@ app.post('/api/orders/create', async (req, res) => {
     const deliveryAddress = (payload.deliveryAddress || '').toLowerCase();
     const combinedAddress = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`;
 
-    const containsForbiddenCity = forbiddenCities.some(city => combinedAddress.includes(city));
+    const containsForbiddenCity = forbiddenCities.some((city) => combinedAddress.includes(city));
     if (containsForbiddenCity || !deliveryCity.includes('مكة')) {
       return res.status(400).json({
         success: false,
@@ -62,8 +300,8 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    // 4. Fetch store settings for authoritative fee calculation
-    let minOrderAmount = 50;
+    // 4. Fetch store settings for authoritative fee calculation (minOrderAmount default = 20 SAR)
+    let minOrderAmount = 20;
     let freeDeliveryThreshold = 300;
     let deliveryFeeDefault = 20;
     let storeCities: any[] = [];
@@ -77,187 +315,404 @@ app.post('/api/orders/create', async (req, res) => {
         if (typeof sData.deliveryFeeDefault === 'number') deliveryFeeDefault = sData.deliveryFeeDefault;
         if (Array.isArray(sData.cities)) storeCities = sData.cities;
       }
-    } catch (e) {
+    } catch {
       // Use defaults if settings fetch fails
     }
 
-    // 5. Authoritatively verify items and calculate subtotal
+    // 5. Identifiers
     const timestamp = new Date().toISOString();
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const orderNumber = `FF-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${randomSuffix}`;
     const orderId = payload.customOrderId || `order_${Date.now()}_${randomSuffix}`;
 
-    const orderRef = doc(db, 'orders', orderId);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(orderId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'معرّف الطلب غير صالح.'
+      });
+    }
 
+    const orderRef = doc(db, 'orders', orderId);
     let createdOrder: any = null;
 
-    // Execute atomic transaction for stock validation & order placement
+    // 6. Execute atomic transaction for idempotency, authoritative pricing, package expansion & stock deduction
     await runTransaction(db, async (transaction) => {
-      // Check idempotency securely (prevent leaking other users' data)
+      // A. Idempotency check FIRST
       const existingOrderSnap = await transaction.get(orderRef);
       if (existingOrderSnap.exists()) {
         const existingData = existingOrderSnap.data();
-        const isMatchUser = payload.userId && existingData.userId === payload.userId;
-        const isMatchPhone = payload.customerPhone && existingData.customerPhone === payload.customerPhone;
+        const isMatchUser = Boolean(verifiedUid && existingData.userId === verifiedUid);
+        const isMatchPhone = Boolean(
+          !existingData.userId &&
+          payload.customerPhone &&
+          existingData.customerPhone === payload.customerPhone
+        );
 
         if (!isMatchUser && !isMatchPhone) {
           throw new Error('تعارض في معرّف الطلب (Idempotency Key Conflict). يرجى المحاولة برقم طلب جديد.');
         }
 
-        // Sanitized duplicate response
         createdOrder = {
           id: existingData.id,
           orderNumber: existingData.orderNumber,
           status: existingData.status,
           total: existingData.total,
           deliveryDate: existingData.deliveryDate,
-          createdAt: existingData.createdAt,
           isDuplicate: true
         };
         return;
       }
 
-      let verifiedSubtotal = 0;
-      const verifiedItems = [];
-      const stockUpdates: { ref: any; newStock: number }[] = [];
+      // B. Pre-validate line inputs and collect unique Package IDs & Product IDs for reads-before-writes
+      const uniquePackageIds = new Set<string>();
+      const directProductIds = new Set<string>();
 
       for (const item of payload.items) {
-        if (!item.productId || !item.quantity || item.quantity <= 0) {
-          throw new Error('بيانات المنتج في السلة غير صالحة.');
+        const qty = Number(item.quantity);
+        if (!Number.isInteger(qty) || qty <= 0) {
+          throw new Error('الكمية المطلوبة غير صالحة.');
         }
 
-        const prodRef = doc(db, 'products', item.productId);
+        if (item.itemType === 'package') {
+          const pkgId = item.packageId || item.productId;
+          if (!pkgId || typeof pkgId !== 'string') {
+            throw new Error('بيانات الباقة في السلة غير صالحة.');
+          }
+          uniquePackageIds.add(pkgId);
+        } else {
+          if (!item.productId || typeof item.productId !== 'string') {
+            throw new Error('بيانات المنتج في السلة غير صالحة.');
+          }
+          directProductIds.add(item.productId);
+        }
+      }
+
+      // C. Read all referenced Packages
+      const packageMap = new Map<string, any>();
+      for (const pkgId of uniquePackageIds) {
+        const pkgRef = doc(db, 'packages', pkgId);
+        const pkgSnap = await transaction.get(pkgRef);
+        if (!pkgSnap.exists()) {
+          throw new Error(`عذراً، الباقة المطلوبة لم تعد متاحة في المتجر.`);
+        }
+        const pkgData = pkgSnap.data();
+        if (pkgData.isActive !== true) {
+          throw new Error(`عذراً، الباقة "${pkgData.name}" غير متاحة حالياً للطلب.`);
+        }
+        if (!Array.isArray(pkgData.items) || pkgData.items.length === 0) {
+          throw new Error(`بيانات مكونات الباقة "${pkgData.name}" غير مكتملة.`);
+        }
+        packageMap.set(pkgId, pkgData);
+        for (const comp of pkgData.items) {
+          if (!comp.productId || !comp.quantity || comp.quantity <= 0) {
+            throw new Error(`مكون غير صالح داخل الباقة "${pkgData.name}".`);
+          }
+          directProductIds.add(comp.productId);
+        }
+      }
+
+      // D. Read all unique Products (individual + package components) in one pass
+      const productMap = new Map<string, { ref: any; data: any }>();
+      for (const prodId of directProductIds) {
+        const prodRef = doc(db, 'products', prodId);
         const prodSnap = await transaction.get(prodRef);
-
         if (!prodSnap.exists()) {
-          throw new Error(`الباقة أو المنتج "${item.name || item.productId}" لم يعد متاحاً في المتجر.`);
+          throw new Error(`المنتج "${prodId}" لم يعد متاحاً في المتجر.`);
         }
-
         const prodData = prodSnap.data();
+        if (prodData.isActive === false) {
+          throw new Error(`عذراً، المنتج "${prodData.name}" مخفي أو غير متاح حالياً.`);
+        }
+        productMap.set(prodId, { ref: prodRef, data: prodData });
+      }
+
+      // E. Read coupon doc BEFORE any writes (if supplied)
+      let couponSnap: any = null;
+      let couponRef: any = null;
+      if (payload.couponCode && typeof payload.couponCode === 'string') {
+        couponRef = doc(db, 'coupons', payload.couponCode.trim().toUpperCase());
+        couponSnap = await transaction.get(couponRef);
+      }
+
+      // F. Aggregate demand across ALL direct items & package expansions + compute authoritative subtotal
+      interface ProductDemand {
+        totalQty: number;
+        colorQty: Record<string, number>;
+      }
+      const demandByProduct = new Map<string, ProductDemand>();
+
+      const addDemand = (productId: string, qty: number, colorId?: string) => {
+        const entry = demandByProduct.get(productId) || { totalQty: 0, colorQty: {} };
+        entry.totalQty += qty;
+        if (colorId) {
+          entry.colorQty[colorId] = (entry.colorQty[colorId] || 0) + qty;
+        }
+        demandByProduct.set(productId, entry);
+      };
+
+      let verifiedSubtotal = 0;
+      const verifiedItems: any[] = [];
+
+      for (const item of payload.items) {
+        const qty = Number(item.quantity);
+
+        if (item.itemType === 'package') {
+          const pkgId = item.packageId || item.productId;
+          const pkgData = packageMap.get(pkgId);
+          const pkgPrice = Number(pkgData.price);
+          const itemTotal = pkgPrice * qty;
+          verifiedSubtotal += itemTotal;
+
+          const contentsSnapshot: any[] = [];
+          for (const comp of pkgData.items) {
+            const compEntry = productMap.get(comp.productId)!;
+            const compData = compEntry.data;
+            const totalDeducted = Number(comp.quantity) * qty;
+
+            // Validate selected color on component if specified
+            let verifiedCompColorName = comp.colorName;
+            if (comp.colorId) {
+              const colorsList = Array.isArray(compData.colors) ? compData.colors : [];
+              const matchedColor = colorsList.find((c: any) => c.id === comp.colorId);
+              if (!matchedColor || matchedColor.isActive === false) {
+                throw new Error(
+                  `عذراً، اللون المحدد ضمن باقة "${pkgData.name}" للمنتج "${compData.name}" غير متاح حالياً.`
+                );
+              }
+              verifiedCompColorName = matchedColor.name;
+            }
+
+            addDemand(comp.productId, totalDeducted, comp.colorId);
+
+            contentsSnapshot.push({
+              productId: comp.productId,
+              productName: compData.name,
+              ...(comp.colorId ? { colorId: comp.colorId } : {}),
+              ...(verifiedCompColorName ? { colorName: verifiedCompColorName } : {}),
+              quantityPerPackage: Number(comp.quantity),
+              totalQuantityDeducted: totalDeducted
+            });
+          }
+
+          verifiedItems.push({
+            itemType: 'package',
+            productId: pkgId,
+            packageId: pkgId,
+            name: pkgData.name,
+            image: pkgData.image || '',
+            quantity: qty,
+            unitPrice: pkgPrice,
+            ...(typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > pkgPrice
+              ? { originalPrice: pkgData.originalPrice }
+              : {}),
+            itemTotal,
+            packageContentsSnapshot: contentsSnapshot,
+            selectedAddons: [],
+            customRibbonText: item.customRibbonText || ''
+          });
+        } else {
+          const prodEntry = productMap.get(item.productId)!;
+          const prodData = prodEntry.data;
+
+          // Authoritative color verification if product defines colors or item selected a color
+          let verifiedColor: any = null;
+          const productColors = Array.isArray(prodData.colors) ? prodData.colors : [];
+          if (item.selectedColor?.id || item.selectedColor?.name) {
+            const matchedColor = productColors.find(
+              (c: any) =>
+                (item.selectedColor.id && c.id === item.selectedColor.id) ||
+                (item.selectedColor.name && c.name === item.selectedColor.name)
+            );
+            if (!matchedColor || matchedColor.isActive === false) {
+              throw new Error(`عذراً، اللون المختار للمنتج "${prodData.name}" غير متاح حالياً.`);
+            }
+            verifiedColor = {
+              id: matchedColor.id,
+              name: matchedColor.name,
+              ...(matchedColor.hex ? { hex: matchedColor.hex } : {})
+            };
+          } else if (productColors.length > 0) {
+            throw new Error(`يرجى اختيار لون المنتج "${prodData.name}" قبل إتمام الطلب.`);
+          }
+
+          addDemand(item.productId, qty, verifiedColor?.id);
+
+          const basePrice =
+            typeof prodData.salePrice === 'number' && prodData.salePrice > 0
+              ? prodData.salePrice
+              : prodData.price;
+
+          // Authoritative size priceDelta
+          let verifiedSize = null;
+          let sizeDelta = 0;
+          if (item.selectedSize) {
+            const matchSize = (prodData.sizes || []).find(
+              (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
+            );
+            if (matchSize) {
+              verifiedSize = {
+                id: matchSize.id,
+                name: matchSize.name,
+                priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+              };
+              sizeDelta = verifiedSize.priceDelta;
+            }
+          }
+
+          // Authoritative addons pricing
+          const verifiedAddons: any[] = [];
+          let addonsDelta = 0;
+          if (Array.isArray(item.selectedAddons)) {
+            for (const a of item.selectedAddons) {
+              const matchAddon = (prodData.addons || []).find(
+                (addon: any) => addon.id === a.id || addon.name === a.name
+              );
+              if (matchAddon) {
+                const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+                verifiedAddons.push({
+                  id: matchAddon.id,
+                  name: matchAddon.name,
+                  price: addonPrice,
+                  icon: matchAddon.icon || ''
+                });
+                addonsDelta += addonPrice;
+              }
+            }
+          }
+
+          const verifiedUnitPrice = basePrice + sizeDelta + addonsDelta;
+          const itemTotal = verifiedUnitPrice * qty;
+          verifiedSubtotal += itemTotal;
+
+          verifiedItems.push({
+            itemType: 'product',
+            productId: item.productId,
+            name: prodData.name,
+            image: prodData.image || '',
+            quantity: qty,
+            unitPrice: verifiedUnitPrice,
+            itemTotal,
+            selectedSize: verifiedSize,
+            ...(verifiedColor ? { selectedColor: verifiedColor } : {}),
+            selectedAddons: verifiedAddons,
+            customRibbonText: item.customRibbonText || ''
+          });
+        }
+      }
+
+      // G. Verify total stock & per-color stock for EVERY product before any write
+      const productStockUpdates: { ref: any; newStock?: number; newColors?: any[] }[] = [];
+
+      for (const [prodId, demand] of demandByProduct.entries()) {
+        const { ref: prodRef, data: prodData } = productMap.get(prodId)!;
         const currentStock = prodData.stock;
 
-        if (currentStock !== undefined) {
-          if (currentStock < item.quantity) {
-            throw new Error(`عذراً، نفدت الكمية المطلوبة من "${prodData.name}". الكمية المتبقية هي (${currentStock}) قطعة فقط.`);
-          }
-          stockUpdates.push({
-            ref: prodRef,
-            newStock: Math.max(0, currentStock - item.quantity)
+        if (typeof currentStock === 'number' && currentStock < demand.totalQty) {
+          throw new Error(
+            `عذراً، الكمية المطلوبة من "${prodData.name}" تتجاوز المخزون المتاح (${currentStock} متبقي).`
+          );
+        }
+
+        let updatedColors: any[] | undefined = undefined;
+        if (Array.isArray(prodData.colors) && prodData.colors.length > 0 && Object.keys(demand.colorQty).length > 0) {
+          updatedColors = prodData.colors.map((c: any) => {
+            const neededForColor = demand.colorQty[c.id] || 0;
+            if (neededForColor > 0) {
+              const availColorStock = typeof c.stock === 'number' ? c.stock : 0;
+              if (availColorStock < neededForColor) {
+                throw new Error(
+                  `عذراً، نفدت الكمية المطلوبة للون "${c.name}" من منتج "${prodData.name}" (المتاح: ${availColorStock}).`
+                );
+              }
+              return { ...c, stock: Math.max(0, availColorStock - neededForColor) };
+            }
+            return c;
           });
         }
 
-        // Authoritative price calculation from product document (never trust client prices)
-        const basePrice = (typeof prodData.salePrice === 'number' && prodData.salePrice > 0) ? prodData.salePrice : prodData.price;
-
-        // Authoritative size priceDelta
-        let verifiedSize = null;
-        let sizeDelta = 0;
-        if (item.selectedSize) {
-          const matchSize = (prodData.sizes || []).find((s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name);
-          if (matchSize) {
-            verifiedSize = {
-              id: matchSize.id,
-              name: matchSize.name,
-              priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
-            };
-            sizeDelta = verifiedSize.priceDelta;
-          }
-        }
-
-        // Authoritative addons pricing
-        const verifiedAddons: any[] = [];
-        let addonsDelta = 0;
-        if (Array.isArray(item.selectedAddons)) {
-          for (const a of item.selectedAddons) {
-            const matchAddon = (prodData.addons || []).find((addon: any) => addon.id === a.id || addon.name === a.name);
-            if (matchAddon) {
-              const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
-              verifiedAddons.push({
-                id: matchAddon.id,
-                name: matchAddon.name,
-                price: addonPrice,
-                icon: matchAddon.icon || ''
-              });
-              addonsDelta += addonPrice;
-            }
-          }
-        }
-
-        const verifiedUnitPrice = basePrice + sizeDelta + addonsDelta;
-        const itemTotal = verifiedUnitPrice * item.quantity;
-        verifiedSubtotal += itemTotal;
-
-        verifiedItems.push({
-          productId: item.productId,
-          name: prodData.name,
-          image: prodData.image || item.image || '',
-          quantity: item.quantity,
-          unitPrice: verifiedUnitPrice,
-          itemTotal,
-          selectedSize: verifiedSize,
-          selectedAddons: verifiedAddons,
-          customRibbonText: item.customRibbonText || ''
+        productStockUpdates.push({
+          ref: prodRef,
+          newStock: typeof currentStock === 'number' ? Math.max(0, currentStock - demand.totalQty) : undefined,
+          newColors: updatedColors
         });
       }
 
-      // Authoritative discount calculation
+      // H. Authoritative discount calculation & coupon update prep
       let verifiedDiscount = 0;
-      if (payload.couponCode) {
-        const couponRef = doc(db, 'coupons', payload.couponCode.toUpperCase());
-        const couponSnap = await transaction.get(couponRef);
-        if (couponSnap.exists()) {
-          const cData = couponSnap.data();
-          if (cData.isActive !== false && (!cData.minOrderAmount || verifiedSubtotal >= cData.minOrderAmount)) {
-            if (cData.discountType === 'percentage') {
-              verifiedDiscount = Math.round((verifiedSubtotal * cData.discountValue) / 100);
-            } else {
-              verifiedDiscount = cData.discountValue;
-            }
-            // Atomically increment usageCount
-            transaction.update(couponRef, {
-              usageCount: (cData.usageCount || 0) + 1,
-              updatedAt: timestamp
-            });
+      let shouldUpdateCoupon = false;
+      let couponNextCount = 0;
+
+      if (couponSnap && couponSnap.exists()) {
+        const cData = couponSnap.data();
+        const notExpired = !cData.expiresAt || new Date(cData.expiresAt) >= new Date();
+        if (
+          cData.isActive !== false &&
+          notExpired &&
+          (!cData.minOrderAmount || verifiedSubtotal >= cData.minOrderAmount)
+        ) {
+          if (cData.discountType === 'percentage') {
+            verifiedDiscount = Math.round((verifiedSubtotal * cData.discountValue) / 100);
+          } else {
+            verifiedDiscount = cData.discountValue;
           }
+          shouldUpdateCoupon = true;
+          couponNextCount = (cData.usageCount || 0) + 1;
         }
       }
 
-      // Products subtotal after discount
       const netProductsAmount = Math.max(0, verifiedSubtotal - verifiedDiscount);
 
-      // Enforce authoritative minimum order amount (subtotal after discount >= 50 SAR)
+      // I. Enforce authoritative minimum order amount (default 20 SAR)
       if (netProductsAmount < minOrderAmount) {
-        throw new Error(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrderAmount} ر.س. القيمة الحالية للمنتجات هي ${netProductsAmount} ر.س.`);
+        throw new Error(
+          `الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrderAmount} ر.س. القيمة الحالية للمنتجات هي ${netProductsAmount} ر.س.`
+        );
       }
 
-      // Authoritative delivery fee calculation (free if >= 300 SAR)
+      // J. Authoritative delivery fee (free if >= 300 SAR)
       const matchedCity = storeCities.find((c: any) => c.name === payload.deliveryCity);
-      const rawDeliveryFee = (matchedCity && typeof matchedCity.fee === 'number') ? matchedCity.fee : deliveryFeeDefault;
+      const rawDeliveryFee =
+        matchedCity && typeof matchedCity.fee === 'number' ? matchedCity.fee : deliveryFeeDefault;
       const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
       const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
 
-      // Inclusive 15% VAT extraction (Saudi standard: prices already include 15% VAT)
-      // Tax portion inside gross price = Gross * 15 / 115
-      const verifiedTax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
+      // K. Inclusive 15% Saudi VAT extraction: Gross * 15 / 115
+      const verifiedTax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
       const verifiedTotal = netProductsAmount + verifiedDeliveryFee;
 
-      // Decrement stock atomically
-      for (const update of stockUpdates) {
-        transaction.update(update.ref, {
-          stock: update.newStock,
+      // L. Apply all atomic writes (after all reads have completed!)
+      for (const update of productStockUpdates) {
+        const updateFields: Record<string, any> = {
+          lastOrderId: orderId,
+          updatedAt: timestamp
+        };
+        if (typeof update.newStock === 'number') {
+          updateFields.stock = update.newStock;
+        }
+        if (update.newColors) {
+          updateFields.colors = update.newColors;
+        }
+        transaction.update(update.ref, updateFields);
+      }
+
+      if (shouldUpdateCoupon && couponRef) {
+        transaction.update(couponRef, {
+          usageCount: couponNextCount,
+          lastOrderId: orderId,
           updatedAt: timestamp
         });
       }
 
-      // Save order
       const finalOrder = {
         id: orderId,
         orderNumber,
-        userId: payload.userId || null,
+        userId: verifiedUid || null,
         customerName: payload.customerName,
         customerPhone: payload.customerPhone,
         customerEmail: payload.customerEmail || '',
+        isGift: Boolean(payload.isGift),
         recipientName: payload.recipientName || '',
+        recipientPhone: payload.recipientPhone || '',
         deliveryCity: payload.deliveryCity,
         deliveryDistrict: payload.deliveryDistrict,
         deliveryAddress: payload.deliveryAddress,
@@ -265,6 +720,7 @@ app.post('/api/orders/create', async (req, res) => {
         deliveryTimeSlot: payload.deliveryTimeSlot || '',
         giftCardMessage: payload.giftCardMessage || '',
         giftSenderName: payload.giftSenderName || '',
+        surpriseRecipient: Boolean(payload.surpriseRecipient),
         items: verifiedItems,
         subtotal: verifiedSubtotal,
         deliveryFee: verifiedDeliveryFee,
@@ -308,7 +764,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   }

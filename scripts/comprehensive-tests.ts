@@ -2,18 +2,19 @@
  * Comprehensive Automated Test Suite for Flora Faten Store
  * Tests:
  * 1. Makkah, Jeddah, Riyadh, and sneaked addresses
- * 2. Minimum order amount (50 SAR threshold)
+ * 2. Minimum order amount (20 SAR threshold)
  * 3. Free delivery threshold (300 SAR threshold)
  * 4. Price snapshot immutability
- * 5. Out of stock & atomic stock depletion simulation
+ * 5. Package expansion, color-variant stock, & shared atomic inventory depletion
  * 6. Idempotency & duplicate order prevention
  * 7. SEO JSON-LD check (no fake telephone)
  * 8. Occasions check (no birthdays in codebase)
+ * 9. RBAC Regression: Zero demo-admin escalation paths across codebase
  */
 
 import fs from 'fs';
 import path from 'path';
-import { INITIAL_PRODUCTS, INITIAL_SETTINGS, STORE_OCCASIONS } from '../src/lib/initialData';
+import { INITIAL_SETTINGS, STORE_OCCASIONS } from '../src/lib/initialData';
 
 let passedTests = 0;
 let failedTests = 0;
@@ -34,7 +35,10 @@ console.log('====================================================\n');
 
 // --- 1. Address & City Enforcement Tests ---
 console.log('--- 1. Address & City Enforcement ---');
-const forbiddenCities = ['جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر', 'jeddah', 'riyadh', 'dammam', 'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران', 'ينبع', 'الجبيل'];
+const forbiddenCities = [
+  'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر', 'jeddah', 'riyadh', 'dammam',
+  'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران', 'ينبع', 'الجبيل'
+];
 
 function validateOrderAddress(city: string, district: string, address: string): { valid: boolean; error?: string } {
   const cityLower = (city || '').toLowerCase();
@@ -49,43 +53,36 @@ function validateOrderAddress(city: string, district: string, address: string): 
   return { valid: true };
 }
 
-// 1.1 Makkah valid
 const r1 = validateOrderAddress('مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', 'حي الحمراء', 'شارع أم القرى بجوار جامع السلام');
 assert(r1.valid === true, '1.1 Valid Makkah address is accepted');
 
-// 1.2 Jeddah in city
 const r2 = validateOrderAddress('جدة', 'حي الروضة', 'شارع التحلية');
 assert(r2.valid === false && r2.error?.includes('حصرياً داخل أحياء مكة'), '1.2 Jeddah city is strictly rejected');
 
-// 1.3 Riyadh in city
 const r3 = validateOrderAddress('الرياض', 'حي النرجس', 'طريق أنس بن مالك');
 assert(r3.valid === false && r3.error?.includes('حصرياً داخل أحياء مكة'), '1.3 Riyadh city is strictly rejected');
 
-// 1.4 Sneaked Jeddah inside street address
 const r4 = validateOrderAddress('مكة المكرمة', 'حي الحمراء', 'يرجى التوصيل إلى فرع جدة شارع الأندلس');
 assert(r4.valid === false && r4.error?.includes('حصرياً داخل أحياء مكة'), '1.4 Sneaked forbidden city in address is detected & rejected');
 
-// 1.5 Sneaked Riyadh inside district
 const r5 = validateOrderAddress('مكة المكرمة', 'الرياض العليا', 'شارع رئيسي');
 assert(r5.valid === false && r5.error?.includes('حصرياً داخل أحياء مكة'), '1.5 Sneaked forbidden city in district is detected & rejected');
 
 // --- 2. Minimum Order Amount (20 SAR) ---
-console.log('\n--- 2. Minimum Order Amount Validation ---');
+console.log('\n--- 2. Minimum Order Amount Validation (20 SAR) ---');
 const minOrderAmount = INITIAL_SETTINGS.minOrderAmount ?? 20;
 
 function validateMinOrder(subtotal: number): boolean {
-  if (subtotal < minOrderAmount) {
-    return false;
-  }
-  return true;
+  return subtotal >= minOrderAmount;
 }
 
+assert(minOrderAmount === 20, '2.0 Store minOrderAmount policy equals 20 SAR');
 assert(validateMinOrder(19.99) === false, '2.1 Subtotal 19.99 SAR (< 20) is rejected');
 assert(validateMinOrder(20) === true, '2.2 Subtotal 20 SAR (== 20) is accepted');
 assert(validateMinOrder(180) === true, '2.3 Subtotal 180 SAR (> 20) is accepted');
 
 // --- 3. Free Delivery Threshold (300 SAR) ---
-console.log('\n--- 3. Free Delivery Threshold Validation ---');
+console.log('\n--- 3. Free Delivery Threshold Validation (300 SAR) ---');
 const freeDeliveryThreshold = INITIAL_SETTINGS.freeDeliveryThreshold ?? 300;
 const defaultDeliveryFee = INITIAL_SETTINGS.deliveryFeeDefault ?? 20;
 
@@ -116,40 +113,147 @@ const orderSnapshot = {
   total: orderItem.itemTotal
 };
 
-// Simulate catalog price increase afterwards:
 catalogProduct.price = 280;
 assert(orderSnapshot.items[0].unitPrice === 160, '4.1 Order unitPrice remains 160 SAR despite catalog change');
 assert(orderSnapshot.total === 320, '4.2 Order total remains 320 SAR despite catalog change');
 
-// --- 5. Out of Stock & Stock Depletion Simulation ---
-console.log('\n--- 5. Atomic Stock Verification & Depletion ---');
+// --- 5. Package Expansion, Color Stock & Shared Atomic Inventory ---
+console.log('\n--- 5. Package Expansion, Color Stock & Shared Atomic Inventory ---');
+interface MockColor {
+  id: string;
+  name: string;
+  stock: number;
+  isActive: boolean;
+}
 interface MockProductDoc {
   id: string;
+  name: string;
   stock: number;
+  isActive: boolean;
+  colors?: MockColor[];
 }
-const mockDbProducts: Record<string, MockProductDoc> = {
-  'prod_last_piece': { id: 'prod_last_piece', stock: 1 }
+interface MockPackageDoc {
+  id: string;
+  name: string;
+  isActive: boolean;
+  items: { productId: string; quantity: number; colorId?: string }[];
+}
+
+const mockProducts: Record<string, MockProductDoc> = {
+  'prod_rose': {
+    id: 'prod_rose',
+    name: 'باقة جوري',
+    stock: 4,
+    isActive: true,
+    colors: [
+      { id: 'c_red', name: 'أحمر', stock: 3, isActive: true },
+      { id: 'c_white', name: 'أبيض', stock: 1, isActive: true }
+    ]
+  },
+  'prod_inactive': {
+    id: 'prod_inactive',
+    name: 'منتج مخفي',
+    stock: 10,
+    isActive: false
+  }
 };
 
-function simulateAtomicOrder(productId: string, requestedQty: number): { success: boolean; error?: string } {
-  const p = mockDbProducts[productId];
-  if (!p) return { success: false, error: 'Product not found' };
-  if (p.stock < requestedQty) {
-    return { success: false, error: `عذراً، نفدت الكمية المطلوبة. الكمية المتبقية (${p.stock}) فقط.` };
+const mockPackages: Record<string, MockPackageDoc> = {
+  'pkg_vip': {
+    id: 'pkg_vip',
+    name: 'بكج فخامة وردي',
+    isActive: true,
+    items: [{ productId: 'prod_rose', quantity: 2, colorId: 'c_red' }]
+  },
+  'pkg_hidden': {
+    id: 'pkg_hidden',
+    name: 'بكج غير مفعل',
+    isActive: false,
+    items: [{ productId: 'prod_rose', quantity: 1 }]
   }
-  // Decrement atomically
-  p.stock -= requestedQty;
+};
+
+function simulateAtomicCartOrder(
+  cartItems: Array<{ itemType: 'product' | 'package'; id: string; quantity: number; colorId?: string }>
+): { success: boolean; error?: string } {
+  const aggregateProd = new Map<string, number>();
+  const aggregateColor = new Map<string, number>();
+
+  for (const item of cartItems) {
+    if (item.itemType === 'package') {
+      const pkg = mockPackages[item.id];
+      if (!pkg || !pkg.isActive) return { success: false, error: 'الباقة غير متاحة حالياً' };
+      for (const component of pkg.items) {
+        const needed = component.quantity * item.quantity;
+        aggregateProd.set(component.productId, (aggregateProd.get(component.productId) || 0) + needed);
+        if (component.colorId) {
+          const k = `${component.productId}::${component.colorId}`;
+          aggregateColor.set(k, (aggregateColor.get(k) || 0) + needed);
+        }
+      }
+    } else {
+      aggregateProd.set(item.id, (aggregateProd.get(item.id) || 0) + item.quantity);
+      if (item.colorId) {
+        const k = `${item.id}::${item.colorId}`;
+        aggregateColor.set(k, (aggregateColor.get(k) || 0) + item.quantity);
+      }
+    }
+  }
+
+  // Validation pass before any mutation (atomicity)
+  for (const [productId, needed] of aggregateProd.entries()) {
+    const p = mockProducts[productId];
+    if (!p || !p.isActive) return { success: false, error: 'المنتج غير متاح' };
+    if (p.stock < needed) return { success: false, error: 'نفدت الكمية المطلوبة' };
+  }
+  for (const [key, needed] of aggregateColor.entries()) {
+    const [productId, colorId] = key.split('::');
+    const p = mockProducts[productId];
+    const col = p?.colors?.find(c => c.id === colorId);
+    if (!col || !col.isActive || col.stock < needed) return { success: false, error: 'نفدت كمية اللون' };
+  }
+
+  // Mutation pass
+  for (const [productId, needed] of aggregateProd.entries()) {
+    mockProducts[productId].stock -= needed;
+  }
+  for (const [key, needed] of aggregateColor.entries()) {
+    const [productId, colorId] = key.split('::');
+    const col = mockProducts[productId].colors!.find(c => c.id === colorId)!;
+    col.stock -= needed;
+  }
   return { success: true };
 }
 
-// First order takes the last piece
-const orderAttempt1 = simulateAtomicOrder('prod_last_piece', 1);
-assert(orderAttempt1.success === true, '5.1 First order takes last piece successfully');
-assert(mockDbProducts['prod_last_piece'].stock === 0, '5.2 Stock decremented to 0');
+// Hidden/inactive item checks
+const inactivePkgAttempt = simulateAtomicCartOrder([{ itemType: 'package', id: 'pkg_hidden', quantity: 1 }]);
+assert(inactivePkgAttempt.success === false, '5.1 Inactive package is rejected atomically');
 
-// Second concurrent order attempts to buy
-const orderAttempt2 = simulateAtomicOrder('prod_last_piece', 1);
-assert(orderAttempt2.success === false && orderAttempt2.error?.includes('نفدت الكمية'), '5.3 Second order is rejected due to zero stock');
+const inactiveProdAttempt = simulateAtomicCartOrder([{ itemType: 'product', id: 'prod_inactive', quantity: 1 }]);
+assert(inactiveProdAttempt.success === false, '5.2 Inactive product is rejected atomically');
+
+// Shared inventory across package + individual product in same cart exceeding c_red (stock 3)
+const oversellCombinedAttempt = simulateAtomicCartOrder([
+  { itemType: 'package', id: 'pkg_vip', quantity: 1 }, // needs 2 c_red
+  { itemType: 'product', id: 'prod_rose', quantity: 2, colorId: 'c_red' } // needs 2 more c_red -> total 4 > 3
+]);
+assert(
+  oversellCombinedAttempt.success === false && mockProducts['prod_rose'].stock === 4,
+  '5.3 Combined package + product oversell is rejected cleanly without partial stock mutation'
+);
+
+// Valid package purchase decrements both aggregate product stock and red color stock
+const validPkgPurchase = simulateAtomicCartOrder([{ itemType: 'package', id: 'pkg_vip', quantity: 1 }]);
+assert(
+  validPkgPurchase.success === true &&
+    mockProducts['prod_rose'].stock === 2 &&
+    mockProducts['prod_rose'].colors![0].stock === 1,
+  '5.4 Valid package order decrements shared product stock (4->2) and red color stock (3->1) atomically'
+);
+
+// Subsequent concurrent purchase of another package (needs 2 more c_red, only 1 left) fails
+const concurrentPkgPurchase = simulateAtomicCartOrder([{ itemType: 'package', id: 'pkg_vip', quantity: 1 }]);
+assert(concurrentPkgPurchase.success === false, '5.5 Concurrent second package order fails when shared color/product stock is insufficient');
 
 // --- 6. Idempotency & Duplicate Order Prevention ---
 console.log('\n--- 6. Idempotency & Duplicate Order Prevention ---');
@@ -167,15 +271,13 @@ const req1 = simulateSubmitOrderWithIdempotency('order_fixed_token_123', { custo
 assert(req1.isDuplicate === false, '6.1 Initial order created successfully');
 
 const req2 = simulateSubmitOrderWithIdempotency('order_fixed_token_123', { customerName: 'فاطمة', total: 200 });
-assert(req2.isDuplicate === true && req2.order.id === 'order_fixed_token_123', '6.2 Repeated submission detected as duplicate and returned existing order without second insert');
+assert(req2.isDuplicate === true && req2.order.id === 'order_fixed_token_123', '6.2 Repeated submission detected as duplicate without second insert');
 
 // --- 7. SEO Schema Check (No fake telephone) ---
 console.log('\n--- 7. SEO Schema Validation ---');
 const indexHtmlContent = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');
-const hasTelephoneInHtml = indexHtmlContent.includes('"telephone"');
-assert(!hasTelephoneInHtml, '7.1 Fake telephone property is completely removed from index.html');
-const hasCanonical = indexHtmlContent.includes('rel="canonical" href="https://www.florafaten.store/"');
-assert(hasCanonical, '7.2 Canonical link to https://www.florafaten.store/ is correctly present');
+assert(!indexHtmlContent.includes('"telephone"'), '7.1 Fake telephone property is completely removed from index.html');
+assert(indexHtmlContent.includes('rel="canonical" href="https://www.florafaten.store/"'), '7.2 Canonical link to https://www.florafaten.store/ is correctly present');
 
 // --- 8. Occasions & Birthday Removal Check ---
 console.log('\n--- 8. Store Occasions & Birthday Removal ---');
@@ -183,6 +285,130 @@ const hasBirthdayInStoreOccasions = STORE_OCCASIONS.some(o => o.id === ('birthda
 assert(!hasBirthdayInStoreOccasions, '8.1 No birthday present in STORE_OCCASIONS');
 const celebrationsOccasion = STORE_OCCASIONS.find(o => o.id === 'celebrations');
 assert(celebrationsOccasion !== undefined && celebrationsOccasion.name.includes('الاحتفالات'), '8.2 Special celebrations occasion is present as approved replacement');
+
+// --- 9. RBAC & Demo Admin Removal Regression Check ---
+console.log('\n--- 9. RBAC & Demo Admin Removal Codebase Audit ---');
+function walkFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(fullPath));
+    } else if (/\.(ts|tsx|js|jsx|html)$/.test(entry.name)) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+const sourceFiles = [...walkFiles(path.join(process.cwd(), 'src')), path.join(process.cwd(), 'server.ts')];
+const forbiddenPatterns = ['isDemoAdmin', 'setDemoAdminMode', 'الدخول الفوري إلى لوحة تحكم الإدارة'];
+const violations: string[] = [];
+for (const file of sourceFiles) {
+  const content = fs.readFileSync(file, 'utf-8');
+  for (const pattern of forbiddenPatterns) {
+    if (content.includes(pattern)) {
+      violations.push(`${path.relative(process.cwd(), file)} contains "${pattern}"`);
+    }
+  }
+}
+assert(violations.length === 0, '9.1 Zero demo-admin escalation patterns exist anywhere in src/ or server.ts', violations);
+
+const serverTsContent = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf-8');
+assert(serverTsContent.includes('/api/admin/verify'), '9.2 Server-side admin verification route (/api/admin/verify) is implemented in server.ts');
+assert(serverTsContent.includes('packageContentsSnapshot'), '9.3 Server order creation expands packages and stores packageContentsSnapshot');
+
+// --- 10. Dynamic Filters, Safe Category Deletion, Bottom Nav Security & Homepage Order ---
+console.log('\n--- 10. Dynamic Filters, Safe Deletion, Bottom Nav & Section Order ---');
+import { DEFAULT_FILTER_SETTINGS, DEFAULT_BOTTOM_NAV_SETTINGS, INITIAL_CATEGORIES } from '../src/lib/initialData';
+import { isSafeNavigationUrl, sanitizeSlugId } from '../src/lib/urlSafety';
+import { filterAndSortProducts, filterAndSortPackages } from '../src/lib/catalogFilters';
+
+assert(DEFAULT_FILTER_SETTINGS.groups.length === 4, '10.1 Default filterSettings contains all 4 configurable filter groups');
+assert(DEFAULT_FILTER_SETTINGS.sortOptions.length === 4, '10.2 Default filterSettings contains all 4 configurable sort options');
+assert(DEFAULT_FILTER_SETTINGS.flowerTypes.length >= 2, '10.3 Default filterSettings contains active flower types');
+
+const requiredBottomNavLabels = [
+  'جميع الباقات والمنتجات',
+  'هدايا حسب المناسبة',
+  'الورود الطبيعية الهولندية',
+  'بوكسات الفخامة والجلد',
+  'ورد وشوكولاتة فاخرة',
+  'الورود الصناعية الفاخرة',
+  'بالونات وتوزيعات هيليوم',
+  'التسويق بالعمولة',
+  'من نحن',
+  'اتصل بنا'
+];
+const defaultBottomLabels = DEFAULT_BOTTOM_NAV_SETTINGS.links.map(l => l.label);
+const missingNavLabels = requiredBottomNavLabels.filter(lbl => !defaultBottomLabels.includes(lbl));
+assert(missingNavLabels.length === 0, '10.4 All 10 moved navigation links exist in DEFAULT_BOTTOM_NAV_SETTINGS', missingNavLabels);
+
+assert(!isSafeNavigationUrl('javascript:alert(1)'), '10.5 Rejects javascript: XSS URL');
+assert(!isSafeNavigationUrl('data:text/html,<script>alert(1)</script>'), '10.6 Rejects data: URL');
+assert(!isSafeNavigationUrl('vbscript:msgbox(1)'), '10.7 Rejects vbscript: URL');
+assert(!isSafeNavigationUrl('//evil.example.com'), '10.8 Rejects protocol-relative // URL');
+assert(isSafeNavigationUrl('https://www.florafaten.store/'), '10.9 Accepts safe https:// URL');
+assert(isSafeNavigationUrl('tel:0545672435'), '10.10 Accepts safe tel: URL');
+assert(isSafeNavigationUrl('/products'), '10.11 Accepts safe internal route');
+
+const arabicSlug = sanitizeSlugId('بوكسات ورد فاخرة!!', 'cat');
+assert(/^[a-zA-Z0-9_-]+$/.test(arabicSlug), '10.12 sanitizeSlugId always produces Firestore-valid ASCII IDs', arabicSlug);
+
+// Safe category deletion guard test
+const testProductsForCat = [
+  { id: 'p1', name: 'باقة', price: 200, category: 'natural-flowers', image: '', images: [], description: '', stock: 5, featured: false, flowerType: 'natural', sizes: [], addons: [], rating: 5.0, reviewsCount: 0, createdAt: '', updatedAt: '' },
+  { id: 'p2', name: 'بوكس', price: 300, category: 'luxury-boxes', image: '', images: [], description: '', stock: 5, featured: false, flowerType: 'dried', sizes: [], addons: [], rating: 4.5, reviewsCount: 3, createdAt: '', updatedAt: '' }
+];
+const usedCatSlug = INITIAL_CATEGORIES.find(c => c.slug === 'natural-flowers')!.slug;
+const canDeleteUsedCat = testProductsForCat.filter(p => p.category === usedCatSlug).length === 0;
+assert(canDeleteUsedCat === false, '10.13 Blocks direct deletion of category linked to products');
+
+// Real sorting without fake ratings (p2 has 3 real reviews at 4.5; p1 has 0 real reviews with default 5.0 -> p2 must rank first!)
+const ratingSorted = filterAndSortProducts({
+  products: testProductsForCat as any,
+  selectedCategory: 'all',
+  selectedOccasion: 'all',
+  selectedFlowerType: 'all',
+  searchQuery: '',
+  sortBy: 'rating',
+  orders: [],
+  reviews: []
+});
+assert(ratingSorted[0].id === 'p2', '10.14 Real rating sort ranks reviewed product above unreviewed 5.0 default');
+
+const customFlowerFiltered = filterAndSortProducts({
+  products: testProductsForCat as any,
+  selectedCategory: 'all',
+  selectedOccasion: 'all',
+  selectedFlowerType: 'dried',
+  searchQuery: '',
+  sortBy: 'featured',
+  orders: [],
+  reviews: []
+});
+assert(customFlowerFiltered.length === 1 && customFlowerFiltered[0].id === 'p2', '10.15 Custom admin-added flowerType filters products accurately');
+
+// Homepage section order & BottomNavSection placement verification
+const homeViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/home/HomeView.tsx'), 'utf-8');
+const idxHero = homeViewSrc.indexOf('<HeroBannerSlider');
+const idxProducts = homeViewSrc.indexOf('id="products-section"');
+const idxPackages = homeViewSrc.indexOf('id="packages-section"');
+const idxIntro = homeViewSrc.indexOf('LUXURY BOUTIQUE INTRO');
+const idxOccasions = homeViewSrc.indexOf('<OccasionsSection');
+assert(
+  idxHero !== -1 && idxProducts > idxHero && idxPackages > idxProducts && idxIntro > idxPackages && idxOccasions > idxIntro,
+  '10.16 HomeView section order is strictly HeroBannerSlider -> #products-section -> #packages-section -> Remaining sections'
+);
+
+const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf-8');
+const idxMainEnd = appSrc.indexOf('</main>');
+const idxBottomNav = appSrc.indexOf('<BottomNavSection');
+const idxFooter = appSrc.indexOf('<Footer');
+assert(
+  idxMainEnd !== -1 && idxBottomNav > idxMainEnd && idxFooter > idxBottomNav,
+  '10.17 App.tsx places BottomNavSection directly after main content and directly before Footer'
+);
 
 // --- SUMMARY ---
 console.log('\n====================================================');

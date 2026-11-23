@@ -7,14 +7,18 @@ service firebase.storage {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && request.auth.token.email.lower() == 'floraf.aten1@gmail.com';
+      return isAuthenticated() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'floraf.aten1@gmail.com';
     }
 
     function isStaff() {
       return isSuperAdmin() || (
         isAuthenticated() && 
         firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
-        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin', 'employee']
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin', 'employee'] &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('status', 'active') != 'suspended'
       );
     }
 
@@ -26,11 +30,13 @@ service firebase.storage {
 
     // ========================================================
     // 1. Public Store Assets (Strictly scoped image paths)
-    // - Read: Public read for storefront display
-    // - Upload / Delete: Only authorized Staff and Super Admin
-    // - Validation: Max 5MB (Banners 10MB), image MIME types only
     // ========================================================
     match /products/{fileName} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(5);
+    }
+
+    match /packages/{fileName} {
       allow read: if true;
       allow write: if isStaff() && isValidImage(5);
     }
@@ -50,6 +56,11 @@ service firebase.storage {
       allow write: if isStaff() && isValidImage(5);
     }
 
+    match /store/{fileName} {
+      allow read: if true;
+      allow write: if isStaff() && isValidImage(5);
+    }
+
     match /public/{allPaths=**} {
       allow read: if true;
       allow write: if isStaff() && isValidImage(5);
@@ -57,8 +68,6 @@ service firebase.storage {
 
     // ========================================================
     // 2. User Private Uploads (Profile photos)
-    // - Read: Only the authenticated profile owner or Staff
-    // - Write: Only the owner, max 3MB, image MIME type only
     // ========================================================
     match /users/{userId}/{fileName} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isStaff());
@@ -67,7 +76,6 @@ service firebase.storage {
 
     // ========================================================
     // 3. Private Orders & Receipts
-    // - Read / Write: Strictly Staff only (NEVER public)
     // ========================================================
     match /orders/{orderId}/{fileName} {
       allow read, write: if isStaff();

@@ -22,11 +22,11 @@ export const WishlistView: React.FC<WishlistViewProps> = ({
   onNavigate,
   onOpenProductDetails
 }) => {
-  const { wishlist, products, currentUser, clearWishlist, loadingData } = useStore();
+  const { wishlist, visibleProducts, currentUser, clearWishlist } = useStore();
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  const favoriteProducts = products.filter(p => wishlist.includes(p.id));
+  const favoriteProducts = visibleProducts.filter(p => wishlist.includes(p.id));
 
   const handleClearAll = async () => {
     try {

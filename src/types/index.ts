@@ -1,4 +1,73 @@
-export type FlowerType = 'natural' | 'artificial' | 'mix';
+export type FlowerType = 'natural' | 'artificial' | 'mix' | (string & {});
+
+export type FilterGroupId = 'sort' | 'categories' | 'occasions' | 'flowerTypes';
+
+export interface FilterGroupConfig {
+  id: FilterGroupId;
+  label: string;
+  labelEn: string;
+  enabled: boolean;
+  order: number;
+}
+
+export type SortOptionId = 'featured' | 'price_asc' | 'price_desc' | 'rating';
+
+export interface SortOptionConfig {
+  id: SortOptionId;
+  label: string;
+  labelEn: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface FlowerTypeOption {
+  id: string;
+  value: string;
+  name: string;
+  nameEn: string;
+  emoji?: string;
+  isActive: boolean;
+  order: number;
+}
+
+export interface FilterSettings {
+  groups: FilterGroupConfig[];
+  sortOptions: SortOptionConfig[];
+  flowerTypes: FlowerTypeOption[];
+  hiddenCategorySlugs: string[];
+}
+
+export type BottomNavLinkType = 'page' | 'category' | 'occasion' | 'product' | 'package' | 'custom';
+
+export interface BottomNavLink {
+  id: string;
+  groupId: string;
+  label: string;
+  labelEn: string;
+  linkType: BottomNavLinkType;
+  target: string;
+  isActive: boolean;
+  order: number;
+  badge?: string;
+}
+
+export interface BottomNavGroup {
+  id: string;
+  title: string;
+  titleEn: string;
+  isActive: boolean;
+  order: number;
+}
+
+export interface BottomNavSettings {
+  enabled: boolean;
+  title: string;
+  titleEn: string;
+  subtitle?: string;
+  subtitleEn?: string;
+  groups: BottomNavGroup[];
+  links: BottomNavLink[];
+}
 
 export interface ProductSize {
   id: string;
@@ -13,6 +82,15 @@ export interface ProductAddon {
   icon?: string;
 }
 
+export interface ProductColor {
+  id: string;
+  name: string;
+  nameEn?: string;
+  hex?: string;
+  stock: number;
+  isActive?: boolean;
+}
+
 export interface ProductReview {
   id: string;
   productId: string;
@@ -25,7 +103,7 @@ export interface ProductReview {
   verifiedPurchase?: boolean;
 }
 
-export type OccasionType = 
+export type DefaultOccasionType =
   | 'celebrations'
   | 'wedding'
   | 'graduation'
@@ -35,6 +113,8 @@ export type OccasionType =
   | 'romantic'
   | 'seasonal';
 
+export type OccasionType = DefaultOccasionType | (string & {});
+
 export interface OccasionInfo {
   id: OccasionType;
   name: string;
@@ -43,6 +123,11 @@ export interface OccasionInfo {
   description: string;
   badge: string;
   bgGradient: string;
+  isActive?: boolean;
+  order?: number;
+  isDefault?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Product {
@@ -57,6 +142,8 @@ export interface Product {
   image: string;
   images: string[];
   stock: number;
+  colors?: ProductColor[];
+  isActive?: boolean;
   featured: boolean;
   isBestSeller?: boolean;
   isNew?: boolean;
@@ -66,6 +153,35 @@ export interface Product {
   occasions?: OccasionType[];
   rating: number;
   reviewsCount: number;
+  allowCardMessage?: boolean;
+  lastOrderId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PackageContentItem {
+  productId: string;
+  productName?: string;
+  productNameEn?: string;
+  quantity: number;
+  colorId?: string;
+  colorName?: string;
+}
+
+export interface GiftPackage {
+  id: string;
+  name: string;
+  nameEn?: string;
+  description: string;
+  descriptionEn?: string;
+  image: string;
+  images: string[];
+  price: number;
+  originalPrice?: number;
+  items: PackageContentItem[];
+  occasionIds: string[];
+  isActive: boolean;
+  displayOrder: number;
   allowCardMessage?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -81,14 +197,30 @@ export interface Category {
   order: number;
 }
 
-export interface OrderItem {
+export interface PackageContentSnapshot {
   productId: string;
+  productName: string;
+  colorId?: string;
+  colorName?: string;
+  quantityPerPackage: number;
+  totalQuantityDeducted: number;
+  unitProductPrice?: number;
+}
+
+export interface OrderItem {
+  itemType?: 'product' | 'package';
+  productId: string;
+  packageId?: string;
   name: string;
   image: string;
   unitPrice: number;
+  originalPrice?: number;
   quantity: number;
   selectedSize?: ProductSize;
+  selectedColor?: { id: string; name: string; hex?: string };
   selectedAddons?: ProductAddon[];
+  packageContentsSnapshot?: PackageContentSnapshot[];
+  customRibbonText?: string;
   itemTotal: number;
 }
 
@@ -200,6 +332,8 @@ export interface StoreSettings {
   announcementActive: boolean;
   announcementSettings?: AnnouncementSettings;
   bannerSliderSettings?: BannerSliderSettings;
+  filterSettings?: FilterSettings;
+  bottomNavSettings?: BottomNavSettings;
   cities: CityOption[];
   updatedAt: string;
 }
@@ -245,6 +379,7 @@ export interface Coupon {
   minOrderAmount: number;
   isActive: boolean;
   usageCount: number;
+  lastOrderId?: string;
   expiresAt?: string;
 }
 
@@ -317,10 +452,13 @@ export interface AffiliateTransaction {
 }
 
 export interface CartItem {
-  id: string; // unique item uuid (product + variations)
-  product: Product;
+  id: string; // unique item uuid (product/package + variations)
+  itemType?: 'product' | 'package';
+  product: Product; // For products directly, or synthetic display adapter for packages if needed
+  giftPackage?: GiftPackage;
   quantity: number;
   selectedSize?: ProductSize;
+  selectedColor?: ProductColor;
   selectedAddons: ProductAddon[];
   giftCardMessage?: string;
   unitPrice: number;

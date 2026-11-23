@@ -35,7 +35,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     appliedCoupon, 
     applyCoupon, 
     removeCoupon,
-    products,
+    visibleProducts,
     addToCart 
   } = useStore();
 
@@ -63,10 +63,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   // Complementary Upsell Items (Chocolates, Balloons, Vases not currently in cart)
   const cartProductIds = cart.map(i => i.product.id);
-  const cartComplementaryItems = products
+  const cartComplementaryItems = visibleProducts
     .filter(p => 
       !cartProductIds.includes(p.id) &&
       p.stock > 0 &&
+      (!p.colors || p.colors.length === 0) &&
       (p.category === 'chocolates-treats' || p.category === 'balloons-party' || p.category === 'occasions-gifts')
     )
     .slice(0, 3);
@@ -170,9 +171,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <div className="flex-1 flex flex-col justify-between">
                     <div>
                       <div className="flex items-start justify-between gap-1">
-                        <h4 className="text-xs font-bold text-[#2D141E] line-clamp-1">
-                          {item.product.name}
-                        </h4>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-[#2D141E] line-clamp-1">
+                            {item.product.name}
+                          </h4>
+                          {item.itemType === 'package' && (
+                            <span className="inline-block mt-0.5 text-[9px] font-black px-2 py-0.2 rounded-full bg-amber-50 text-[#9B7A43] border border-[#C9A46A]/40">
+                              🎁 بكج منسق متكامل
+                            </span>
+                          )}
+                        </div>
                         <button
                           onClick={() => removeFromCart(item.id)}
                           className="text-gray-400 hover:text-red-500 transition p-1"
@@ -181,6 +189,29 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      {/* Package contents summary */}
+                      {item.itemType === 'package' && item.giftPackage?.items && item.giftPackage.items.length > 0 && (
+                        <div className="text-[10px] text-[#5D2B3D]/80 mt-1 space-y-0.5 bg-[#FFF9FA] p-1.5 rounded-lg border border-pink-100">
+                          {item.giftPackage.items.map((pkgIt, idx) => (
+                            <div key={idx} className="truncate">
+                              • {pkgIt.quantity}× {pkgIt.productName || 'منتج'}
+                              {pkgIt.colorName ? ` (${pkgIt.colorName})` : ''}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Chosen Color */}
+                      {item.selectedColor && (
+                        <div className="text-[10px] text-[#AD647D] mt-0.5 font-medium flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-black/15 inline-block shrink-0"
+                            style={{ backgroundColor: item.selectedColor.hex }}
+                          />
+                          <span>اللون: {item.selectedColor.name}</span>
+                        </div>
+                      )}
 
                       {/* Chosen size */}
                       {item.selectedSize && (

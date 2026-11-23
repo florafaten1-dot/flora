@@ -1,16 +1,14 @@
 import React from 'react';
-import { 
-  Flower2, 
-  Phone, 
-  Mail, 
-  MapPin, 
-  Clock, 
-  ShieldCheck, 
-  Truck, 
-  Heart, 
-  CheckCircle2, 
-  Database,
-  Sparkles 
+import {
+  Flower2,
+  Phone,
+  Mail,
+  MapPin,
+  Clock,
+  ShieldCheck,
+  Truck,
+  Heart,
+  Sparkles
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { BrandLogo } from '../common/BrandLogo';
@@ -20,14 +18,13 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
-  const { settings, categories } = useStore();
+  const { settings } = useStore();
 
   return (
-    <footer className="bg-gradient-to-b from-[#FFF9FA] to-[#FFF0F4] border-t border-[#F8DDE6] text-[#4A2030] pt-12 sm:pt-16 pb-12 mt-16 sm:mt-20 w-full max-w-full overflow-hidden">
+    <footer className="bg-gradient-to-b from-[#FFF9FA] to-[#FFF0F4] border-t border-[#F8DDE6] text-[#4A2030] pt-10 sm:pt-14 pb-10 w-full max-w-full overflow-hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full">
-        
-        {/* Value Badges - responsive 1 col mobile, 2 sm, 4 lg */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6 pb-8 sm:pb-12 border-b border-[#F8DDE6]">
+        {/* Value Badges */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6 pb-8 sm:pb-10 border-b border-[#F8DDE6]">
           <div className="flex items-center gap-3 p-3 rounded-2xl bg-white/70 border border-[#F8DDE6]/80 shadow-2xs min-w-0">
             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#F8DDE6] flex items-center justify-center shrink-0">
               <Truck className="w-5 h-5 sm:w-6 sm:h-6 text-[#AD647D]" />
@@ -69,124 +66,75 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* Main Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-8 sm:gap-10 py-8 sm:py-12">
-          
+        {/* Clean 3-column Footer Grid without duplicating BottomNavSection links */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 sm:gap-10 py-8 sm:py-10">
           {/* Brand Info */}
-          <div className="lg:col-span-2 space-y-4">
-            <div 
-              onClick={() => onNavigate('home')} 
+          <div className="space-y-4">
+            <div
+              onClick={() => onNavigate('home')}
               className="cursor-pointer group select-none inline-block"
             >
               <BrandLogo textSize="lg" imageClassName="w-10 h-10" />
             </div>
-            
+
             <p className="text-xs text-[#5D2B3D] leading-relaxed max-w-sm">
               {settings.tagline || 'حيث تتفتح مشاعرك بأرقى باقات الورد والهدايا الفاخرة وتنسيقات المناسبات السعيدة في المملكة العربية السعودية.'}
             </p>
 
-            {/* Trust badge */}
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-50 border border-rose-200 text-[#AD647D] text-xs font-medium">
               <Sparkles className="w-3.5 h-3.5 text-[#C9A46A]" />
               <span>صناعة يدوية فاخرة | توصيل حصري بمكة المكرمة</span>
             </div>
 
-            <div className="pt-2 text-xs text-gray-500">
+            <div className="pt-1 text-xs text-gray-500">
               <span>الرقم الضريبي: {settings.taxNumber}</span>
             </div>
           </div>
 
-          {/* Categories Links */}
+          {/* Legal & Support Policies */}
           <div className="space-y-3">
             <h5 className="text-xs font-bold uppercase tracking-wider text-[#AD647D] border-r-2 border-[#C9A46A] pr-2">
-              التصنيفات
+              السياسات والدعم
             </h5>
-            <ul className="space-y-2 text-xs">
-              {categories.slice(0, 6).map((c) => (
-                <li key={c.id}>
-                  <button 
-                    onClick={() => onNavigate(`cat_${c.slug}`)}
-                    className="hover:text-[#AD647D] hover:underline transition"
-                  >
-                    {c.name}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Quick Links */}
-          <div className="space-y-3">
-            <h5 className="text-xs font-bold uppercase tracking-wider text-[#AD647D] border-r-2 border-[#C9A46A] pr-2">
-              روابط المتجر
-            </h5>
-            <ul className="space-y-2 text-xs">
+            <ul className="space-y-2.5 text-xs">
               <li>
-                <button onClick={() => onNavigate('home')} className="hover:text-[#AD647D] transition">
-                  الرئيسية
-                </button>
-              </li>
-              <li>
-                <button onClick={() => onNavigate('products')} className="hover:text-[#AD647D] transition">
-                  جميع الباقات والهدايا
-                </button>
-              </li>
-              <li>
-                <button onClick={() => onNavigate('tracking')} className="hover:text-[#AD647D] transition">
+                <button onClick={() => onNavigate('tracking')} className="hover:text-[#AD647D] transition cursor-pointer">
                   تتبع حالة الطلب
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('faq')} className="hover:text-[#AD647D] transition">
+                <button onClick={() => onNavigate('faq')} className="hover:text-[#AD647D] transition cursor-pointer">
                   الأسئلة الشائعة
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('about')} className="hover:text-[#AD647D] transition">
-                  من نحن - قصة فلورا فاتن
+                <button onClick={() => onNavigate('delivery-policy')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  سياسة التوصيل والاسترجاع
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('contact')} className="hover:text-[#AD647D] transition">
-                  اتصل بنا
+                <button onClick={() => onNavigate('privacy')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  سياسة الخصوصية
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('affiliate')} className="hover:text-[#AD647D] transition font-semibold text-[#AD647D]">
-                  برنامج شركاء النجاح (التسويق بالعمولة)
+                <button onClick={() => onNavigate('terms')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  الشروط والأحكام
                 </button>
               </li>
             </ul>
           </div>
 
-          {/* Policies & Contact Details */}
+          {/* Direct Contact Details */}
           <div className="space-y-3">
             <h5 className="text-xs font-bold uppercase tracking-wider text-[#AD647D] border-r-2 border-[#C9A46A] pr-2">
-              السياسات وخدمة العملاء
+              خدمة العملاء والتواصل المباشر
             </h5>
-            <ul className="space-y-2 text-xs mb-3">
+            <ul className="space-y-2.5 text-xs">
               <li>
-                <button onClick={() => onNavigate('delivery-policy')} className="hover:text-[#AD647D] transition">
-                  سياسة التوصيل والاسترجاع
-                </button>
-              </li>
-              <li>
-                <button onClick={() => onNavigate('privacy')} className="hover:text-[#AD647D] transition">
-                  سياسة الخصوصية
-                </button>
-              </li>
-              <li>
-                <button onClick={() => onNavigate('terms')} className="hover:text-[#AD647D] transition">
-                  الشروط والأحكام
-                </button>
-              </li>
-            </ul>
-
-            <ul className="space-y-2.5 text-xs pt-2 border-t border-[#F8DDE6]/50">
-              <li>
-                <a 
-                  href="https://wa.me/966545672435?text=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7%D9%8B%20%D9%81%D9%84%D9%88%D8%B1%D8%A7%20%D9%81%D8%A7%D8%AA%D9%86" 
-                  target="_blank" 
+                <a
+                  href={`https://wa.me/${(settings.whatsapp || '0545672435').replace(/[^0-9]/g, '').replace(/^0/, '966')}?text=${encodeURIComponent('مرحباً فلورا فاتن')}`}
+                  target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-2 hover:text-emerald-700 font-bold transition text-emerald-800"
                 >
@@ -209,16 +157,14 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               </li>
             </ul>
           </div>
-
         </div>
 
         {/* Bottom Bar & Payment Icons */}
-        <div className="pt-8 border-t border-[#F8DDE6] flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#AD647D] text-center md:text-right">
+        <div className="pt-6 border-t border-[#F8DDE6] flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#AD647D] text-center md:text-right">
           <div>
             جميع الحقوق محفوظة © {new Date().getFullYear()} متجر Flora Faten | فلورا فاتن — مكة المكرمة
           </div>
 
-          {/* Payment Badges */}
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
             <span className="text-[11px] font-medium text-gray-500">طريقة الدفع عند الاستلام:</span>
             <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
@@ -231,7 +177,6 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </div>
           </div>
         </div>
-
       </div>
     </footer>
   );

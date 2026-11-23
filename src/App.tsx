@@ -6,10 +6,12 @@
 import React, { useState } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Navbar } from './components/layout/Navbar';
+import { BottomNavSection } from './components/layout/BottomNavSection';
 import { Footer } from './components/layout/Footer';
 import { HomeView } from './components/home/HomeView';
 import { ProductsCatalogView } from './components/products/ProductsCatalogView';
 import { ProductModal } from './components/products/ProductModal';
+import { PackageModal } from './components/packages/PackageModal';
 import { ProductCompareModal } from './components/products/ProductCompareModal';
 import { CartDrawer } from './components/cart/CartDrawer';
 import { CheckoutModal } from './components/checkout/CheckoutModal';
@@ -27,11 +29,21 @@ import {
   TermsView, 
   DeliveryReturnPolicyView 
 } from './components/pages/StaticPages';
-import { Product, Order } from './types';
+import { Product, GiftPackage, Order } from './types';
 import { Flower2, ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
-  const { isStaff, loadingData, products, activeReferralCode, compareList } = useStore();
+  const {
+    isStaff,
+    serverStaffVerified,
+    verifyAdminAccess,
+    authLoading,
+    loadingData,
+    visibleProducts,
+    visiblePackages,
+    activeReferralCode,
+    compareList
+  } = useStore();
   const [showReferralBanner, setShowReferralBanner] = useState(true);
 
   // Active navigation tab
@@ -40,24 +52,59 @@ const MainAppContent: React.FC = () => {
 
   // Modals state
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
+  const [selectedPackageForModal, setSelectedPackageForModal] = useState<GiftPackage | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
+  const [adminCheckLoading, setAdminCheckLoading] = useState(false);
 
-  // Navigate helper
+  // Navigate helper with strict guard for admin route
   const handleNavigate = (tab: string) => {
+    if (tab === 'admin' && !isStaff) {
+      setCurrentTab('admin');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setCurrentTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Handle Deep Linking for Products via URL (?product=ID or #/product/ID)
+  // Detect manual URL attempts to access admin (?tab=admin, #/admin, /admin)
   React.useEffect(() => {
-    if (loadingData || products.length === 0) return;
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const tabParam = urlParams.get('tab');
+      const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
+      const hashIsAdmin = window.location.hash.toLowerCase().includes('/admin');
+      if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
+        setCurrentTab('admin');
+      }
+    } catch (e) {}
+  }, []);
 
-    const parseProductFromUrl = () => {
+  // Verify admin access against backend token/Firestore when viewing admin tab
+  React.useEffect(() => {
+    let active = true;
+    if (currentTab === 'admin' && isStaff && !serverStaffVerified) {
+      setAdminCheckLoading(true);
+      verifyAdminAccess().finally(() => {
+        if (active) setAdminCheckLoading(false);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [currentTab, isStaff, serverStaffVerified, verifyAdminAccess]);
+
+  // Handle Deep Linking for Products (?product=ID / #/product/ID) and Packages (?package=ID / #/package/ID)
+  React.useEffect(() => {
+    if (loadingData) return;
+
+    const parseItemFromUrl = () => {
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const productFromQuery = urlParams.get('product');
+        const packageFromQuery = urlParams.get('package');
 
         let productFromHash: string | null = null;
         if (window.location.hash.includes('/product/')) {
@@ -67,11 +114,27 @@ const MainAppContent: React.FC = () => {
           }
         }
 
-        const targetId = productFromQuery || productFromHash;
-        if (targetId) {
-          const matchedProduct = products.find(p => p.id === targetId);
+        let packageFromHash: string | null = null;
+        if (window.location.hash.includes('/package/')) {
+          const parts = window.location.hash.split('/package/');
+          if (parts[1]) {
+            packageFromHash = parts[1].split('?')[0].split('&')[0];
+          }
+        }
+
+        const targetProdId = productFromQuery || productFromHash;
+        if (targetProdId && visibleProducts.length > 0) {
+          const matchedProduct = visibleProducts.find(p => p.id === targetProdId);
           if (matchedProduct) {
             setSelectedProductForModal(matchedProduct);
+          }
+        }
+
+        const targetPkgId = packageFromQuery || packageFromHash;
+        if (targetPkgId && visiblePackages.length > 0) {
+          const matchedPkg = visiblePackages.find(p => p.id === targetPkgId);
+          if (matchedPkg) {
+            setSelectedPackageForModal(matchedPkg);
           }
         }
       } catch (e) {
@@ -79,18 +142,19 @@ const MainAppContent: React.FC = () => {
       }
     };
 
-    parseProductFromUrl();
+    parseItemFromUrl();
 
-    // Listen to popstate for back/forward navigation
-    window.addEventListener('popstate', parseProductFromUrl);
-    return () => window.removeEventListener('popstate', parseProductFromUrl);
-  }, [loadingData, products]);
+    window.addEventListener('popstate', parseItemFromUrl);
+    return () => window.removeEventListener('popstate', parseItemFromUrl);
+  }, [loadingData, visibleProducts, visiblePackages]);
 
   // Sync URL when a product modal opens or closes
   const handleOpenProduct = (product: Product) => {
+    if (product.isActive === false) return;
     setSelectedProductForModal(product);
     try {
       const url = new URL(window.location.href);
+      url.searchParams.delete('package');
       url.searchParams.set('product', product.id);
       window.history.pushState({ productId: product.id }, '', url.toString());
     } catch (e) {}
@@ -107,14 +171,43 @@ const MainAppContent: React.FC = () => {
     } catch (e) {}
   };
 
+  const handleOpenPackage = (pkg: GiftPackage) => {
+    if (!pkg.isActive) return;
+    setSelectedPackageForModal(pkg);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('product');
+      url.searchParams.set('package', pkg.id);
+      window.history.pushState({ packageId: pkg.id }, '', url.toString());
+    } catch (e) {}
+  };
+
+  const handleClosePackageModal = () => {
+    setSelectedPackageForModal(null);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('package')) {
+        url.searchParams.delete('package');
+        window.history.pushState({}, '', url.toString());
+      }
+    } catch (e) {}
+  };
+
   const handleSelectProduct = (productId: string) => {
-    const found = products.find(p => p.id === productId);
+    const found = visibleProducts.find(p => p.id === productId);
     if (found) {
       handleOpenProduct(found);
     }
   };
 
-  const handleOrderCompleted = (order: Order) => {
+  const handleSelectPackage = (packageId: string) => {
+    const found = visiblePackages.find(p => p.id === packageId);
+    if (found) {
+      handleOpenPackage(found);
+    }
+  };
+
+  const handleOrderCompleted = (_order: Order) => {
     // Keep checkout open on success view
   };
 
@@ -125,6 +218,8 @@ const MainAppContent: React.FC = () => {
         <HomeView
           onNavigate={handleNavigate}
           onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
+          onSelectProduct={handleSelectProduct}
         />
       );
     }
@@ -132,7 +227,29 @@ const MainAppContent: React.FC = () => {
     if (currentTab === 'products') {
       return (
         <ProductsCatalogView
+          initialViewMode="all"
           onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
+        />
+      );
+    }
+
+    if (currentTab === 'packages') {
+      return (
+        <ProductsCatalogView
+          initialViewMode="packages"
+          onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
+        />
+      );
+    }
+
+    if (currentTab === 'occasions') {
+      return (
+        <ProductsCatalogView
+          initialViewMode="all"
+          onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
         />
       );
     }
@@ -143,6 +260,7 @@ const MainAppContent: React.FC = () => {
         <ProductsCatalogView
           initialCategory={slug}
           onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
         />
       );
     }
@@ -152,6 +270,7 @@ const MainAppContent: React.FC = () => {
         <ProductsCatalogView
           initialCategory={currentTab}
           onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
         />
       );
     }
@@ -178,7 +297,17 @@ const MainAppContent: React.FC = () => {
     }
 
     if (currentTab === 'admin') {
-      if (!isStaff) {
+      if (authLoading || adminCheckLoading) {
+        return (
+          <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
+            <div className="w-12 h-12 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
+              <Flower2 className="w-6 h-6 text-[#AD647D]" />
+            </div>
+            <span className="text-xs font-bold text-[#AD647D]">جاري التحقق من صلاحيات الإدارة...</span>
+          </div>
+        );
+      }
+      if (!isStaff || !serverStaffVerified) {
         return (
           <div className="max-w-md mx-auto my-16 p-8 bg-white border border-[#F8DDE6] rounded-3xl text-center space-y-4 shadow-sm animate-fadeIn">
             <div className="w-14 h-14 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
@@ -186,14 +315,22 @@ const MainAppContent: React.FC = () => {
             </div>
             <h3 className="text-lg font-bold text-[#2D141E]">لوحة التحكم محمية بصلاحيات الإدارة</h3>
             <p className="text-xs text-gray-500">
-              يرجى تسجيل الدخول بحساب المسؤول المعتمد أو استخدام خيار الدخول التجريبي.
+              هذه الصفحة مخصصة لمسؤولي وموظفي المتجر المصرح لهم فقط. يرجى تسجيل الدخول بحساب إداري معتمد.
             </p>
-            <button
-              onClick={() => setCurrentTab('account')}
-              className="py-2.5 px-6 bg-[#AD647D] text-white rounded-xl text-xs font-bold"
-            >
-              الانتقال لصفحة تسجيل الدخول
-            </button>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                onClick={() => setCurrentTab('account')}
+                className="py-2.5 px-5 bg-[#AD647D] text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                تسجيل الدخول
+              </button>
+              <button
+                onClick={() => setCurrentTab('home')}
+                className="py-2.5 px-5 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer"
+              >
+                العودة للمتجر
+              </button>
+            </div>
           </div>
         );
       }
@@ -227,7 +364,8 @@ const MainAppContent: React.FC = () => {
     return (
       <HomeView
         onNavigate={handleNavigate}
-        onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+        onOpenProductDetails={handleOpenProduct}
+        onOpenPackageDetails={handleOpenPackage}
         onSelectProduct={handleSelectProduct}
       />
     );
@@ -243,6 +381,7 @@ const MainAppContent: React.FC = () => {
         onOpenCart={() => setIsCartOpen(true)}
         onOpenCompare={() => setIsCompareOpen(true)}
         onSelectProduct={handleSelectProduct}
+        onSelectPackage={handleSelectPackage}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
       />
@@ -284,6 +423,15 @@ const MainAppContent: React.FC = () => {
         )}
       </main>
 
+      {/* Bottom Navigation Links Section (Directly before Footer) */}
+      {!loadingData && currentTab !== 'admin' && (
+        <BottomNavSection
+          onNavigate={handleNavigate}
+          onSelectProduct={handleSelectProduct}
+          onSelectPackage={handleSelectPackage}
+        />
+      )}
+
       {/* Footer */}
       <Footer onNavigate={handleNavigate} />
 
@@ -292,6 +440,15 @@ const MainAppContent: React.FC = () => {
         <ProductModal
           product={selectedProductForModal}
           onClose={handleCloseProductModal}
+          onOpenCart={() => setIsCartOpen(true)}
+        />
+      )}
+
+      {/* Package Preview & Order Modal */}
+      {selectedPackageForModal && (
+        <PackageModal
+          pkg={selectedPackageForModal}
+          onClose={handleClosePackageModal}
           onOpenCart={() => setIsCartOpen(true)}
         />
       )}
@@ -321,7 +478,7 @@ const MainAppContent: React.FC = () => {
       <ProductCompareModal
         isOpen={isCompareOpen}
         onClose={() => setIsCompareOpen(false)}
-        onOpenProductDetails={(product) => setSelectedProductForModal(product)}
+        onOpenProductDetails={(product) => handleOpenProduct(product)}
         onOpenCart={() => setIsCartOpen(true)}
       />
 

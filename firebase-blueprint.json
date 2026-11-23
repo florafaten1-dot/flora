@@ -7,20 +7,69 @@
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "nameEn": { "type": "string" },
         "description": { "type": "string" },
         "price": { "type": "number" },
         "salePrice": { "type": "number" },
         "category": { "type": "string" },
         "image": { "type": "string" },
         "stock": { "type": "number" },
+        "colors": { "type": "array" },
+        "isActive": { "type": "boolean" },
         "featured": { "type": "boolean" },
         "flowerType": { "type": "string" },
+        "occasions": { "type": "array" },
         "rating": { "type": "number" },
         "reviewsCount": { "type": "number" },
+        "lastOrderId": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
       "required": ["name", "price", "category", "image"]
+    },
+    "Package": {
+      "title": "Package",
+      "description": "الباقات المنسقة من منتجات متجر فلورا فاتن والمرتبطة بالمناسبات",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "nameEn": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "descriptionEn": { "type": "string", "maxLength": 4000 },
+        "image": { "type": "string" },
+        "images": { "type": "array" },
+        "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "items": { "type": "array" },
+        "occasionIds": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "displayOrder": { "type": "number" },
+        "allowCardMessage": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "price", "items", "occasionIds", "isActive", "displayOrder"]
+    },
+    "Occasion": {
+      "title": "Occasion",
+      "description": "مناسبات الهدايا والباقات في متجر فلورا فاتن",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "nameEn": { "type": "string", "maxLength": 150 },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 500 },
+        "badge": { "type": "string", "maxLength": 80 },
+        "bgGradient": { "type": "string", "maxLength": 200 },
+        "isActive": { "type": "boolean" },
+        "order": { "type": "number" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "isActive"]
     },
     "Category": {
       "title": "Category",
@@ -76,6 +125,8 @@
         "logoStoragePath": { "type": "string" },
         "announcementText": { "type": "string" },
         "announcementActive": { "type": "boolean" },
+        "filterSettings": { "type": "object" },
+        "bottomNavSettings": { "type": "object" },
         "updatedAt": { "type": "string" }
       },
       "required": ["storeName"]
@@ -89,7 +140,8 @@
         "discountType": { "type": "string" },
         "discountValue": { "type": "number" },
         "minOrderAmount": { "type": "number" },
-        "isActive": { "type": "boolean" }
+        "isActive": { "type": "boolean" },
+        "lastOrderId": { "type": "string" }
       },
       "required": ["code", "discountType", "discountValue"]
     },
@@ -185,6 +237,14 @@
     "/products/{productId}": {
       "schema": "Product",
       "description": "قائمة المنتجات والتفاصيل والأسعار"
+    },
+    "/packages/{packageId}": {
+      "schema": "Package",
+      "description": "الباقات المنسقة المرتبطة بالمنتجات والمناسبات"
+    },
+    "/occasions/{occasionId}": {
+      "schema": "Occasion",
+      "description": "المناسبات الرسمية والمخصصة في المتجر"
     },
     "/categories/{categoryId}": {
       "schema": "Category",

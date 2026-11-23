@@ -38,8 +38,6 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     isAdmin, 
     isStaff, 
     isAffiliate,
-    isDemoAdmin, 
-    setDemoAdminMode,
     loginWithGoogle, 
     loginWithEmail,
     registerWithEmail,
@@ -727,24 +725,6 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                 </div>
               </form>
             )}
-
-            {/* Quick Demo Access Bar */}
-            <div className="pt-6 border-t border-[#F8DDE6] space-y-3">
-              <span className="text-[11px] font-bold text-gray-500 block text-center">
-                ⭐ للتقييم والتجربة الفورية للوحة الإدارة:
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDemoAdminMode(!isDemoAdmin);
-                  onNavigate('admin');
-                }}
-                className="w-full py-2.5 px-4 bg-[#FFF8E7] hover:bg-[#C9A46A] hover:text-white text-[#9A7432] border border-[#C9A46A] rounded-2xl text-xs font-bold transition flex items-center justify-center gap-2"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>الدخول الفوري إلى لوحة تحكم الإدارة (وضع المسؤول)</span>
-              </button>
-            </div>
 
           </div>
         )}

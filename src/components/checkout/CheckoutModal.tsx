@@ -163,7 +163,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setErrorMessage(null);
 
     // Validate minimum order amount after discount
-    const minAmount = settings.minOrderAmount || 50;
+    const minAmount = settings.minOrderAmount ?? 20;
     if (netProductsAmount < minAmount) {
       setErrorMessage(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minAmount} ر.س.`);
       return;
@@ -185,12 +185,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     try {
       // Map cart items to order items
       const orderItems = cart.map(item => ({
-        productId: item.product.id,
+        itemType: item.itemType || 'product',
+        productId: item.itemType === 'package' ? (item.giftPackage?.id || item.product.id) : item.product.id,
+        ...(item.itemType === 'package' ? { packageId: item.giftPackage?.id || item.product.id } : {}),
         name: item.product.name,
         image: item.product.image,
         unitPrice: item.unitPrice,
         quantity: item.quantity,
-        selectedSize: item.selectedSize,
+        ...(item.selectedSize ? { selectedSize: item.selectedSize } : {}),
+        ...(item.selectedColor ? { selectedColor: item.selectedColor } : {}),
         selectedAddons: item.selectedAddons,
         itemTotal: item.totalPrice
       }));
@@ -236,9 +239,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         });
       } catch (e) {}
 
-    } catch (error) {
+    } catch (error: any) {
       console.error('Order submission failed:', error);
-      setErrorMessage('حدث خطأ أثناء حفظ الطلب. يرجى المحاولة مرة أخرى.');
+      setErrorMessage(error?.message || 'حدث خطأ أثناء حفظ الطلب. يرجى المحاولة مرة أخرى.');
     } finally {
       setIsSubmitting(false);
     }
@@ -797,7 +800,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <div className="flex justify-between text-gray-600">
                       <span>رسوم التوصيل ({deliveryCity}):</span>
                       <span className="font-semibold">
-                        {isFreeDelivery ? 'مجاناً (تجاوز 350 ر.س)' : `${deliveryFee} ر.س`}
+                        {isFreeDelivery ? `مجاناً (تجاوز ${settings.freeDeliveryThreshold ?? 300} ر.س)` : `${deliveryFee} ر.س`}
                       </span>
                     </div>
 

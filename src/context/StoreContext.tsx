@@ -19,7 +19,6 @@ import {
   deleteDoc, 
   getDocs,
   getDoc,
-  runTransaction,
   query,
   where
 } from 'firebase/firestore';
@@ -38,6 +37,10 @@ import {
 } from '../lib/firebase';
 import { 
   Product, 
+  ProductColor,
+  GiftPackage,
+  OccasionInfo,
+  PackageContentItem,
   Category, 
   Order, 
   StoreSettings, 
@@ -53,18 +56,24 @@ import {
   PayoutRequest,
   AffiliateTransaction,
   Banner,
-  BannerSliderSettings
+  BannerSliderSettings,
+  FilterSettings,
+  BottomNavSettings
 } from '../types';
 import { 
+  STORE_OCCASIONS,
   INITIAL_CATEGORIES, 
   INITIAL_SETTINGS, 
   INITIAL_COUPONS,
   INITIAL_REVIEWS,
   DEFAULT_ANNOUNCEMENT_SETTINGS,
   INITIAL_BANNERS,
-  DEFAULT_BANNER_SLIDER_SETTINGS
+  DEFAULT_BANNER_SLIDER_SETTINGS,
+  DEFAULT_FILTER_SETTINGS,
+  DEFAULT_BOTTOM_NAV_SETTINGS
 } from '../lib/initialData';
 import { isValidMakkahDeliveryDate } from '../lib/dateUtils';
+import { isSafeNavigationUrl, sanitizeSlugId } from '../lib/urlSafety';
 
 // Initial sample affiliates to seed if empty
 const INITIAL_AFFILIATES: AffiliateProfile[] = [
@@ -160,6 +169,8 @@ interface StoreContextType {
   isOwner: boolean;
   isAdmin: boolean;
   isStaff: boolean;
+  serverStaffVerified: boolean;
+  verifyAdminAccess: () => Promise<boolean>;
   isAffiliate: boolean;
   authLoading: boolean;
   loginWithGoogle: () => Promise<void>;
@@ -168,17 +179,23 @@ interface StoreContextType {
   sendPasswordReset: (email: string) => Promise<void>;
   sendEmailVerificationLink: () => Promise<void>;
   logout: () => Promise<void>;
-  setDemoAdminMode: (enable: boolean) => void;
-  isDemoAdmin: boolean;
   updateUserProfile: (data: Partial<UserProfile>) => Promise<void>;
 
   // Users management (for Owner & Admins)
   allUsers: UserProfile[];
   updateUserRole: (uid: string, role: UserRole, status?: 'active' | 'suspended') => Promise<void>;
 
-  // Catalog & Banners
+  // Catalog, Packages, Occasions & Banners
   products: Product[];
+  visibleProducts: Product[];
+  packages: GiftPackage[];
+  visiblePackages: GiftPackage[];
+  occasions: OccasionInfo[];
+  activeOccasions: OccasionInfo[];
   categories: Category[];
+  visibleCategories: Category[];
+  filterSettings: FilterSettings;
+  bottomNavSettings: BottomNavSettings;
   banners: Banner[];
   activeBanners: Banner[];
   settings: StoreSettings;
@@ -189,6 +206,11 @@ interface StoreContextType {
   reorderBanners: (orderedBanners: Banner[]) => Promise<void>;
   uploadBannerImage: (file: File) => Promise<string>;
   updateBannerSliderSettings: (settings: Partial<BannerSliderSettings>) => Promise<void>;
+  updateFilterSettings: (next: FilterSettings) => Promise<void>;
+  updateBottomNavSettings: (next: BottomNavSettings) => Promise<void>;
+  toggleCategoryVisibility: (categorySlug: string, isVisible: boolean) => Promise<void>;
+  reorderCategories: (orderedCategories: Category[]) => Promise<void>;
+  reassignProductsCategory: (fromSlug: string, toSlug: string) => Promise<number>;
 
   // Language
   language: 'ar' | 'en';
@@ -213,6 +235,12 @@ interface StoreContextType {
     quantity?: number, 
     selectedSize?: ProductSize, 
     selectedAddons?: ProductAddon[],
+    giftCardMessage?: string,
+    selectedColor?: ProductColor
+  ) => void;
+  addPackageToCart: (
+    pkg: GiftPackage,
+    quantity?: number,
     giftCardMessage?: string
   ) => void;
   removeFromCart: (cartItemId: string) => void;
@@ -280,7 +308,15 @@ interface StoreContextType {
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   deleteOrder: (orderId: string) => Promise<void>;
   saveProduct: (product: Partial<Product> & { name: string; price: number; category: string }) => Promise<void>;
+  toggleProductActive: (productId: string, isActive: boolean) => Promise<void>;
   deleteProduct: (productId: string) => Promise<void>;
+  savePackage: (pkg: Partial<GiftPackage> & { name: string; price: number; items: PackageContentItem[]; occasionIds: string[] }) => Promise<string>;
+  togglePackageActive: (packageId: string, isActive: boolean) => Promise<void>;
+  deletePackage: (packageId: string) => Promise<void>;
+  reorderPackages: (orderedPackages: GiftPackage[]) => Promise<void>;
+  uploadPackageImage: (file: File) => Promise<string>;
+  saveOccasion: (occasion: Partial<OccasionInfo> & { name: string }) => Promise<string>;
+  deleteOccasion: (occasionId: string) => Promise<void>;
   saveCategory: (category: Partial<Category> & { name: string; slug: string }) => Promise<void>;
   deleteCategory: (categoryId: string) => Promise<void>;
   saveSettings: (newSettings: StoreSettings) => Promise<void>;
@@ -302,11 +338,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [isDemoAdmin, setIsDemoAdmin] = useState(false);
+  const [serverStaffVerified, setServerStaffVerified] = useState(false);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
   // Firestore Real-time Collections
   const [products, setProducts] = useState<Product[]>([]);
+  const [packages, setPackages] = useState<GiftPackage[]>([]);
+  const [customOccasions, setCustomOccasions] = useState<OccasionInfo[]>([]);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [banners, setBanners] = useState<Banner[]>(INITIAL_BANNERS);
   const [language, setLanguage] = useState<'ar' | 'en'>(() => {
@@ -429,7 +467,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         try {
           const userDocRef = doc(db, 'users', user.uid);
           const snap = await getDoc(userDocRef);
-          const isSuper = user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+          const isSuper = Boolean(
+            user.emailVerified &&
+            user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+          );
 
           if (snap.exists()) {
             const existing = snap.data() as UserProfile;
@@ -455,16 +496,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               });
             }
 
-            // Ensure super admin retains owner role
+            // Ensure super admin with verified email retains owner role; ordinary Google accounts NEVER gain admin rights
             if (isSuper && existing.role !== 'owner') {
-              const updated: UserProfile = { ...existing, role: 'owner' };
+              const updated: UserProfile = { ...existing, role: 'owner', emailVerified: true };
               await setDoc(userDocRef, updated, { merge: true });
               setUserProfile(updated);
             } else {
               setUserProfile(existing);
             }
           } else {
-            // Create user profile
+            // Create user profile (ordinary Google sign-in strictly receives role: 'customer')
             const currentGuestWishlist = (() => {
               try {
                 const s = localStorage.getItem('florafaten_wishlist');
@@ -493,6 +534,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } else {
         setUserProfile(null);
+        setServerStaffVerified(false);
       }
       setAuthLoading(false);
     });
@@ -527,10 +569,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               ] : DEFAULT_ANNOUNCEMENT_SETTINGS.messages
             };
 
+            const mergedFilterSettings: FilterSettings = {
+              groups: data.filterSettings?.groups?.length
+                ? data.filterSettings.groups
+                : DEFAULT_FILTER_SETTINGS.groups,
+              sortOptions: data.filterSettings?.sortOptions?.length
+                ? data.filterSettings.sortOptions
+                : DEFAULT_FILTER_SETTINGS.sortOptions,
+              flowerTypes: data.filterSettings?.flowerTypes?.length
+                ? data.filterSettings.flowerTypes
+                : DEFAULT_FILTER_SETTINGS.flowerTypes,
+              hiddenCategorySlugs: Array.isArray(data.filterSettings?.hiddenCategorySlugs)
+                ? data.filterSettings.hiddenCategorySlugs
+                : []
+            };
+
+            const mergedBottomNavSettings: BottomNavSettings = {
+              ...DEFAULT_BOTTOM_NAV_SETTINGS,
+              ...(data.bottomNavSettings || {}),
+              groups: data.bottomNavSettings?.groups?.length
+                ? data.bottomNavSettings.groups
+                : DEFAULT_BOTTOM_NAV_SETTINGS.groups,
+              links: Array.isArray(data.bottomNavSettings?.links)
+                ? data.bottomNavSettings.links
+                : DEFAULT_BOTTOM_NAV_SETTINGS.links
+            };
+
             const mergedSettings: StoreSettings = {
               ...INITIAL_SETTINGS,
               ...data,
-              announcementSettings
+              announcementSettings,
+              filterSettings: mergedFilterSettings,
+              bottomNavSettings: mergedBottomNavSettings
             };
 
             setSettings(mergedSettings);
@@ -644,11 +714,154 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Role resolution
-  const isEmailSuperAdmin = currentUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-  const isOwner = isEmailSuperAdmin || userProfile?.role === 'owner';
-  const isAdmin = isOwner || userProfile?.role === 'admin' || isDemoAdmin;
-  const isStaff = isOwner || isAdmin || userProfile?.role === 'employee';
+  // Strict Role resolution (no demo admin override, emailVerified required for SuperAdmin, suspended staff blocked)
+  const isEmailSuperAdmin = Boolean(
+    currentUser?.emailVerified &&
+    currentUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+  );
+  const isSuspendedUser = userProfile?.status === 'suspended';
+  const isOwner = !isSuspendedUser && (isEmailSuperAdmin || userProfile?.role === 'owner');
+  const isAdmin = !isSuspendedUser && (isOwner || userProfile?.role === 'admin');
+  const isStaff = !isSuspendedUser && (isOwner || isAdmin || userProfile?.role === 'employee');
+
+  const verifyAdminAccess = useCallback(async (): Promise<boolean> => {
+    if (!currentUser) {
+      setServerStaffVerified(false);
+      return false;
+    }
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/admin/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        }
+      });
+      if (!res.ok) {
+        setServerStaffVerified(false);
+        return false;
+      }
+      const data = await res.json();
+      const verified = Boolean(data.success && data.authorized);
+      setServerStaffVerified(verified);
+      return verified;
+    } catch {
+      // Fall back to verified Firebase claim + profile state only on transient network failure if already staff
+      return false;
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (isStaff && currentUser) {
+      verifyAdminAccess();
+    } else {
+      setServerStaffVerified(false);
+    }
+  }, [isStaff, currentUser, verifyAdminAccess]);
+
+  // Role-aware Packages & Occasions Real-time Listeners
+  useEffect(() => {
+    const packagesRef = isStaff
+      ? collection(db, 'packages')
+      : query(collection(db, 'packages'), where('isActive', '==', true));
+
+    const unsubPackages = onSnapshot(packagesRef, (querySnap) => {
+      const pkgList: GiftPackage[] = [];
+      querySnap.forEach((d) => {
+        const data = d.data() as GiftPackage;
+        pkgList.push({
+          ...data,
+          id: d.id,
+          image: data.image || '',
+          images: data.images || [],
+          items: Array.isArray(data.items) ? data.items : [],
+          occasionIds: Array.isArray(data.occasionIds) ? data.occasionIds : []
+        });
+      });
+      pkgList.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+      setPackages(pkgList);
+    }, (err) => console.warn('Packages snapshot:', err));
+
+    const occasionsRef = isStaff
+      ? collection(db, 'occasions')
+      : query(collection(db, 'occasions'), where('isActive', '==', true));
+
+    const unsubOccasions = onSnapshot(occasionsRef, (querySnap) => {
+      const occList: OccasionInfo[] = [];
+      querySnap.forEach((d) => {
+        const data = d.data() as OccasionInfo;
+        occList.push({ ...data, id: d.id });
+      });
+      setCustomOccasions(occList);
+    }, (err) => console.warn('Occasions snapshot:', err));
+
+    return () => {
+      unsubPackages();
+      unsubOccasions();
+    };
+  }, [isStaff]);
+
+  // Visible / Active catalog projections
+  const visibleProducts = React.useMemo(
+    () => products.filter((p) => p.isActive !== false),
+    [products]
+  );
+
+  const visiblePackages = React.useMemo(
+    () => packages.filter((pkg) => pkg.isActive === true).sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)),
+    [packages]
+  );
+
+  const occasions = React.useMemo(() => {
+    const byId = new Map<string, OccasionInfo>();
+    STORE_OCCASIONS.forEach((o, idx) => {
+      byId.set(o.id, { ...o, isActive: o.isActive ?? true, order: o.order ?? idx + 1, isDefault: true });
+    });
+    customOccasions.forEach((c) => {
+      const existing = byId.get(c.id);
+      byId.set(c.id, existing ? { ...existing, ...c } : c);
+    });
+    return Array.from(byId.values()).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  }, [customOccasions]);
+
+  const activeOccasions = React.useMemo(
+    () => occasions.filter((o) => o.isActive !== false),
+    [occasions]
+  );
+
+  const filterSettings: FilterSettings = React.useMemo(() => ({
+    groups: settings.filterSettings?.groups?.length
+      ? [...settings.filterSettings.groups].sort((a, b) => a.order - b.order)
+      : DEFAULT_FILTER_SETTINGS.groups,
+    sortOptions: settings.filterSettings?.sortOptions?.length
+      ? [...settings.filterSettings.sortOptions].sort((a, b) => a.order - b.order)
+      : DEFAULT_FILTER_SETTINGS.sortOptions,
+    flowerTypes: settings.filterSettings?.flowerTypes?.length
+      ? [...settings.filterSettings.flowerTypes].sort((a, b) => a.order - b.order)
+      : DEFAULT_FILTER_SETTINGS.flowerTypes,
+    hiddenCategorySlugs: Array.isArray(settings.filterSettings?.hiddenCategorySlugs)
+      ? settings.filterSettings.hiddenCategorySlugs
+      : []
+  }), [settings.filterSettings]);
+
+  const bottomNavSettings: BottomNavSettings = React.useMemo(() => ({
+    ...DEFAULT_BOTTOM_NAV_SETTINGS,
+    ...(settings.bottomNavSettings || {}),
+    groups: settings.bottomNavSettings?.groups?.length
+      ? [...settings.bottomNavSettings.groups].sort((a, b) => a.order - b.order)
+      : DEFAULT_BOTTOM_NAV_SETTINGS.groups,
+    links: Array.isArray(settings.bottomNavSettings?.links)
+      ? [...settings.bottomNavSettings.links].sort((a, b) => a.order - b.order)
+      : DEFAULT_BOTTOM_NAV_SETTINGS.links
+  }), [settings.bottomNavSettings]);
+
+  const visibleCategories = React.useMemo(() => {
+    const hiddenSet = new Set(filterSettings.hiddenCategorySlugs || []);
+    return [...categories]
+      .filter((c) => !hiddenSet.has(c.slug))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }, [categories, filterSettings.hiddenCategorySlugs]);
 
   // Staff & Authenticated Users Real-time Firestore Listeners (Secure RBAC)
   useEffect(() => {
@@ -728,14 +941,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isAffiliate = userProfile?.role === 'affiliate' || currentAffiliateProfile?.status === 'approved';
 
-  // Google Login
+  // Google Login (Strictly customer for regular users)
   const loginWithGoogle = async () => {
     try {
       const res = await signInWithPopup(auth, googleProvider);
       const user = res.user;
       const userDocRef = doc(db, 'users', user.uid);
       const snap = await getDoc(userDocRef);
-      const isSuper = user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+      const isSuper = Boolean(
+        user.emailVerified &&
+        user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      );
       
       if (!snap.exists()) {
         const newProf: UserProfile = {
@@ -835,15 +1051,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const logout = async () => {
     try {
       await signOut(auth);
-      setIsDemoAdmin(false);
+      setServerStaffVerified(false);
       setUserProfile(null);
     } catch (error) {
       console.error('Sign Out error:', error);
     }
-  };
-
-  const setDemoAdminMode = (enable: boolean) => {
-    setIsDemoAdmin(enable);
   };
 
   const updateUserProfile = async (data: Partial<UserProfile>) => {
@@ -882,9 +1094,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     quantity = 1, 
     selectedSize?: ProductSize, 
     selectedAddons: ProductAddon[] = [],
-    giftCardMessage?: string
+    giftCardMessage?: string,
+    selectedColor?: ProductColor
   ) => {
-    const variationKey = `${product.id}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
+    if (product.isActive === false) return;
+    const variationKey = `prod_${product.id}_${selectedColor?.id || 'default'}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
     const basePrice = product.salePrice ?? product.price;
     const sizeDelta = selectedSize?.priceDelta || 0;
     const addonsDelta = selectedAddons.reduce((sum, a) => sum + a.price, 0);
@@ -905,10 +1119,75 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         const newItem: CartItem = {
           id: variationKey,
+          itemType: 'product',
           product,
           quantity,
           selectedSize,
+          selectedColor,
           selectedAddons,
+          giftCardMessage,
+          unitPrice,
+          totalPrice: unitPrice * quantity
+        };
+        return [...prev, newItem];
+      }
+    });
+  };
+
+  const addPackageToCart = (
+    pkg: GiftPackage,
+    quantity = 1,
+    giftCardMessage?: string
+  ) => {
+    if (!pkg.isActive) return;
+    const variationKey = `pkg_${pkg.id}`;
+    const unitPrice = pkg.price;
+
+    // Adapter product object so CartDrawer and Order rendering remain seamless
+    const adapterProduct: Product = {
+      id: pkg.id,
+      name: pkg.name,
+      nameEn: pkg.nameEn,
+      description: pkg.description,
+      price: pkg.originalPrice && pkg.originalPrice > pkg.price ? pkg.originalPrice : pkg.price,
+      salePrice: pkg.originalPrice && pkg.originalPrice > pkg.price ? pkg.price : undefined,
+      category: 'packages',
+      categoryName: 'الباقات المنسقة',
+      image: pkg.image || '',
+      images: pkg.images || [],
+      stock: 99,
+      isActive: pkg.isActive,
+      featured: false,
+      flowerType: 'mix',
+      sizes: [],
+      addons: [],
+      rating: 5.0,
+      reviewsCount: 0,
+      allowCardMessage: pkg.allowCardMessage ?? true,
+      createdAt: pkg.createdAt,
+      updatedAt: pkg.updatedAt
+    };
+
+    setCart(prev => {
+      const existingIndex = prev.findIndex(item => item.id === variationKey);
+      if (existingIndex > -1) {
+        const updated = [...prev];
+        const newQty = updated[existingIndex].quantity + quantity;
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          quantity: newQty,
+          totalPrice: newQty * unitPrice,
+          giftCardMessage: giftCardMessage || updated[existingIndex].giftCardMessage
+        };
+        return updated;
+      } else {
+        const newItem: CartItem = {
+          id: variationKey,
+          itemType: 'package',
+          product: adapterProduct,
+          giftPackage: pkg,
+          quantity,
+          selectedAddons: [],
           giftCardMessage,
           unitPrice,
           totalPrice: unitPrice * quantity
@@ -1026,7 +1305,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isInCompare = (productId: string) => compareList.includes(productId);
 
-  // Best Sellers Helper: Computes real best sellers from completed orders without cancelled ones
+  // Best Sellers Helper: Computes real best sellers from completed orders (active products only)
   const getBestSellerProducts = useCallback((limit: number = 6): Product[] => {
     const completedOrders = orders.filter(o => o.status === 'completed');
     if (completedOrders.length > 0) {
@@ -1034,13 +1313,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       for (const ord of completedOrders) {
         if (ord.items && Array.isArray(ord.items)) {
           for (const item of ord.items) {
-            counts[item.productId] = (counts[item.productId] || 0) + item.quantity;
+            if (item.itemType !== 'package') {
+              counts[item.productId] = (counts[item.productId] || 0) + item.quantity;
+            }
           }
         }
       }
       const sortedIds = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
       const matched = sortedIds
-        .map(id => products.find(p => p.id === id))
+        .map(id => visibleProducts.find(p => p.id === id))
         .filter((p): p is Product => Boolean(p));
 
       if (matched.length >= 2) {
@@ -1048,10 +1329,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // High quality fallback: curated items flagged as isBestSeller or featured by boutique management
-    const curated = products.filter(p => p.isBestSeller || p.featured);
-    return (curated.length > 0 ? curated : products).slice(0, limit);
-  }, [orders, products]);
+    // High quality fallback: curated active items flagged as isBestSeller or featured by boutique management
+    const curated = visibleProducts.filter(p => p.isBestSeller || p.featured);
+    return (curated.length > 0 ? curated : visibleProducts).slice(0, limit);
+  }, [orders, visibleProducts]);
 
   // Coupons & Affiliate attribution in cart
   const applyCoupon = (code: string) => {
@@ -1102,7 +1383,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAppliedAffiliate(null);
   };
 
-  // Order Creation (persisted in Firestore with Atomic Transaction, Stock Lock, Idempotency, and Strict Verification)
+  // Order Creation (strictly routed through /api/orders/create with server atomic validation & package expansion)
   const createOrder = async (
     orderPayload: Omit<Order, 'id' | 'orderNumber' | 'createdAt' | 'updatedAt'>,
     customOrderId?: string
@@ -1126,73 +1407,91 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // 2. Validate items presence
     if (!orderPayload.items || orderPayload.items.length === 0) {
-      throw new Error('سلة المشتريات فارغة. يرجى إضافة باقات إلى السلة قبل إتمام الطلب.');
+      throw new Error('سلة المشتريات فارغة. يرجى إضافة باقات أو منتجات إلى السلة قبل إتمام الطلب.');
     }
 
-    // 3. Re-verify prices and stock against live store catalog
+    // 3. Client-side pre-flight calculation & active check (authoritative check runs on server)
     let verifiedSubtotal = 0;
-    const verifiedItems = [];
+    const preparedItems: any[] = [];
 
     for (const item of orderPayload.items) {
-      const realProduct = products.find(p => p.id === item.productId);
-      if (!realProduct) {
-        throw new Error(`الباقة أو المنتج "${item.name}" لم يعد متاحاً في المتجر.`);
-      }
-      if (realProduct.stock !== undefined && realProduct.stock <= 0) {
-        throw new Error(`عذراً، نفدت كمية المنتج "${realProduct.name}".`);
-      }
-      const basePrice = (typeof realProduct.salePrice === 'number' && realProduct.salePrice > 0) ? realProduct.salePrice : realProduct.price;
-
-      // Authoritative size price verification
-      let verifiedSize: ProductSize | undefined = undefined;
-      let sizeDelta = 0;
-      if (item.selectedSize) {
-        const matchSize = (realProduct.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name);
-        if (matchSize) {
-          verifiedSize = {
-            id: matchSize.id,
-            name: matchSize.name,
-            priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
-          };
-          sizeDelta = verifiedSize.priceDelta;
+      if (item.itemType === 'package') {
+        const pkgId = item.packageId || item.productId;
+        const realPkg = visiblePackages.find(p => p.id === pkgId);
+        if (!realPkg) {
+          throw new Error(`الباقة "${item.name}" لم تعد متاحة حالياً في المتجر.`);
         }
-      }
-
-      // Authoritative addon price verification
-      const verifiedAddons: ProductAddon[] = [];
-      let addonsDelta = 0;
-      if (Array.isArray(item.selectedAddons)) {
-        for (const a of item.selectedAddons) {
-          const matchAddon = (realProduct.addons || []).find(addon => addon.id === a.id || addon.name === a.name);
-          if (matchAddon) {
-            const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
-            verifiedAddons.push({
-              id: matchAddon.id,
-              name: matchAddon.name,
-              price: addonPrice,
-              icon: matchAddon.icon || ''
-            });
-            addonsDelta += addonPrice;
+        const unitPrice = realPkg.price;
+        const itemTotal = unitPrice * item.quantity;
+        verifiedSubtotal += itemTotal;
+        preparedItems.push({
+          ...item,
+          itemType: 'package',
+          productId: pkgId,
+          packageId: pkgId,
+          name: realPkg.name,
+          image: realPkg.image || item.image || '',
+          unitPrice,
+          itemTotal
+        });
+      } else {
+        const realProduct = visibleProducts.find(p => p.id === item.productId);
+        if (!realProduct) {
+          throw new Error(`المنتج "${item.name}" لم يعد متاحاً حالياً في المتجر.`);
+        }
+        if (realProduct.stock !== undefined && realProduct.stock < item.quantity) {
+          throw new Error(`عذراً، الكمية المطلوبة من "${realProduct.name}" غير متوفرة حالياً (المتاح: ${realProduct.stock}).`);
+        }
+        const basePrice = (typeof realProduct.salePrice === 'number' && realProduct.salePrice > 0) ? realProduct.salePrice : realProduct.price;
+        let verifiedSize: ProductSize | undefined = undefined;
+        let sizeDelta = 0;
+        if (item.selectedSize) {
+          const matchSize = (realProduct.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name);
+          if (matchSize) {
+            verifiedSize = {
+              id: matchSize.id,
+              name: matchSize.name,
+              priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+            };
+            sizeDelta = verifiedSize.priceDelta;
           }
         }
+
+        const verifiedAddons: ProductAddon[] = [];
+        let addonsDelta = 0;
+        if (Array.isArray(item.selectedAddons)) {
+          for (const a of item.selectedAddons) {
+            const matchAddon = (realProduct.addons || []).find(addon => addon.id === a.id || addon.name === a.name);
+            if (matchAddon) {
+              const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+              verifiedAddons.push({
+                id: matchAddon.id,
+                name: matchAddon.name,
+                price: addonPrice,
+                icon: matchAddon.icon || ''
+              });
+              addonsDelta += addonPrice;
+            }
+          }
+        }
+
+        const unitPrice = basePrice + sizeDelta + addonsDelta;
+        const itemTotal = unitPrice * item.quantity;
+        verifiedSubtotal += itemTotal;
+
+        preparedItems.push({
+          ...item,
+          itemType: 'product',
+          name: realProduct.name,
+          image: realProduct.image || '',
+          selectedSize: verifiedSize,
+          selectedAddons: verifiedAddons,
+          unitPrice,
+          itemTotal
+        });
       }
-
-      const unitPrice = basePrice + sizeDelta + addonsDelta;
-      const itemTotal = unitPrice * item.quantity;
-      verifiedSubtotal += itemTotal;
-
-      verifiedItems.push({
-        ...item,
-        name: realProduct.name,
-        image: realProduct.image || '',
-        selectedSize: verifiedSize,
-        selectedAddons: verifiedAddons,
-        unitPrice,
-        itemTotal
-      });
     }
 
-    // 4. Discount calculation
     let verifiedDiscount = 0;
     if (orderPayload.couponCode && appliedCoupon && appliedCoupon.code.toUpperCase() === orderPayload.couponCode.toUpperCase()) {
       if (verifiedSubtotal >= appliedCoupon.minOrderAmount) {
@@ -1207,203 +1506,51 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       verifiedDiscount = Math.round((verifiedSubtotal * pct) / 100);
     }
 
-    // Products subtotal after discount
     const netProductsAmount = Math.max(0, verifiedSubtotal - verifiedDiscount);
-
-    // 5. Strict minimum order amount enforcement (subtotal after discount >= 50 SAR)
-    const minOrder = settings.minOrderAmount ?? 50;
+    const minOrder = settings.minOrderAmount ?? 20;
     if (netProductsAmount < minOrder) {
       throw new Error(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrder} ر.س. القيمة الحالية هي ${netProductsAmount} ر.س.`);
     }
 
-    // 6. Unified Free Delivery Threshold check (free if >= 300 SAR)
-    const selectedCity = (settings.cities || []).find(c => c.name === orderPayload.deliveryCity);
-    const rawDeliveryFee = selectedCity?.fee ?? settings.deliveryFeeDefault ?? 20;
-    const freeDeliveryThreshold = settings.freeDeliveryThreshold ?? 300;
-    const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
-    const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
-
-    // 7. Saudi VAT 15% inclusive extraction formula: Gross * 15 / 115
-    const verifiedTax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
-    const verifiedTotal = netProductsAmount + verifiedDeliveryFee;
-
-    const timestamp = new Date().toISOString();
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const orderNumber = `FF-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${randomSuffix}`;
-    const orderId = customOrderId || `order_${Date.now()}_${randomSuffix}`;
-
-    // Determine affiliate attribution
-    let affiliateForOrder = appliedAffiliate;
-    if (!affiliateForOrder && activeReferralCode) {
-      affiliateForOrder = affiliates.find(a => 
-        a.referralCode?.toUpperCase() === activeReferralCode.toUpperCase() && a.status === 'approved'
-      ) || null;
-    }
-
-    let calculatedCommission = 0;
-    let affiliateCode: string | undefined = undefined;
-    let affiliateId: string | undefined = undefined;
-
-    if (affiliateForOrder) {
-      affiliateCode = affiliateForOrder.referralCode;
-      affiliateId = affiliateForOrder.id;
-      if (affiliateForOrder.commissionType === 'percentage') {
-        calculatedCommission = Math.round((verifiedSubtotal * (affiliateForOrder.commissionValue || 10)) / 100);
-      } else {
-        calculatedCommission = affiliateForOrder.commissionValue || 15;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (currentUser) {
+      try {
+        const idToken = await currentUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      } catch {
+        // Proceed without token only if unauthenticated
       }
     }
 
-    // Cash on Delivery ONLY per boutique policy
-    const newOrder: Order = {
-      ...orderPayload,
-      items: verifiedItems,
-      subtotal: verifiedSubtotal,
-      deliveryFee: verifiedDeliveryFee,
-      discountAmount: verifiedDiscount,
-      tax: verifiedTax,
-      total: verifiedTotal,
-      status: 'new',
-      paymentMethod: 'cod',
-      paymentStatus: 'unpaid',
-      id: orderId,
-      orderNumber,
-      affiliateCode,
-      affiliateId,
-      commissionAmount: calculatedCommission > 0 ? calculatedCommission : undefined,
-      commissionStatus: calculatedCommission > 0 ? 'pending' : undefined,
-      createdAt: timestamp,
-      updatedAt: timestamp
-    };
+    const apiRes = await fetch('/api/orders/create', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        ...orderPayload,
+        userId: currentUser?.uid || null,
+        items: preparedItems,
+        customOrderId
+      })
+    });
+
+    const data = await apiRes.json().catch(() => ({}));
+    if (!apiRes.ok || !data.success || !data.order) {
+      throw new Error(data.error || 'تعذر إتمام الطلب عبر الخادم. يرجى المحاولة مرة أخرى.');
+    }
+
+    const committedOrder = data.order as Order;
 
     try {
-      // 1. Send to trusted server API for authoritative verification, price calculations, and atomic stock deduction
-      try {
-        const apiRes = await fetch('/api/orders/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...orderPayload,
-            items: verifiedItems,
-            customOrderId
-          })
-        });
-        if (apiRes.ok) {
-          const data = await apiRes.json();
-          if (data.success && data.order) {
-            // Save order locally for customer tracking
-            try {
-              const myOrders = JSON.parse(localStorage.getItem('florafaten_my_orders') || '[]');
-              localStorage.setItem('florafaten_my_orders', JSON.stringify([data.order, ...myOrders.filter((o: any) => o.id !== data.order.id)]));
-            } catch (e) {
-              console.warn('LocalStorage save error:', e);
-            }
-            clearCart();
-            return data.order as Order;
-          }
-        } else {
-          const errData = await apiRes.json().catch(() => ({}));
-          if (errData.error) {
-            throw new Error(errData.error);
-          }
-        }
-      } catch (err: any) {
-        // If it's a specific validation error thrown from server, re-throw to user
-        if (err.message && !err.message.includes('fetch') && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError')) {
-          throw err;
-        }
-        console.warn('Server order endpoint unreachable, executing direct transaction:', err);
-      }
+      const myOrders = JSON.parse(localStorage.getItem('florafaten_my_orders') || '[]');
+      localStorage.setItem(
+        'florafaten_my_orders',
+        JSON.stringify([committedOrder, ...myOrders.filter((o: any) => o.id !== committedOrder.id)].slice(0, 20))
+      );
+      setOrders(prev => [committedOrder, ...prev.filter(o => o.id !== committedOrder.id)]);
+    } catch {}
 
-      const orderRef = doc(db, 'orders', orderId);
-
-      // Execute Atomic Firestore Transaction:
-      // Verifies live product stock, decrements stock atomically, and writes the order with idempotency check
-      await runTransaction(db, async (transaction) => {
-        // Idempotency: If this exact orderId was already committed (e.g., duplicate request / network retry), return immediately
-        const existingOrderDoc = await transaction.get(orderRef);
-        if (existingOrderDoc.exists()) {
-          return existingOrderDoc.data() as Order;
-        }
-
-        // Live stock verification for all ordered products
-        const stockUpdates: { ref: any; newStock: number }[] = [];
-        for (const item of newOrder.items) {
-          const prodRef = doc(db, 'products', item.productId);
-          const prodDoc = await transaction.get(prodRef);
-          if (prodDoc.exists()) {
-            const currentStock = prodDoc.data().stock;
-            if (currentStock !== undefined) {
-              if (currentStock < item.quantity) {
-                throw new Error(`عذراً، نفدت الكمية المطلوبة من "${item.name}". الكمية المتبقية هي (${currentStock}) قطعة فقط.`);
-              }
-              stockUpdates.push({
-                ref: prodRef,
-                newStock: Math.max(0, currentStock - item.quantity)
-              });
-            }
-          }
-        }
-
-        // Apply atomic stock decrements
-        for (const update of stockUpdates) {
-          transaction.update(update.ref, {
-            stock: update.newStock,
-            updatedAt: timestamp
-          });
-        }
-
-        // Atomically set the order document
-        transaction.set(orderRef, newOrder);
-      });
-
-      // Update affiliate stats if applicable
-      if (affiliateForOrder && calculatedCommission > 0) {
-        const affDocRef = doc(db, 'affiliates', affiliateForOrder.id);
-        await updateDoc(affDocRef, {
-          totalOrders: (affiliateForOrder.totalOrders || 0) + 1,
-          totalSales: (affiliateForOrder.totalSales || 0) + newOrder.total,
-          totalEarnings: (affiliateForOrder.totalEarnings || 0) + calculatedCommission,
-          pendingBalance: (affiliateForOrder.pendingBalance || 0) + calculatedCommission
-        }).catch(err => console.warn('Affiliate stats update error:', err));
-
-        // Create transaction entry
-        const transId = `trans_${Date.now()}`;
-        const transRecord: AffiliateTransaction = {
-          id: transId,
-          affiliateId: affiliateForOrder.id,
-          orderId,
-          orderNumber,
-          orderTotal: newOrder.total,
-          commissionAmount: calculatedCommission,
-          status: 'pending',
-          createdAt: timestamp
-        };
-        await setDoc(doc(db, 'affiliateTransactions', transId), transRecord).catch(() => {});
-      }
-
-      // Increment coupon usage if used
-      if (appliedCoupon && !appliedAffiliate) {
-        const couponRef = doc(db, 'coupons', appliedCoupon.id);
-        await updateDoc(couponRef, {
-          usageCount: (appliedCoupon.usageCount || 0) + 1
-        }).catch(() => {});
-      }
-
-      // Save to local device orders for guest persistence
-      try {
-        const existingSaved = JSON.parse(localStorage.getItem('florafaten_my_orders') || '[]');
-        const updatedSaved = [newOrder, ...existingSaved.filter((o: Order) => o.id !== newOrder.id)];
-        localStorage.setItem('florafaten_my_orders', JSON.stringify(updatedSaved.slice(0, 20)));
-        setOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
-      } catch {}
-
-      clearCart();
-      return newOrder;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
-      throw error;
-    }
+    clearCart();
+    return committedOrder;
   };
 
   // Dedicated single-order tracking lookup for customer privacy
@@ -1647,18 +1794,35 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cleanImg = (productData.image && !productData.image.includes('unsplash.com')) ? productData.image : '';
     const cleanImgs = (productData.images || []).filter(i => i && !i.includes('unsplash.com'));
 
-    const fullProduct: Product = {
+    const normalizedColors = Array.isArray(productData.colors)
+      ? productData.colors.map(c => ({
+          id: c.id || `clr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          name: c.name.trim(),
+          ...(c.nameEn ? { nameEn: c.nameEn.trim() } : {}),
+          ...(c.hex ? { hex: c.hex } : {}),
+          stock: Math.max(0, Number(c.stock) || 0),
+          isActive: c.isActive ?? true
+        }))
+      : [];
+
+    // When colors exist and caller didn't compute overall stock explicitly, compute active color sum
+    const computedStock = normalizedColors.length > 0 && productData.stock === undefined
+      ? normalizedColors.filter(c => c.isActive !== false).reduce((sum, c) => sum + c.stock, 0)
+      : (productData.stock !== undefined ? Number(productData.stock) : 10);
+
+    const fullProduct: Record<string, any> = {
       id: prodId,
       name: productData.name,
       nameEn: productData.nameEn || '',
       description: productData.description || '',
       price: Number(productData.price),
-      salePrice: productData.salePrice ? Number(productData.salePrice) : undefined,
       category: productData.category,
       categoryName: categories.find(c => c.slug === productData.category)?.name || 'عام',
       image: cleanImg,
       images: cleanImgs.length ? cleanImgs : (cleanImg ? [cleanImg] : []),
-      stock: productData.stock !== undefined ? Number(productData.stock) : 10,
+      stock: computedStock,
+      colors: normalizedColors,
+      isActive: productData.isActive ?? true,
       featured: productData.featured ?? false,
       isBestSeller: productData.isBestSeller ?? false,
       isNew: productData.isNew ?? isNew,
@@ -1671,6 +1835,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         { id: 'a1', name: 'شوكولاتة بلجيكية فاخرة', price: 65, icon: '🍫' },
         { id: 'a2', name: 'بالون هيليوم مميز', price: 30, icon: '🎈' }
       ],
+      occasions: Array.isArray(productData.occasions) ? productData.occasions : [],
       rating: productData.rating || 5.0,
       reviewsCount: productData.reviewsCount || 1,
       allowCardMessage: productData.allowCardMessage ?? true,
@@ -1678,10 +1843,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updatedAt: timestamp
     };
 
+    if (typeof productData.salePrice === 'number' && productData.salePrice > 0) {
+      fullProduct.salePrice = Number(productData.salePrice);
+    }
+
     try {
       await setDoc(doc(db, 'products', prodId), fullProduct);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `products/${prodId}`);
+      throw error;
+    }
+  };
+
+  const toggleProductActive = async (productId: string, isActive: boolean) => {
+    try {
+      const now = new Date().toISOString();
+      await updateDoc(doc(db, 'products', productId), {
+        isActive,
+        updatedAt: now
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
       throw error;
     }
   };
@@ -1695,21 +1877,163 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  // Packages Management CRUD
+  const savePackage = async (
+    pkgData: Partial<GiftPackage> & { name: string; price: number; items: PackageContentItem[]; occasionIds: string[] }
+  ): Promise<string> => {
+    const pkgId = pkgData.id || `pkg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const timestamp = new Date().toISOString();
+
+    const cleanImages = (pkgData.images || []).filter(Boolean);
+    const mainImage = pkgData.image || cleanImages[0] || '';
+
+    const fullPackage: Record<string, any> = {
+      id: pkgId,
+      name: pkgData.name.trim(),
+      nameEn: (pkgData.nameEn || '').trim(),
+      description: (pkgData.description || '').trim(),
+      descriptionEn: (pkgData.descriptionEn || '').trim(),
+      image: mainImage,
+      images: cleanImages.length > 0 ? cleanImages : (mainImage ? [mainImage] : []),
+      price: Number(pkgData.price),
+      items: pkgData.items.map(it => ({
+        productId: it.productId,
+        ...(it.productName ? { productName: it.productName } : {}),
+        ...(it.productNameEn ? { productNameEn: it.productNameEn } : {}),
+        quantity: Math.max(1, Number(it.quantity) || 1),
+        ...(it.colorId ? { colorId: it.colorId } : {}),
+        ...(it.colorName ? { colorName: it.colorName } : {})
+      })),
+      occasionIds: Array.isArray(pkgData.occasionIds) ? pkgData.occasionIds : [],
+      isActive: pkgData.isActive ?? true,
+      displayOrder: pkgData.displayOrder ?? (packages.length + 1),
+      allowCardMessage: pkgData.allowCardMessage ?? true,
+      createdAt: pkgData.createdAt || timestamp,
+      updatedAt: timestamp
+    };
+
+    if (typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > 0) {
+      fullPackage.originalPrice = Number(pkgData.originalPrice);
+    }
+
+    try {
+      await setDoc(doc(db, 'packages', pkgId), fullPackage);
+      return pkgId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `packages/${pkgId}`);
+      throw error;
+    }
+  };
+
+  const togglePackageActive = async (packageId: string, isActive: boolean) => {
+    try {
+      await updateDoc(doc(db, 'packages', packageId), {
+        isActive,
+        updatedAt: new Date().toISOString()
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `packages/${packageId}`);
+      throw error;
+    }
+  };
+
+  const deletePackage = async (packageId: string) => {
+    try {
+      await deleteDoc(doc(db, 'packages', packageId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `packages/${packageId}`);
+      throw error;
+    }
+  };
+
+  const reorderPackages = async (orderedPackages: GiftPackage[]) => {
+    try {
+      const now = new Date().toISOString();
+      await Promise.all(
+        orderedPackages.map((pkg, idx) =>
+          updateDoc(doc(db, 'packages', pkg.id), {
+            displayOrder: idx + 1,
+            updatedAt: now
+          })
+        )
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'packages/reorder');
+      throw error;
+    }
+  };
+
+  // Occasions Management CRUD
+  const saveOccasion = async (occasionData: Partial<OccasionInfo> & { name: string }): Promise<string> => {
+    const rawId = occasionData.id
+      ? occasionData.id.replace(/[^a-zA-Z0-9_-]/g, '_')
+      : sanitizeSlugId(occasionData.nameEn || occasionData.name, 'occ');
+    const occasionId = rawId.startsWith('occ') || occasionData.id ? rawId : `occ_${rawId}`;
+    const timestamp = new Date().toISOString();
+
+    const fullOccasion: OccasionInfo = {
+      id: occasionId,
+      name: occasionData.name.trim(),
+      nameEn: (occasionData.nameEn || occasionData.name).trim(),
+      emoji: (occasionData.emoji || '💐').trim(),
+      description: (occasionData.description || '').trim(),
+      badge: (occasionData.badge || 'مناسبة خاصة').trim(),
+      bgGradient: occasionData.bgGradient || 'from-pink-500/15 via-rose-400/10 to-amber-200/15',
+      isActive: occasionData.isActive ?? true,
+      order: occasionData.order ?? (occasions.length + 1),
+      isDefault: occasionData.isDefault ?? false,
+      createdAt: occasionData.createdAt || timestamp,
+      updatedAt: timestamp
+    };
+
+    try {
+      await setDoc(doc(db, 'occasions', occasionId), fullOccasion);
+      return occasionId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `occasions/${occasionId}`);
+      throw error;
+    }
+  };
+
+  const deleteOccasion = async (occasionId: string) => {
+    try {
+      await deleteDoc(doc(db, 'occasions', occasionId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `occasions/${occasionId}`);
+      throw error;
+    }
+  };
+
   const saveCategory = async (categoryData: Partial<Category> & { name: string; slug: string }) => {
-    const catId = categoryData.id || `cat_${categoryData.slug}`;
+    const cleanSlug = sanitizeSlugId(categoryData.slug || categoryData.nameEn || categoryData.name, 'cat');
+    const catId = categoryData.id
+      ? categoryData.id.replace(/[^a-zA-Z0-9_-]/g, '_')
+      : `cat_${cleanSlug}`;
     const cleanCatImg = (categoryData.image && !categoryData.image.includes('unsplash.com')) ? categoryData.image : '';
     const fullCategory: Category = {
       id: catId,
-      name: categoryData.name,
-      nameEn: categoryData.nameEn || '',
-      slug: categoryData.slug,
+      name: categoryData.name.trim(),
+      nameEn: (categoryData.nameEn || '').trim(),
+      slug: cleanSlug,
       image: cleanCatImg,
-      description: categoryData.description || '',
-      order: categoryData.order || categories.length + 1
+      description: (categoryData.description || '').trim(),
+      order: Number(categoryData.order ?? (categories.length + 1))
     };
 
     try {
       await setDoc(doc(db, 'categories', catId), fullCategory);
+      // Sync categoryName on linked products if name was updated
+      const linkedProducts = products.filter(p => p.category === cleanSlug && p.categoryName !== fullCategory.name);
+      if (linkedProducts.length > 0) {
+        await Promise.all(
+          linkedProducts.map(p =>
+            updateDoc(doc(db, 'products', p.id), {
+              categoryName: fullCategory.name,
+              updatedAt: new Date().toISOString()
+            }).catch(() => {})
+          )
+        );
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `categories/${catId}`);
       throw error;
@@ -1717,12 +2041,55 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const deleteCategory = async (categoryId: string) => {
+    const targetCategory = categories.find(c => c.id === categoryId);
+    if (targetCategory) {
+      const linkedProducts = products.filter(p => p.category === targetCategory.slug);
+      if (linkedProducts.length > 0) {
+        throw new Error(`لا يمكن حذف تصنيف "${targetCategory.name}" لأنه مرتبط بـ ${linkedProducts.length} منتج. يرجى نقل المنتجات إلى تصنيف آخر أو إخفاء التصنيف بدلاً من الحذف.`);
+      }
+    }
     try {
       await deleteDoc(doc(db, 'categories', categoryId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
       throw error;
     }
+  };
+
+  const reorderCategories = async (orderedCategories: Category[]) => {
+    try {
+      await Promise.all(
+        orderedCategories.map((cat, idx) =>
+          updateDoc(doc(db, 'categories', cat.id), {
+            order: idx + 1
+          })
+        )
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'categories/reorder');
+      throw error;
+    }
+  };
+
+  const reassignProductsCategory = async (fromSlug: string, toSlug: string): Promise<number> => {
+    const targetCat = categories.find(c => c.slug === toSlug);
+    if (!targetCat) {
+      throw new Error('التصنيف المستهدف غير موجود');
+    }
+    const matching = products.filter(p => p.category === fromSlug);
+    if (matching.length === 0) return 0;
+
+    const now = new Date().toISOString();
+    await Promise.all(
+      matching.map(p =>
+        updateDoc(doc(db, 'products', p.id), {
+          category: targetCat.slug,
+          categoryName: targetCat.name,
+          updatedAt: now
+        })
+      )
+    );
+    return matching.length;
   };
 
   const saveSettings = async (newSettings: StoreSettings) => {
@@ -2065,6 +2432,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return uploadImageFile(file, 'products');
   };
 
+  const uploadPackageImage = async (file: File): Promise<string> => {
+    return uploadImageFile(file, 'packages');
+  };
+
   const uploadCategoryImage = async (file: File): Promise<string> => {
     return uploadImageFile(file, 'categories');
   };
@@ -2094,6 +2465,44 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const updateFilterSettings = async (next: FilterSettings): Promise<void> => {
+    const newSettings: StoreSettings = {
+      ...settings,
+      filterSettings: next,
+      updatedAt: new Date().toISOString()
+    };
+    await saveSettings(newSettings);
+    setSettings(newSettings);
+  };
+
+  const toggleCategoryVisibility = async (categorySlug: string, isVisible: boolean): Promise<void> => {
+    const currentHidden = filterSettings.hiddenCategorySlugs || [];
+    const nextHidden = isVisible
+      ? currentHidden.filter(slug => slug !== categorySlug)
+      : Array.from(new Set([...currentHidden, categorySlug]));
+    await updateFilterSettings({
+      ...filterSettings,
+      hiddenCategorySlugs: nextHidden
+    });
+  };
+
+  const updateBottomNavSettings = async (next: BottomNavSettings): Promise<void> => {
+    // Reject unsafe URL schemes on any custom link before persisting
+    for (const link of next.links) {
+      if (link.linkType === 'custom' && !isSafeNavigationUrl(link.target)) {
+        throw new Error(`الرابط "${link.label}" يحتوي على صيغة رابط غير آمنة أو غير صالحة`);
+      }
+    }
+
+    const newSettings: StoreSettings = {
+      ...settings,
+      bottomNavSettings: next,
+      updatedAt: new Date().toISOString()
+    };
+    await saveSettings(newSettings);
+    setSettings(newSettings);
+  };
+
   // Safe guard: Disabled auto-seeding mock data to prevent overwriting production data
   const resetToInitialData = async () => {
     console.warn('resetToInitialData is permanently disabled in production to protect real catalog data.');
@@ -2106,6 +2515,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isOwner,
       isAdmin,
       isStaff,
+      serverStaffVerified,
+      verifyAdminAccess,
       isAffiliate,
       authLoading,
       loginWithGoogle,
@@ -2114,13 +2525,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sendPasswordReset,
       sendEmailVerificationLink,
       logout,
-      setDemoAdminMode,
-      isDemoAdmin,
       updateUserProfile,
       allUsers,
       updateUserRole,
       products,
+      visibleProducts,
+      packages,
+      visiblePackages,
+      occasions,
+      activeOccasions,
       categories,
+      visibleCategories,
+      filterSettings,
+      bottomNavSettings,
       banners,
       activeBanners,
       settings,
@@ -2131,6 +2548,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       reorderBanners,
       uploadBannerImage,
       updateBannerSliderSettings,
+      updateFilterSettings,
+      updateBottomNavSettings,
+      toggleCategoryVisibility,
+      reorderCategories,
+      reassignProductsCategory,
       language,
       toggleLanguage,
       coupons,
@@ -2138,6 +2560,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       loadingData,
       cart,
       addToCart,
+      addPackageToCart,
       removeFromCart,
       updateQuantity,
       clearCart,
@@ -2172,7 +2595,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateOrderStatus,
       deleteOrder,
       saveProduct,
+      toggleProductActive,
       deleteProduct,
+      savePackage,
+      togglePackageActive,
+      deletePackage,
+      reorderPackages,
+      uploadPackageImage,
+      saveOccasion,
+      deleteOccasion,
       saveCategory,
       deleteCategory,
       saveSettings,

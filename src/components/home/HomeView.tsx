@@ -1,60 +1,187 @@
 import React from 'react';
-import { 
-  Sparkles, 
-  ArrowLeft, 
-  Heart, 
-  Flower2, 
-  Star, 
-  Truck, 
-  ShieldCheck, 
-  Gift, 
-  Clock, 
-  Phone 
+import {
+  Sparkles,
+  ArrowLeft,
+  Flower2,
+  Star,
+  Truck,
+  ShieldCheck,
+  Gift,
+  Phone,
+  Package
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { ProductCard } from '../products/ProductCard';
+import { PackageCard } from '../packages/PackageCard';
 import { HeroBannerSlider } from './HeroBannerSlider';
 import { OccasionsSection } from './OccasionsSection';
-import { Product } from '../../types';
+import { Product, GiftPackage } from '../../types';
 
 interface HomeViewProps {
   onNavigate: (tab: string) => void;
   onOpenProductDetails: (product: Product) => void;
+  onOpenPackageDetails?: (pkg: GiftPackage) => void;
   onSelectProduct?: (productId: string) => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   onNavigate,
   onOpenProductDetails,
+  onOpenPackageDetails,
   onSelectProduct
 }) => {
-  const { products, categories, settings, getBestSellerProducts, orders } = useStore();
+  const {
+    visibleProducts,
+    visiblePackages,
+    visibleCategories,
+    settings,
+    getBestSellerProducts,
+    orders
+  } = useStore();
 
-  const completedOrders = orders.filter(o => o.status === 'completed');
+  const completedOrders = orders.filter((o) => o.status === 'completed');
   const hasRealSales = completedOrders.length >= 2;
   const bestSellerProducts = getBestSellerProducts(8);
 
+  const scrollToSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   return (
     <div className="space-y-8 sm:space-y-14 animate-fadeIn w-full max-w-full overflow-hidden">
-      
-      {/* 1. MARKETING HERO BANNER SLIDER (Directly below Header, like Kanaa reference) */}
+      {/* 1. MAIN ROTATING HERO BANNER SLIDER */}
       <HeroBannerSlider
         onNavigate={onNavigate}
         onSelectProduct={onSelectProduct}
       />
 
-      {/* 2. LUXURY BOUTIQUE INTRO & GUARANTEES */}
+      {/* 2. PRODUCTS SECTION (Directly after Main Banners) */}
+      <section id="products-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 scroll-mt-24 space-y-6">
+        {/* Prominent Navigation Buttons: المنتجات & البكجات */}
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 p-2.5 rounded-3xl bg-gradient-to-r from-[#FFF9FA] via-[#FFF0F4] to-[#FFF9FA] border border-[#F8DDE6] shadow-xs w-fit mx-auto sm:mx-0">
+          <button
+            type="button"
+            onClick={() => scrollToSection('products-section')}
+            className="py-2.5 px-6 rounded-2xl bg-gradient-to-r from-[#E7A0B4] via-[#AD647D] to-[#8C465F] text-white font-black text-xs sm:text-sm shadow-md hover:brightness-105 transition flex items-center gap-2 cursor-pointer"
+          >
+            <Flower2 className="w-4 h-4 text-[#FFE6B3]" />
+            <span>المنتجات</span>
+            <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-full">
+              {visibleProducts.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => scrollToSection('packages-section')}
+            className="py-2.5 px-6 rounded-2xl bg-white border border-[#C9A46A]/60 hover:bg-[#FFF9EE] text-[#AD647D] font-black text-xs sm:text-sm shadow-xs transition flex items-center gap-2 cursor-pointer"
+          >
+            <Package className="w-4 h-4 text-[#C9A46A]" />
+            <span>البكجات</span>
+            <span className="bg-[#FFF0F4] text-[#AD647D] border border-[#F8DDE6] text-[10px] px-2 py-0.5 rounded-full">
+              {visiblePackages.length}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-end justify-between mb-6">
+          <div>
+            <span className="text-xs font-bold text-[#C9A46A] uppercase tracking-wider">
+              {hasRealSales ? 'الأكثر مبيعاً' : 'مختارات فلورا فاتن'}
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux mt-1">
+              {hasRealSales ? 'المنتجات الأكثر مبيعاً في مكة المكرمة 🌸' : 'منتجات مميزة مختارة من إدارة البوتيك ✨'}
+            </h2>
+            <p className="text-xs text-gray-500 mt-1">
+              {hasRealSales
+                ? 'مختارات حقيقية تم حسابها بناءً على طلبات عملائنا المكتملة فعلياً'
+                : 'باقات وتنسيقات ملكية استثنائية تميزت بذوق رفيع وجودة زهور هولندية قطف يومي'}
+            </p>
+          </div>
+          <button
+            onClick={() => onNavigate('products')}
+            className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
+          >
+            <span>المزيد من المنتجات</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {bestSellerProducts.length === 0 ? (
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 sm:p-12 text-center text-gray-500 max-w-md mx-auto space-y-2 shadow-xs">
+            <Flower2 className="w-8 h-8 text-[#AD647D] mx-auto opacity-60" />
+            <h4 className="text-sm font-bold text-[#2D141E]">لا توجد منتجات معروضة حاليًا</h4>
+            <p className="text-xs text-gray-400">سيتم إضافة منتجات جديدة وتنسيقات ملكية قريباً من قبل إدارة المتجر.</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6">
+            {bestSellerProducts.map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                onOpenDetails={onOpenProductDetails}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3. PACKAGES SECTION (Directly after Products Section) */}
+      <section id="packages-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 scroll-mt-24 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-[#FFF9EE] to-[#FFF0F4] border border-[#C9A46A]/40 text-[#9B7A43] text-xs font-bold mb-2">
+              <Package className="w-3.5 h-3.5 text-[#C9A46A]" />
+              <span>بكجات وتنسيقات حصرية من إدارة البوتيك</span>
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux">
+              البكجات الفاخرة والمجموعات المتكاملة 🎁
+            </h2>
+            <p className="text-xs text-gray-500 mt-1 max-w-2xl">
+              باقات مختارة تجمع أجمل الزهور والهدايا المكملة بأسعار حصرية ومخزون محدث لحظياً.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('packages')}
+            className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 self-start sm:self-auto cursor-pointer"
+          >
+            <span>عرض كافة البكجات</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {visiblePackages.length === 0 ? (
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 sm:p-10 text-center text-gray-500 max-w-md mx-auto space-y-2 shadow-xs">
+            <Gift className="w-8 h-8 text-[#C9A46A] mx-auto opacity-70" />
+            <h4 className="text-sm font-bold text-[#2D141E]">لا توجد بكجات معروضة حالياً</h4>
+            <p className="text-xs text-gray-400">سيتم نشر باقات وبكجات جديدة قريباً عبر لوحة تحكم البوتيك.</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+            {visiblePackages.slice(0, 8).map((pkg) => (
+              <PackageCard
+                key={pkg.id}
+                pkg={pkg}
+                onOpenDetails={(selected) => onOpenPackageDetails?.(selected)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 4. REMAINING HOMEPAGE SECTIONS */}
+      {/* LUXURY BOUTIQUE INTRO & GUARANTEES */}
       <section className="relative overflow-hidden w-full max-w-full bg-gradient-to-b from-[#FFF5F7] via-[#FFF9FA] to-white pt-6 pb-12 sm:pt-8 sm:pb-16 md:py-16 border-y border-[#F8DDE6]">
-        {/* Soft Background Decorative Blobs without negative margin leaks */}
         <div className="absolute top-0 right-0 w-64 sm:w-96 h-64 sm:h-96 rounded-full bg-[#F8DDE6]/40 blur-3xl pointer-events-none" />
         <div className="absolute bottom-0 left-0 w-64 sm:w-96 h-64 sm:h-96 rounded-full bg-[#E7A0B4]/20 blur-3xl pointer-events-none" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 w-full">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-            
-            {/* Left/Right Text Content (RTL) */}
             <div className="lg:col-span-7 space-y-5 sm:space-y-6 text-center lg:text-right min-w-0">
-              
               <div className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-full bg-white border border-[#E7A0B4] shadow-xs text-[11px] sm:text-xs font-bold text-[#AD647D] max-w-full">
                 <Sparkles className="w-3.5 h-3.5 text-[#C9A46A] shrink-0" />
                 <span className="truncate">بوتيك الزهور والهدايا الفاخرة باللون الوردي والأبيض</span>
@@ -71,7 +198,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 في <strong className="text-[#AD647D]">Flora Faten</strong> نصمم مشاعرك بعناية فائقة بمكة المكرمة. ورود هولندية طبيعية قطف يومي، ورود صناعية دائمة تدوم طويلاً، بوكسات جلدية فاخرة، وتوزيعات بالونات وشوكولاتة بلجيكية مع توصيل واستلام مجدول خلال من يومين إلى 5 أيام لجميع أحياء مكة المكرمة، والدفع عند الاستلام فقط.
               </p>
 
-              {/* CTAs */}
               <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3 pt-2">
                 <button
                   onClick={() => onNavigate('products')}
@@ -90,7 +216,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </button>
               </div>
 
-              {/* Mini Guarantees - responsive 1 col mobile, 3 cols sm+ */}
               <div className="pt-5 sm:pt-6 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-2 border-t border-[#F8DDE6]/80 text-[11px] sm:text-xs text-[#4A2030] font-semibold">
                 <div className="flex items-center justify-center lg:justify-start gap-1.5 p-1.5 sm:p-0 rounded-xl bg-white/40 sm:bg-transparent">
                   <Truck className="w-4 h-4 text-[#AD647D] shrink-0" />
@@ -105,18 +230,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <span>ضمان نضارة الزهور 100%</span>
                 </div>
               </div>
-
             </div>
 
-            {/* Visual Hero Showcase */}
             <div className="lg:col-span-5 relative w-full min-w-0">
               <div className="relative mx-auto max-w-sm sm:max-w-md">
-                
-                {/* Main Hero Visual Card */}
                 <div className="aspect-4/5 rounded-3xl overflow-hidden shadow-2xl border-4 border-white ring-1 ring-[#F8DDE6] relative bg-gradient-to-tr from-[#FFF0F4] via-[#FDF3F6] to-[#FFF9FA]">
-                  {products.find(p => p.image)?.image ? (
+                  {visibleProducts.find((p) => p.image)?.image ? (
                     <img
-                      src={products.find(p => p.image)?.image}
+                      src={visibleProducts.find((p) => p.image)?.image}
                       alt="باقة فلورا فاتن الوردية"
                       className="w-full h-full object-cover hover:scale-105 transition-transform duration-700"
                     />
@@ -131,8 +252,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <p className="text-xs text-[#5D2B3D]/75 mt-1 max-w-[200px]">مصنوعة يدويًا بحب في مكة المكرمة لتدوم ذكرياتكم أبدًا</p>
                     </div>
                   )}
-                  
-                  {/* Floating Overlay Card 1 */}
+
                   <div className="absolute top-3 right-3 sm:top-4 sm:right-4 bg-white/95 backdrop-blur-md p-2.5 sm:p-3 rounded-2xl border border-[#F8DDE6] shadow-lg flex items-center gap-2 sm:gap-2.5 max-w-[85%] z-10">
                     <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#FFF0F4] flex items-center justify-center shrink-0">
                       <Flower2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#AD647D]" />
@@ -143,7 +263,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Floating Overlay Card 2 */}
                   <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 bg-white/95 backdrop-blur-md p-2.5 sm:p-3 rounded-2xl border border-[#F8DDE6] shadow-lg flex items-center gap-2 sm:gap-2.5 max-w-[85%] z-10">
                     <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 flex items-center justify-center shrink-0">
                       <Star className="w-4 h-4 sm:w-5 sm:h-5 text-[#C9A46A] fill-[#C9A46A]" />
@@ -155,123 +274,78 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
                 </div>
 
-                {/* Golden Badge Accent safely positioned */}
                 <div className="absolute bottom-1 right-1 sm:-bottom-3 sm:-right-3 w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-tr from-[#C9A46A] to-[#E5CCA0] text-white p-1.5 sm:p-2 flex flex-col items-center justify-center text-center shadow-lg border-2 border-white font-serif-lux text-[10px] sm:text-xs font-bold pointer-events-none">
                   <span>Flora</span>
                   <span className="text-[8px] sm:text-[10px]">Faten</span>
                 </div>
-
               </div>
             </div>
-
           </div>
         </div>
       </section>
 
-      {/* CATEGORIES GRID */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 gap-2">
-          <div>
-            <span className="text-xs font-bold text-[#C9A46A] uppercase tracking-wider">تشكيلاتنا الحصرية</span>
-            <h2 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux mt-1">
-              تسوق حسب تصنيفات الورود والهدايا
-            </h2>
-          </div>
-          <button
-            onClick={() => onNavigate('products')}
-            className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 self-start sm:self-auto"
-          >
-            <span>عرض كافة التصنيفات</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
-          {categories.map((cat) => (
-            <div
-              key={cat.id}
-              onClick={() => onNavigate(`cat_${cat.slug}`)}
-              className="group bg-white rounded-3xl border border-[#F8DDE6] hover:border-[#E7A0B4] p-3 shadow-2xs hover:shadow-xl transition-all duration-300 cursor-pointer flex flex-col items-center text-center overflow-hidden"
+      {/* VISIBLE CATEGORIES GRID */}
+      {visibleCategories.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 gap-2">
+            <div>
+              <span className="text-xs font-bold text-[#C9A46A] uppercase tracking-wider">تشكيلاتنا الحصرية</span>
+              <h2 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux mt-1">
+                تسوق حسب تصنيفات الورود والهدايا
+              </h2>
+            </div>
+            <button
+              onClick={() => onNavigate('products')}
+              className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 self-start sm:self-auto cursor-pointer"
             >
-              <div className="w-full aspect-square rounded-2xl overflow-hidden mb-3 bg-[#FFF9FA] flex items-center justify-center">
-                {cat.image ? (
-                  <img
-                    src={cat.image}
-                    alt={cat.name}
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#FFF5F8] to-[#FCE6EE] text-[#AD647D] p-3">
-                    <Flower2 className="w-8 h-8 text-[#C9A46A] mb-1.5 group-hover:scale-110 transition-transform" />
-                    <span className="text-[11px] font-bold text-[#4A2030]">{cat.name}</span>
-                  </div>
-                )}
+              <span>عرض كافة التصنيفات</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+            {visibleCategories.map((cat) => (
+              <div
+                key={cat.id}
+                onClick={() => onNavigate(`cat_${cat.slug}`)}
+                className="group bg-white rounded-3xl border border-[#F8DDE6] hover:border-[#E7A0B4] p-3 shadow-2xs hover:shadow-xl transition-all duration-300 cursor-pointer flex flex-col items-center text-center overflow-hidden"
+              >
+                <div className="w-full aspect-square rounded-2xl overflow-hidden mb-3 bg-[#FFF9FA] flex items-center justify-center">
+                  {cat.image ? (
+                    <img
+                      src={cat.image}
+                      alt={cat.name}
+                      className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#FFF5F8] to-[#FCE6EE] text-[#AD647D] p-3">
+                      <Flower2 className="w-8 h-8 text-[#C9A46A] mb-1.5 group-hover:scale-110 transition-transform" />
+                      <span className="text-[11px] font-bold text-[#4A2030]">{cat.name}</span>
+                    </div>
+                  )}
+                </div>
+                <h3 className="font-bold text-xs sm:text-sm text-[#2D141E] group-hover:text-[#AD647D] transition">
+                  {cat.name}
+                </h3>
+                <p className="text-[11px] text-gray-400 mt-1 line-clamp-1">
+                  {cat.description}
+                </p>
               </div>
-              <h3 className="font-bold text-xs sm:text-sm text-[#2D141E] group-hover:text-[#AD647D] transition">
-                {cat.name}
-              </h3>
-              <p className="text-[11px] text-gray-400 mt-1 line-clamp-1">
-                {cat.description}
-              </p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* FEATURED PRODUCTS */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-end justify-between mb-8">
-          <div>
-            <span className="text-xs font-bold text-[#C9A46A] uppercase tracking-wider">
-              {hasRealSales ? 'الأكثر مبيعاً' : 'مختارات فلورا فاتن'}
-            </span>
-            <h2 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux mt-1">
-              {hasRealSales ? 'الباقات الأكثر مبيعاً في مكة المكرمة 🌸' : 'منتجات مميزة مختارة من إدارة البوتيك ✨'}
-            </h2>
-            <p className="text-xs text-gray-500 mt-1">
-              {hasRealSales 
-                ? 'مختارات حقيقية تم حسابها بناءً على طلبات عملائنا المكتملة فعلياً' 
-                : 'باقات وتنسيقات ملكية استثنائية تميزت بذوق رفيع وجودة زهور هولندية قطف يومي'}
-            </p>
-          </div>
-          <button
-            onClick={() => onNavigate('products')}
-            className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1"
-          >
-            <span>المزيد من الباقات</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {bestSellerProducts.length === 0 ? (
-          <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 sm:p-12 text-center text-gray-500 max-w-md mx-auto space-y-2 shadow-xs">
-            <Flower2 className="w-8 h-8 text-[#AD647D] mx-auto opacity-60" />
-            <h4 className="text-sm font-bold text-[#2D141E]">لا توجد باقات معروضة حاليًا</h4>
-            <p className="text-xs text-gray-400">سيتم إضافة باقات جديدة وتنسيقات ملكية قريباً من قبل إدارة المتجر.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6">
-            {bestSellerProducts.map((product) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                onOpenDetails={onOpenProductDetails}
-              />
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
-      {/* 4. GIFTS BY OCCASION (Real products categorized into 8 core occasions) */}
+      {/* GIFTS BY OCCASION */}
       <OccasionsSection
         onNavigate={onNavigate}
         onOpenProductDetails={onOpenProductDetails}
+        onOpenPackageDetails={onOpenPackageDetails}
       />
 
       {/* OCCASIONS SPECIAL BANNER */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="relative rounded-3xl overflow-hidden bg-gradient-to-r from-[#2D141E] via-[#4A2030] to-[#2D141E] text-white p-5 sm:p-8 md:p-14 shadow-2xl border border-[#F8DDE6]/20">
-          
           <div className="relative z-10 max-w-xl space-y-4">
             <span className="bg-[#C9A46A] text-white text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-widest inline-block">
               تنسيقات المناسبات الكبرى
@@ -303,16 +377,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
 
-          {/* Decorative floral watermark on the right */}
           <div className="hidden lg:block absolute -left-12 -bottom-12 w-80 h-80 opacity-20 pointer-events-none">
             <Flower2 className="w-full h-full text-white" />
           </div>
-
         </div>
       </section>
 
       {/* WHATSAPP CUSTOM CONCIERGE BANNER */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-8">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-4">
         <div className="bg-[#FFF4F7] border border-[#F8DDE6] rounded-3xl p-5 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4 text-center sm:text-right min-w-0">
             <div className="w-14 h-14 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
@@ -339,7 +411,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </a>
         </div>
       </section>
-
     </div>
   );
 };
