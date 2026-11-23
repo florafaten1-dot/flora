@@ -1,0 +1,946 @@
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { Firestore, collection, doc, getDoc, getDocs } from 'firebase/firestore/lite';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData';
+import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate';
+import {
+  Category,
+  GiftPackage,
+  OccasionInfo,
+  Order,
+  Product,
+  StoreSettings,
+  SupportIssueType,
+  SupportMessage,
+  SupportSettings,
+  SupportTicket,
+  SupportTicketStatus
+} from '../types';
+
+export function escapeHtml(input: string): string {
+  return String(input || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function getIssueTypeLabelAr(issueType: SupportIssueType): string {
+  switch (issueType) {
+    case 'order_issue': return 'مشكلة في الطلب';
+    case 'delivery_delay': return 'تأخر التوصيل';
+    case 'product_issue': return 'مشكلة في المنتج';
+    case 'payment_issue': return 'مشكلة في الدفع أو المبلغ';
+    case 'website_issue': return 'مشكلة في الموقع';
+    case 'other':
+    default:
+      return 'استفسار آخر';
+  }
+}
+
+export function getTicketStatusLabelAr(status: SupportTicketStatus): string {
+  switch (status) {
+    case 'new': return 'تذكرة جديدة';
+    case 'in_progress': return 'قيد المعالجة';
+    case 'replied': return 'تم الرد';
+    case 'closed': return 'مغلقة';
+    default: return status;
+  }
+}
+
+// ==========================================
+// Firestore REST Value Serialization Helpers
+// ==========================================
+function toFirestoreValue(val: any): any {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map((v) => toFirestoreValue(v))
+      }
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function toFirestoreFields(obj: Record<string, any>): Record<string, any> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+    }
+  }
+  return fields;
+}
+
+function fromFirestoreValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map(fromFirestoreValue);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function fromFirestoreDoc(docJson: { name?: string; fields?: Record<string, any> }): Record<string, any> {
+  const out: Record<string, any> = {};
+  const fields = docJson.fields || {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  if (docJson.name && !out.id) {
+    out.id = docJson.name.split('/').pop();
+  }
+  return out;
+}
+
+function firestoreRestBaseUrl(): string {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
+
+export async function createSupportTicketInFirestore(
+  ticket: SupportTicket,
+  idToken?: string | null
+): Promise<void> {
+  const url = `${firestoreRestBaseUrl()}/supportTickets?documentId=${encodeURIComponent(ticket.id)}`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ fields: toFirestoreFields(ticket as any) })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`فشل حفظ تذكرة الدعم في Firestore (${res.status}): ${errText}`);
+  }
+}
+
+export async function getSupportTicketAsStaff(
+  ticketId: string,
+  staffIdToken: string
+): Promise<SupportTicket | null> {
+  const url = `${firestoreRestBaseUrl()}/supportTickets/${encodeURIComponent(ticketId)}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${staffIdToken}` }
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`تعذر جلب التذكرة (${res.status}): ${errText}`);
+  }
+  const json = (await res.json()) as { name?: string; fields?: Record<string, any> };
+  return fromFirestoreDoc(json) as SupportTicket;
+}
+
+export async function updateSupportTicketAsStaff(
+  ticketId: string,
+  updates: Partial<SupportTicket>,
+  staffIdToken: string
+): Promise<SupportTicket> {
+  const fieldPaths = Object.keys(updates).filter((k) => (updates as any)[k] !== undefined);
+  const params = new URLSearchParams();
+  for (const fp of fieldPaths) {
+    params.append('updateMask.fieldPaths', fp);
+  }
+  const url = `${firestoreRestBaseUrl()}/supportTickets/${encodeURIComponent(ticketId)}?${params.toString()}`;
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${staffIdToken}`
+    },
+    body: JSON.stringify({ fields: toFirestoreFields(updates as any) })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`فشل تحديث التذكرة في Firestore (${res.status}): ${errText}`);
+  }
+  const json = (await res.json()) as { name?: string; fields?: Record<string, any> };
+  return fromFirestoreDoc(json) as SupportTicket;
+}
+
+export async function fetchVerifiedCustomerOrders(
+  idToken: string,
+  uid: string
+): Promise<Order[]> {
+  const url = `${firestoreRestBaseUrl()}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'userId' },
+            op: 'EQUAL',
+            value: { stringValue: uid }
+          }
+        }
+      }
+    })
+  });
+
+  if (!res.ok) {
+    return [];
+  }
+
+  const rows = (await res.json()) as Array<{ document?: { name?: string; fields?: Record<string, any> } }>;
+  const list: Order[] = [];
+  for (const row of rows) {
+    if (row.document) {
+      list.push(fromFirestoreDoc(row.document) as Order);
+    }
+  }
+  list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  return list;
+}
+
+export async function verifyCustomerOrderOwnership(
+  orderNumberOrId: string,
+  idToken: string,
+  uid: string
+): Promise<Order | null> {
+  const ownedOrders = await fetchVerifiedCustomerOrders(idToken, uid);
+  const normalized = orderNumberOrId.trim().toLowerCase();
+  return (
+    ownedOrders.find(
+      (o) =>
+        (o.orderNumber && o.orderNumber.toLowerCase() === normalized) ||
+        (o.id && o.id.toLowerCase() === normalized)
+    ) || null
+  );
+}
+
+// ==========================================
+// Server-Side Store Knowledge Snapshot
+// ==========================================
+export async function loadStoreSettingsAndSupport(db: Firestore): Promise<{
+  settings: StoreSettings;
+  supportSettings: SupportSettings;
+}> {
+  let settings: StoreSettings = INITIAL_SETTINGS;
+  try {
+    const snap = await getDoc(doc(db, 'storeSettings', 'general'));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<StoreSettings>;
+      settings = {
+        ...INITIAL_SETTINGS,
+        ...data,
+        supportSettings: {
+          ...DEFAULT_SUPPORT_SETTINGS,
+          ...(data.supportSettings || {})
+        }
+      };
+    }
+  } catch {
+    // Fall back to defaults
+  }
+
+  const supportSettings: SupportSettings = {
+    ...DEFAULT_SUPPORT_SETTINGS,
+    ...(settings.supportSettings || {}),
+    supportEmail: settings.supportSettings?.supportEmail || settings.email || DEFAULT_SUPPORT_SETTINGS.supportEmail
+  };
+
+  return { settings, supportSettings };
+}
+
+async function loadPublicCatalogSnapshot(db: Firestore): Promise<{
+  products: Product[];
+  packages: GiftPackage[];
+  categories: Category[];
+  occasions: OccasionInfo[];
+}> {
+  const [prodSnap, pkgSnap, catSnap, occSnap] = await Promise.all([
+    getDocs(collection(db, 'products')).catch(() => null),
+    getDocs(collection(db, 'packages')).catch(() => null),
+    getDocs(collection(db, 'categories')).catch(() => null),
+    getDocs(collection(db, 'occasions')).catch(() => null)
+  ]);
+
+  const products: Product[] = [];
+  prodSnap?.forEach((d) => {
+    const p = { ...(d.data() as Product), id: d.id };
+    if (p.isActive !== false) {
+      products.push(p);
+    }
+  });
+
+  const packages: GiftPackage[] = [];
+  pkgSnap?.forEach((d) => {
+    const pkg = { ...(d.data() as GiftPackage), id: d.id };
+    if (pkg.isActive === true) {
+      packages.push(pkg);
+    }
+  });
+  packages.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+
+  const categories: Category[] = [];
+  catSnap?.forEach((d) => {
+    categories.push({ ...(d.data() as Category), id: d.id });
+  });
+  categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  const occMap = new Map<string, OccasionInfo>();
+  STORE_OCCASIONS.forEach((o) => occMap.set(o.id, o));
+  occSnap?.forEach((d) => {
+    const o = { ...(d.data() as OccasionInfo), id: d.id };
+    occMap.set(o.id, { ...(occMap.get(o.id) || {}), ...o });
+  });
+  const occasions = Array.from(occMap.values()).filter((o) => o.isActive !== false);
+
+  return { products, packages, categories, occasions };
+}
+
+// ==========================================
+// Server-Side Transactional Email Service
+// ==========================================
+export interface EmailSendResult {
+  sent: boolean;
+  provider: 'resend' | 'sendgrid' | 'none';
+  messageId?: string;
+  error?: string;
+  sentAt?: string;
+}
+
+export async function sendTransactionalEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  replyTo?: string;
+}): Promise<EmailSendResult> {
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const sendgridKey = process.env.SENDGRID_API_KEY?.trim();
+  const fromEmail =
+    process.env.EMAIL_FROM?.trim() ||
+    (resendKey ? 'Flora Faten Support <onboarding@resend.dev>' : 'support@florafaten.store');
+
+  if (resendKey) {
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resendKey}`
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+          ...(params.replyTo ? { reply_to: params.replyTo } : {})
+        })
+      });
+
+      const data = (await response.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (!response.ok) {
+        return {
+          sent: false,
+          provider: 'resend',
+          error: data.message || `Resend HTTP ${response.status}`
+        };
+      }
+
+      return {
+        sent: true,
+        provider: 'resend',
+        messageId: data.id,
+        sentAt: new Date().toISOString()
+      };
+    } catch (err: any) {
+      return {
+        sent: false,
+        provider: 'resend',
+        error: err?.message || 'فشل الاتصال بخدمة Resend.'
+      };
+    }
+  }
+
+  if (sendgridKey) {
+    try {
+      const response = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sendgridKey}`
+        },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: params.to }] }],
+          from: { email: fromEmail.includes('<') ? fromEmail.replace(/.*<([^>]+)>.*/, '$1') : fromEmail, name: 'Flora Faten Support' },
+          ...(params.replyTo ? { reply_to: { email: params.replyTo } } : {}),
+          subject: params.subject,
+          content: [
+            { type: 'text/plain', value: params.text },
+            { type: 'text/html', value: params.html }
+          ]
+        })
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        return {
+          sent: false,
+          provider: 'sendgrid',
+          error: `SendGrid HTTP ${response.status}: ${errBody.slice(0, 200)}`
+        };
+      }
+
+      return {
+        sent: true,
+        provider: 'sendgrid',
+        sentAt: new Date().toISOString()
+      };
+    } catch (err: any) {
+      return {
+        sent: false,
+        provider: 'sendgrid',
+        error: err?.message || 'فشل الاتصال بخدمة SendGrid.'
+      };
+    }
+  }
+
+  return {
+    sent: false,
+    provider: 'none',
+    error: 'لم يتم ربط مفتاح خدمة البريد الإلكتروني (RESEND_API_KEY أو SENDGRID_API_KEY) في متغيرات البيئة الآمنة.'
+  };
+}
+
+export function buildNewTicketAdminEmail(ticket: SupportTicket, adminTicketUrl: string): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const issueLabel = getIssueTypeLabelAr(ticket.issueType);
+  const createdRiyadh = new Date(ticket.createdAt).toLocaleString('ar-SA', { timeZone: 'Asia/Riyadh' });
+  const safeAttachmentUrl =
+    ticket.attachmentUrl && /^https:\/\//i.test(ticket.attachmentUrl) ? ticket.attachmentUrl : '';
+
+  const subject = `[تذكرة دعم جديدة ${ticket.ticketNumber}] ${ticket.subject}`;
+
+  const text = [
+    `تذكرة دعم فني جديدة - Flora Faten Boutique`,
+    `رقم التذكرة: ${ticket.ticketNumber}`,
+    `اسم العميل: ${ticket.customerName}`,
+    `البريد الإلكتروني: ${ticket.customerEmail}`,
+    `رقم الجوال: ${ticket.customerPhone}`,
+    `رقم الطلب: ${ticket.orderNumber || 'غير مرتبط بطلب'}`,
+    `نوع المشكلة: ${issueLabel}`,
+    `عنوان المشكلة: ${ticket.subject}`,
+    `وقت الإنشاء: ${createdRiyadh}`,
+    ``,
+    `تفاصيل المشكلة:`,
+    ticket.description,
+    safeAttachmentUrl ? `\nالمرفق: ${safeAttachmentUrl}` : '',
+    ``,
+    `رابط فتح التذكرة في لوحة التحكم:`,
+    adminTicketUrl
+  ].join('\n');
+
+  const html = `
+  <div dir="rtl" style="font-family: Tahoma, Arial, sans-serif; background:#FFF9FA; padding:24px; color:#2D141E;">
+    <div style="max-width:620px; margin:0 auto; background:#FFFFFF; border:1px solid #F8DDE6; border-radius:20px; overflow:hidden;">
+      <div style="background:linear-gradient(135deg,#AD647D,#8C465F); padding:20px 24px; color:#FFFFFF;">
+        <div style="font-size:12px; color:#FFE6B3; font-weight:bold;">Flora Faten Boutique · نظام الدعم الفني</div>
+        <h2 style="margin:6px 0 0; font-size:20px;">تذكرة دعم فني جديدة (${escapeHtml(ticket.ticketNumber)})</h2>
+      </div>
+      <div style="padding:24px; font-size:14px; line-height:1.7;">
+        <table style="width:100%; border-collapse:collapse; margin-bottom:16px;">
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">رقم التذكرة:</td><td style="padding:6px 0; font-family:monospace;">${escapeHtml(ticket.ticketNumber)}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">اسم العميل:</td><td style="padding:6px 0;">${escapeHtml(ticket.customerName)}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">البريد الإلكتروني:</td><td style="padding:6px 0;">${escapeHtml(ticket.customerEmail)}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">رقم الجوال:</td><td style="padding:6px 0;" dir="ltr">${escapeHtml(ticket.customerPhone)}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">رقم الطلب:</td><td style="padding:6px 0;">${escapeHtml(ticket.orderNumber || 'غير مرتبط بطلب')}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">نوع المشكلة:</td><td style="padding:6px 0;">${escapeHtml(issueLabel)}</td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">عنوان المشكلة:</td><td style="padding:6px 0;"><strong>${escapeHtml(ticket.subject)}</strong></td></tr>
+          <tr><td style="padding:6px 0; color:#8C465F; font-weight:bold;">وقت الإنشاء:</td><td style="padding:6px 0;">${escapeHtml(createdRiyadh)}</td></tr>
+        </table>
+
+        <div style="background:#FFF9FA; border:1px solid #F8DDE6; border-radius:14px; padding:14px; margin-bottom:20px;">
+          <div style="font-weight:bold; color:#AD647D; margin-bottom:6px;">تفاصيل المشكلة:</div>
+          <div style="white-space:pre-wrap;">${escapeHtml(ticket.description)}</div>
+        </div>
+
+        ${safeAttachmentUrl ? `<p style="margin-bottom:18px;"><strong>صورة مرفقة:</strong> <a href="${escapeHtml(safeAttachmentUrl)}" style="color:#AD647D;">عرض المرفق</a></p>` : ''}
+
+        <div style="text-align:center; margin-top:24px;">
+          <a href="${escapeHtml(adminTicketUrl)}" style="display:inline-block; background:#AD647D; color:#FFFFFF; text-decoration:none; padding:12px 24px; border-radius:12px; font-weight:bold;">
+            فتح التذكرة في لوحة التحكم
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  return { subject, html, text };
+}
+
+export function buildCustomerReplyEmail(params: {
+  ticket: SupportTicket;
+  replyMessage: string;
+  staffName: string;
+}): { subject: string; html: string; text: string } {
+  const { ticket, replyMessage, staffName } = params;
+  const subject = `رد فريق خدمة عملاء Flora Faten على تذكرتك (${ticket.ticketNumber})`;
+
+  const text = [
+    `مرحباً ${ticket.customerName}،`,
+    `تلقيت رداً جديداً من فريق خدمة عملاء Flora Faten بخصوص تذكرتك رقم ${ticket.ticketNumber} (${ticket.subject}):`,
+    ``,
+    replyMessage,
+    ``,
+    `مع تحيات فريق Flora Faten Boutique 🌸`,
+    `واتساب خدمة العملاء: 0545672435`
+  ].join('\n');
+
+  const html = `
+  <div dir="rtl" style="font-family: Tahoma, Arial, sans-serif; background:#FFF9FA; padding:24px; color:#2D141E;">
+    <div style="max-width:600px; margin:0 auto; background:#FFFFFF; border:1px solid #F8DDE6; border-radius:20px; overflow:hidden;">
+      <div style="background:linear-gradient(135deg,#E7A0B4,#AD647D); padding:20px 24px; color:#FFFFFF;">
+        <div style="font-size:12px; color:#FFF9FA;">Flora Faten Boutique 🌸</div>
+        <h2 style="margin:6px 0 0; font-size:18px;">رد جديد على تذكرتك رقم ${escapeHtml(ticket.ticketNumber)}</h2>
+      </div>
+      <div style="padding:24px; font-size:14px; line-height:1.8;">
+        <p>أهلاً بك <strong>${escapeHtml(ticket.customerName)}</strong>،</p>
+        <p>قام <strong>${escapeHtml(staffName)}</strong> من فريق الدعم الفني بالرد على تذكرتك بعنوان: <strong>${escapeHtml(ticket.subject)}</strong></p>
+        <div style="background:#FFF9FA; border:1px solid #F8DDE6; border-radius:14px; padding:16px; margin:16px 0; white-space:pre-wrap;">
+          ${escapeHtml(replyMessage)}
+        </div>
+        <p style="font-size:12px; color:#5D2B3D;">للمتابعة أو الرد الإضافي، يمكنك فتح نافذة الدعم في متجر Flora Faten أو التواصل عبر الواتساب: 0545672435</p>
+      </div>
+    </div>
+  </div>`;
+
+  return { subject, html, text };
+}
+
+// ==========================================
+// Server-Side Gemini Smart Assistant Handler
+// ==========================================
+export interface ChatHistoryTurn {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export interface ChatResponsePayload {
+  success: boolean;
+  reply: string;
+  recommendedProducts: Array<{
+    id: string;
+    name: string;
+    nameEn?: string;
+    price: number;
+    salePrice?: number;
+    image: string;
+    stock: number;
+  }>;
+  recommendedPackages: Array<{
+    id: string;
+    name: string;
+    nameEn?: string;
+    price: number;
+    originalPrice?: number;
+    image: string;
+  }>;
+  requiresLoginForOrder: boolean;
+  suggestSupportTicket: boolean;
+  referencedOrderNumber?: string;
+  botName?: string;
+}
+
+export async function handleSupportChat(params: {
+  db: Firestore;
+  message: string;
+  history: ChatHistoryTurn[];
+  language?: 'ar' | 'en';
+  authUser?: { uid: string; email?: string; idToken: string } | null;
+}): Promise<ChatResponsePayload> {
+  const { db, message, history, language = 'ar', authUser } = params;
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('خدمة المساعد الذكي غير مفعّلة حالياً لأن مفتاح GEMINI_API_KEY غير مضاف في إعدادات البيئة (Settings > Secrets).');
+  }
+
+  const [{ settings, supportSettings }, catalog] = await Promise.all([
+    loadStoreSettingsAndSupport(db),
+    loadPublicCatalogSnapshot(db)
+  ]);
+
+  if (!supportSettings.chatbotEnabled) {
+    throw new Error('المساعد الذكي متوقف مؤقتاً من إعدادات لوحة التحكم. يمكنك التواصل معنا عبر نموذج الدعم الفني أو الواتساب.');
+  }
+
+  // Fetch ONLY verified customer's own orders if logged in
+  let verifiedOrders: Order[] = [];
+  if (authUser?.uid && authUser?.idToken) {
+    verifiedOrders = await fetchVerifiedCustomerOrders(authUser.idToken, authUser.uid);
+  }
+
+  const productNameById = new Map<string, string>();
+  catalog.products.forEach((p) => productNameById.set(p.id, p.name));
+
+  const occasionNameById = new Map<string, string>();
+  catalog.occasions.forEach((o) => occasionNameById.set(o.id, `${o.name} (${o.nameEn})`));
+
+  const compactProducts = catalog.products.map((p) => ({
+    id: p.id,
+    name: p.name,
+    nameEn: p.nameEn || '',
+    category: p.categoryName || p.category,
+    flowerType: p.flowerType,
+    price: p.price,
+    salePrice: p.salePrice || null,
+    effectivePrice: p.salePrice && p.salePrice > 0 ? p.salePrice : p.price,
+    stock: p.stock,
+    inStock: p.stock > 0,
+    occasions: (p.occasions || []).map((oid) => occasionNameById.get(oid) || oid),
+    colors: (p.colors || [])
+      .filter((c) => c.isActive !== false)
+      .map((c) => ({ name: c.name, nameEn: c.nameEn || '', stock: c.stock })),
+    sizes: (p.sizes || []).map((s) => ({ name: s.name, priceDelta: s.priceDelta })),
+    addons: (p.addons || []).map((a) => ({ name: a.name, price: a.price })),
+    hasImages: Boolean(p.image || (p.images && p.images.length > 0)),
+    imagesCount: (p.image ? 1 : 0) + (p.images?.length || 0),
+    description: (p.description || '').slice(0, 260)
+  }));
+
+  const compactPackages = catalog.packages.map((pkg) => ({
+    id: pkg.id,
+    name: pkg.name,
+    nameEn: pkg.nameEn || '',
+    price: pkg.price,
+    originalPrice: pkg.originalPrice || null,
+    occasions: (pkg.occasionIds || []).map((oid) => occasionNameById.get(oid) || oid),
+    allowCardMessage: Boolean(pkg.allowCardMessage),
+    description: (pkg.description || '').slice(0, 260),
+    contents: (pkg.items || []).map((it) => ({
+      productId: it.productId,
+      productName: it.productName || productNameById.get(it.productId) || it.productId,
+      quantity: it.quantity,
+      colorName: it.colorName || 'الافتراضي'
+    }))
+  }));
+
+  const compactVerifiedOrders = verifiedOrders.slice(0, 15).map((o) => {
+    const estimate = calculateOrderDeliveryEstimate(o, supportSettings);
+    return {
+      orderNumber: o.orderNumber,
+      createdAt: o.createdAt,
+      status: o.status,
+      statusLabelAr: getOrderStatusLabelAr(o.status),
+      total: o.total,
+      deliveryDistrict: o.deliveryDistrict,
+      deliveryDate: o.deliveryDate || null,
+      deliveryTimeSlot: o.deliveryTimeSlot || null,
+      items: (o.items || []).map((it) => ({
+        name: it.name,
+        quantity: it.quantity,
+        unitPrice: it.unitPrice,
+        color: it.selectedColor?.name || null
+      })),
+      deliveryEstimate: estimate
+    };
+  });
+
+  const storeContext = {
+    storePolicies: {
+      storeName: settings.storeName,
+      whatsapp: settings.whatsapp || '0545672435',
+      deliveryScope: supportSettings.deliveryScopeText,
+      paymentPolicy: supportSettings.paymentPolicyText,
+      minOrderAmountSar: settings.minOrderAmount ?? 20,
+      deliveryFeeDefaultSar: settings.deliveryFeeDefault ?? 20,
+      freeDeliveryThresholdSar: settings.freeDeliveryThreshold ?? 300,
+      taxPolicy: supportSettings.taxPolicyText,
+      workingDaysText: supportSettings.workingDaysText,
+      estimatedDeliveryBusinessDays: `${supportSettings.estimatedDeliveryMinDays} - ${supportSettings.estimatedDeliveryMaxDays}`,
+      extraNotes: supportSettings.extraKnowledgeNotes || ''
+    },
+    categories: catalog.categories.map((c) => ({ slug: c.slug, name: c.name, nameEn: c.nameEn || '' })),
+    occasions: catalog.occasions.map((o) => ({ id: o.id, name: o.name, nameEn: o.nameEn })),
+    activeProducts: compactProducts,
+    activePackages: compactPackages,
+    customerAuthStatus: {
+      isSignedIn: Boolean(authUser?.uid),
+      verifiedOrdersCount: compactVerifiedOrders.length,
+      verifiedOwnedOrders: compactVerifiedOrders
+    }
+  };
+
+  const systemInstruction = `
+أنت "${supportSettings.botName}" (${supportSettings.botNameEn}) — المساعد الذكي الرسمي لمتجر Flora Faten Boutique (فلورا فاتن) للزهور والهدايا الفاخرة في مكة المكرمة.
+
+القواعد الصارمة التي لا يجوز خرقها أبداً:
+1. اعتمد حصراً على بيانات JSON المرفقة أدناه (المنتجات النشطة، الباقات النشطة، السياسات، وطلبات العميل الموثّقة فقط).
+2. إذا سأل العميل عن منتج أو باقة أو ميزة أو إضافة غير موجودة في البيانات المرفقة، أخبره بصدق ووضوح أن هذا المنتج أو الخيار غير متوفر حالياً ولا تخترع أي منتج أو سعر أو لون أو صورة غير موجودة، واعرض عليه المنتجات/الباقات القريبة المتوفرة فعلاً أو التواصل مع الدعم الفني.
+3. بالنسبة للصور حسب اللون: أخبر العميل بعدد الصور المتوفرة للمنتج فعلياً من حقل imagesCount/hasImages، ولا تدّعِ وجود صور مخصصة لكل لون ما لم تكن متوفرة.
+4. بالنسبة للباقات: أجب بمحتويات الباقة الفعلية (contents) والكميات والألوان المحددة فيها، وإذا سأل عن تعديل لون أو إضافة منتج، وضّح ما هو متوفر فعلياً في المتجر ولا تقترح إضافات غير موجودة، واعرض تحويله للدعم الفني للتنسيقات الخاصة.
+5. بالنسبة لتتبع الطلبات (حرج للغاية للأمان والخصوصية):
+   - إذا كان العميل غير مسجل دخول (isSignedIn = false) وسأل عن حالة طلبه ("أين وصل طلبي؟"، "كم باقي؟"، إلخ): اطلب منه تسجيل الدخول بحسابه أولاً واضبط requiresLoginForOrder = true. لا تعرض أي بيانات طلب أبداً قبل التحقق.
+   - إذا كان مسجل دخول (isSignedIn = true) وذكر رقم طلب غير موجود ضمن verifiedOwnedOrders: ارفض بأدب عرض أي بيانات واضبط suggestSupportTicket = true، ووضّح أن هذا الرقم غير مسجل ضمن حسابه الحالي.
+   - إذا كان الطلب ضمن verifiedOwnedOrders: اعرض رقم الطلب، التاريخ، الحالة، المنتجات والكميات، الإجمالي، حالة التجهيز والتوصيل، الموعد المتوقع أو التقديري، والمدة المتبقية من حقل deliveryEstimate بدقة.
+   - إذا كانت isEstimated = true أو لا يوجد deliveryDate مؤكد: قل صراحة إن الموعد "تقديري" ولا تخترع ساعة أو تاريخاً مؤكداً.
+   - إذا كانت isDelayed = true أو لا توجد بيانات كافية: اعرض خيار التواصل مع الدعم الفني واضبط suggestSupportTicket = true.
+6. الصلاحيات: صلاحياتك للقراءة فقط. لا تملك صلاحية تعديل أسعار أو طلبات أو مخزون.
+7. اللغة والأسلوب: أجب بنفس لغة سؤال العميل (عربي أو إنجليزي) بأسلوب راقٍ دافئ موجز وواضح.
+8. اذكر معرفات المنتجات والباقات ذات الصلة في recommendedProductIds و recommendedPackageIds لكي تظهر بطاقاتها للعميل.
+9. إذا لم تعرف الإجابة، لا تخترعها؛ قل للعميل إنك بحاجة لمساعدة موظف الدعم الفني واضبط suggestSupportTicket = true.
+
+بيانات المتجر الفعلية (Read-Only Grounding Data):
+${JSON.stringify(storeContext)}
+`.trim();
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+
+  const conversationContents = [
+    ...history.slice(-10).map((turn) => ({
+      role: turn.role,
+      parts: [{ text: String(turn.text || '').slice(0, 2000) }]
+    })),
+    {
+      role: 'user' as const,
+      parts: [{ text: message.slice(0, 2000) }]
+    }
+  ];
+
+  const callModelWithRetry = async (modelName: string, useMinimalThinking = false) => {
+    return ai.models.generateContent({
+      model: modelName,
+      contents: conversationContents,
+      config: {
+        systemInstruction,
+        thinkingConfig: {
+          thinkingLevel: useMinimalThinking ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW
+        },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: {
+              type: Type.STRING,
+              description: 'The grounded, helpful response in the customer language.'
+            },
+            recommendedProductIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Exact IDs from activeProducts relevant to this answer.'
+            },
+            recommendedPackageIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Exact IDs from activePackages relevant to this answer.'
+            },
+            requiresLoginForOrder: {
+              type: Type.BOOLEAN,
+              description: 'True when customer asks about their order while not signed in.'
+            },
+            suggestSupportTicket: {
+              type: Type.BOOLEAN,
+              description: 'True when escalation to human support or creating a ticket is helpful.'
+            },
+            referencedOrderNumber: {
+              type: Type.STRING,
+              description: 'Optional verified owned order number discussed.'
+            }
+          },
+          required: [
+            'reply',
+            'recommendedProductIds',
+            'recommendedPackageIds',
+            'requiresLoginForOrder',
+            'suggestSupportTicket'
+          ]
+        }
+      }
+    });
+  };
+
+  let response;
+  const attempts: Array<{ model: string; minimal: boolean; delayMs: number }> = [
+    { model: 'gemini-4-hydrogen', minimal: false, delayMs: 0 },
+    { model: 'gemini-4-hydrogen', minimal: false, delayMs: 650 },
+    { model: 'gemini-3.1-flash-lite', minimal: true, delayMs: 300 }
+  ];
+
+  let lastErr: any = null;
+  for (const step of attempts) {
+    if (step.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, step.delayMs));
+    }
+    try {
+      response = await callModelWithRetry(step.model, step.minimal);
+      lastErr = null;
+      break;
+    } catch (err: any) {
+      lastErr = err;
+      const rawMsg = String(err?.message || '');
+      const status = Number(err?.status || err?.code || 0);
+      const isTransient =
+        status === 503 ||
+        status === 429 ||
+        status === 500 ||
+        rawMsg.includes('"code":503') ||
+        rawMsg.includes('UNAVAILABLE') ||
+        rawMsg.includes('high demand') ||
+        rawMsg.includes('RESOURCE_EXHAUSTED');
+      if (!isTransient) {
+        break;
+      }
+    }
+  }
+
+  if (lastErr || !response) {
+    const rawMsg = String(lastErr?.message || '');
+    console.error('Support Gemini API error:', rawMsg);
+    const isQuotaOrBusy =
+      rawMsg.includes('503') ||
+      rawMsg.includes('UNAVAILABLE') ||
+      rawMsg.includes('429') ||
+      rawMsg.includes('RESOURCE_EXHAUSTED') ||
+      rawMsg.includes('high demand');
+    const isAuthIssue =
+      rawMsg.includes('API_KEY_INVALID') ||
+      rawMsg.includes('PERMISSION_DENIED') ||
+      rawMsg.includes('403');
+
+    const friendlyError: Error & { statusCode?: number } = new Error(
+      isAuthIssue
+        ? language === 'en'
+          ? 'The AI assistant configuration requires checking the API key in Settings > Secrets.'
+          : 'تعذر تفعيل المساعد الذكي حالياً؛ يرجى التحقق من مفتاح API في إعدادات البيئة (Settings > Secrets).'
+        : isQuotaOrBusy
+          ? language === 'en'
+            ? 'Our smart assistant is experiencing temporary high demand right now. Please retry in a moment or open a support ticket for immediate team assistance.'
+            : 'يشهد المساعد الذكي ضغطاً مؤقتاً في الوقت الحالي، يرجى المحاولة بعد لحظات أو فتح تذكرة دعم فني وسيتواصل معك فريقنا فوراً.'
+          : language === 'en'
+            ? 'Unable to connect to the smart assistant right now. Please try again or submit a support ticket.'
+            : 'تعذر الاتصال بالمساعد الذكي حالياً، يرجى المحاولة مجدداً أو فتح تذكرة دعم فني.'
+    );
+    friendlyError.statusCode = isQuotaOrBusy ? 503 : 502;
+    throw friendlyError;
+  }
+
+  const rawText = (response.text || '{}').trim();
+  let parsed: {
+    reply?: string;
+    recommendedProductIds?: string[];
+    recommendedPackageIds?: string[];
+    requiresLoginForOrder?: boolean;
+    suggestSupportTicket?: boolean;
+    referencedOrderNumber?: string;
+  } = {};
+
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    parsed = {
+      reply: rawText || (language === 'en' ? 'Please contact our support team for assistance.' : 'أعتذر، تعذر تنسيق الإجابة. يمكنك فتح تذكرة دعم فني وسيتواصل معك فريقنا فوراً.'),
+      recommendedProductIds: [],
+      recommendedPackageIds: [],
+      requiresLoginForOrder: false,
+      suggestSupportTicket: true
+    };
+  }
+
+  const prodMap = new Map(catalog.products.map((p) => [p.id, p]));
+  const pkgMap = new Map(catalog.packages.map((pkg) => [pkg.id, pkg]));
+  const ownedOrderNums = new Set(verifiedOrders.map((o) => o.orderNumber));
+
+  const recommendedProducts = (Array.isArray(parsed.recommendedProductIds) ? parsed.recommendedProductIds : [])
+    .filter((id) => prodMap.has(id))
+    .slice(0, 4)
+    .map((id) => {
+      const p = prodMap.get(id)!;
+      return {
+        id: p.id,
+        name: p.name,
+        nameEn: p.nameEn,
+        price: p.price,
+        salePrice: p.salePrice,
+        image: p.image || '',
+        stock: p.stock
+      };
+    });
+
+  const recommendedPackages = (Array.isArray(parsed.recommendedPackageIds) ? parsed.recommendedPackageIds : [])
+    .filter((id) => pkgMap.has(id))
+    .slice(0, 4)
+    .map((id) => {
+      const pkg = pkgMap.get(id)!;
+      return {
+        id: pkg.id,
+        name: pkg.name,
+        nameEn: pkg.nameEn,
+        price: pkg.price,
+        originalPrice: pkg.originalPrice,
+        image: pkg.image || ''
+      };
+    });
+
+  const safeReferencedOrder =
+    parsed.referencedOrderNumber && ownedOrderNums.has(parsed.referencedOrderNumber)
+      ? parsed.referencedOrderNumber
+      : undefined;
+
+  return {
+    success: true,
+    reply: parsed.reply || '',
+    recommendedProducts,
+    recommendedPackages,
+    requiresLoginForOrder: Boolean(parsed.requiresLoginForOrder) && !authUser?.uid,
+    suggestSupportTicket: Boolean(parsed.suggestSupportTicket),
+    referencedOrderNumber: safeReferencedOrder,
+    botName: language === 'en' ? supportSettings.botNameEn : supportSettings.botName
+  };
+}

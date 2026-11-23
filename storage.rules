@@ -86,6 +86,14 @@ service firebase.storage {
     }
 
     // ========================================================
+    // 3b. Support Ticket Attachments (Customer Owner + Staff)
+    // ========================================================
+    match /support/{userId}/{fileName} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isStaff());
+      allow write: if isAuthenticated() && request.auth.uid == userId && isValidImage(5);
+    }
+
+    // ========================================================
     // 4. Default Deny for all other paths
     // ========================================================
     match /{allPaths=**} {

@@ -410,6 +410,123 @@ assert(
   '10.17 App.tsx places BottomNavSection directly after main content and directly before Footer'
 );
 
+// --- 11. Customer Service AI Support, Business-Day ETA & Email Notification Integrity ---
+console.log('\n--- 11. Customer Service Support, Business-Day ETA & Email Integrity ---');
+import { calculateOrderDeliveryEstimate, addBusinessDaysYmd } from '../src/lib/deliveryEstimate';
+import { escapeHtml, buildNewTicketAdminEmail, buildCustomerReplyEmail, sendTransactionalEmail } from '../src/lib/serverSupport';
+import { DEFAULT_SUPPORT_SETTINGS } from '../src/lib/initialData';
+
+// 11.1 Business-day skipping Friday (index 5)
+// 2026-11-19 is a Thursday; +1 working day skipping Friday(5) should land on Saturday 2026-11-21
+const thuPlusOne = addBusinessDaysYmd('2026-11-19', 1, [0, 1, 2, 3, 4, 6]);
+assert(thuPlusOne === '2026-11-21', '11.1 Business-day calculation skips non-working Friday correctly', thuPlusOne);
+
+// 11.2 Order with NO confirmed deliveryDate returns isEstimated = true and never invents exact hour
+const unconfirmedOrder: any = {
+  id: 'ord_est_1',
+  orderNumber: 'FF-202611-9001',
+  status: 'processing',
+  createdAt: new Date().toISOString(),
+  deliveryDate: '',
+  deliveryTimeSlot: ''
+};
+const estResult = calculateOrderDeliveryEstimate(unconfirmedOrder, DEFAULT_SUPPORT_SETTINGS);
+assert(estResult.isEstimated === true, '11.2 Unconfirmed order delivery date is marked as estimated');
+assert(estResult.hasConfirmedDeliveryDate === false && !estResult.deliveryTimeSlot, '11.3 Does not fabricate an exact delivery date or hour when deliveryDate/deliveryTimeSlot are empty');
+
+// 11.3 Order with past deliveryDate is flagged as delayed (isDelayed = true)
+const pastOrder: any = {
+  id: 'ord_late_1',
+  orderNumber: 'FF-202611-9002',
+  status: 'processing',
+  createdAt: '2026-01-01T10:00:00Z',
+  deliveryDate: '2026-01-05',
+  deliveryTimeSlot: ''
+};
+const lateResult = calculateOrderDeliveryEstimate(pastOrder, DEFAULT_SUPPORT_SETTINGS);
+assert(lateResult.isDelayed === true, '11.4 Past unfulfilled order is accurately flagged as delayed');
+
+// 11.4 HTML XSS Escaping in transactional email templates
+const xssRaw = '<script>alert("xss")</script> & "test"';
+const xssEscaped = escapeHtml(xssRaw);
+assert(!xssEscaped.includes('<script>') && xssEscaped.includes('&lt;script&gt;'), '11.5 escapeHtml neutralizes XSS script tags');
+
+const sampleTicket: any = {
+  id: 'tkt_test_1',
+  ticketNumber: 'TKT-202611-1234',
+  customerName: 'عميل <script>alert(1)</script>',
+  customerEmail: 'cust@example.com',
+  customerPhone: '0551234567',
+  orderNumber: 'FF-202611-1001',
+  issueType: 'delivery_delay',
+  subject: 'تأخر توصيل الطلب',
+  description: 'الطلب لم يصل حتى الآن <img src=x onerror=alert(1)>',
+  status: 'new',
+  messages: [],
+  emailNotificationStatus: 'pending',
+  createdAt: '2026-11-23T10:00:00Z',
+  updatedAt: '2026-11-23T10:00:00Z'
+};
+const adminEmailPayload = buildNewTicketAdminEmail(sampleTicket, 'https://florafaten.store/?tab=admin&adminTab=support&ticketId=tkt_test_1');
+assert(
+  adminEmailPayload.html.includes('TKT-202611-1234') &&
+  adminEmailPayload.html.includes('adminTab=support') &&
+  !adminEmailPayload.html.includes('<script>') &&
+  !adminEmailPayload.html.includes('<img src=x'),
+  '11.6 Admin notification email embeds ticket link safely and escapes HTML'
+);
+
+const replyEmailPayload = buildCustomerReplyEmail({
+  ticket: sampleTicket,
+  replyMessage: 'تم التواصل مع المندوب وسيتم التوصيل اليوم',
+  staffName: 'خدمة العملاء'
+});
+assert(
+  replyEmailPayload.subject.includes('TKT-202611-1234') &&
+  replyEmailPayload.html.includes('تم التواصل مع المندوب'),
+  '11.7 Customer reply email renders ticket number and reply cleanly'
+);
+
+// 11.8 Honest Email Delivery Check (when keys are absent in env, must return sent: false, never claim sent!)
+const origResend = process.env.RESEND_API_KEY;
+const origSendgrid = process.env.SENDGRID_API_KEY;
+delete process.env.RESEND_API_KEY;
+delete process.env.SENDGRID_API_KEY;
+const noKeyEmailRes = await sendTransactionalEmail({
+  to: 'floraf.aten1@gmail.com',
+  subject: 'Test',
+  html: '<p>Test</p>',
+  text: 'Test'
+});
+if (origResend) process.env.RESEND_API_KEY = origResend;
+if (origSendgrid) process.env.SENDGRID_API_KEY = origSendgrid;
+assert(
+  noKeyEmailRes.sent === false && noKeyEmailRes.provider === 'none' && Boolean(noKeyEmailRes.error),
+  '11.8 sendTransactionalEmail honestly reports failure when no email provider key is configured'
+);
+
+// 11.9 Server & Security Wiring Checks
+assert(
+  serverTsContent.includes('/api/support/chat') &&
+  serverTsContent.includes('/api/support/tickets') &&
+  serverTsContent.includes('/api/support/tickets/:ticketId/reply') &&
+  serverTsContent.includes('/api/support/tickets/:ticketId/resend-email'),
+  '11.9 All 4 customer support & AI endpoints are wired in server.ts'
+);
+assert(
+  serverTsContent.includes('verifyCustomerOrderOwnership') &&
+  serverTsContent.includes('verifyStaffAuthorization'),
+  '11.10 Order ownership and staff authorization checks are enforced on server support endpoints'
+);
+
+const rulesTxt = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf-8');
+assert(
+  rulesTxt.includes('match /supportTickets/{ticketId}') &&
+  rulesTxt.includes('match /internalNotes/{noteId}') &&
+  rulesTxt.includes('allow get, list: if isStaff()'),
+  '11.11 Firestore rules isolate supportTickets and lock internalNotes strictly to staff'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);
@@ -418,3 +535,4 @@ console.log('====================================================');
 if (failedTests > 0) {
   process.exit(1);
 }
+

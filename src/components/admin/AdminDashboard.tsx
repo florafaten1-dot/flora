@@ -47,7 +47,8 @@ import {
   Flower2,
   EyeOff,
   SlidersHorizontal,
-  Compass
+  Compass,
+  LifeBuoy
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
@@ -69,8 +70,17 @@ import { BannerManager } from './BannerManager';
 import { PackagesManager } from './PackagesManager';
 import { CategoriesFiltersManager } from './CategoriesFiltersManager';
 import { BottomNavManager } from './BottomNavManager';
+import { SupportManager } from './SupportManager';
 
-export const AdminDashboard: React.FC = () => {
+interface AdminDashboardProps {
+  initialAdminTab?: string | null;
+  initialTicketId?: string | null;
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  initialAdminTab,
+  initialTicketId
+}) => {
   const { 
     orders, 
     products, 
@@ -80,6 +90,7 @@ export const AdminDashboard: React.FC = () => {
     filterSettings,
     coupons, 
     settings, 
+    supportTickets,
     updateOrderStatus, 
     deleteOrder, 
     saveProduct, 
@@ -107,7 +118,20 @@ export const AdminDashboard: React.FC = () => {
     clearAllMockImages
   } = useStore();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users'>('overview');
+  type AdminTabId = 'overview' | 'orders' | 'support' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
+  const [activeTab, setActiveTab] = useState<AdminTabId>(
+    initialAdminTab === 'support' ? 'support' : 'overview'
+  );
+
+  React.useEffect(() => {
+    if (initialAdminTab === 'support') {
+      setActiveTab('support');
+    }
+  }, [initialAdminTab]);
+
+  const newSupportTicketsCount = supportTickets.filter(
+    (t) => t.status === 'new' || t.emailNotificationStatus === 'failed'
+  ).length;
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState(false);
   const [announcementSaveSuccess, setAnnouncementSaveSuccess] = useState(false);
 
@@ -666,6 +690,23 @@ export const AdminDashboard: React.FC = () => {
           {pendingOrders.length > 0 && (
             <span className="bg-[#C9A46A] text-white rounded-full px-1.5 py-0.2 text-[10px] font-black">
               {pendingOrders.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('support')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 relative ${
+            activeTab === 'support'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <LifeBuoy className="w-4 h-4 text-[#C9A46A]" />
+          <span>إدارة الدعم الفني</span>
+          {newSupportTicketsCount > 0 && (
+            <span className="bg-red-500 text-white rounded-full px-1.5 py-0.2 text-[10px] font-black">
+              {newSupportTicketsCount}
             </span>
           )}
         </button>
@@ -2827,6 +2868,11 @@ export const AdminDashboard: React.FC = () => {
 
           </div>
         </div>
+      )}
+
+      {/* TAB: CUSTOMER SUPPORT & AI ASSISTANT */}
+      {activeTab === 'support' && (
+        <SupportManager initialTicketId={initialTicketId} />
       )}
 
       {/* APPROVE AFFILIATE MODAL */}

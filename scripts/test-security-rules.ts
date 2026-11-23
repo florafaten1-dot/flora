@@ -30,6 +30,8 @@ interface FirestoreState {
   affiliates: Record<string, { userId: string; fullName: string; totalEarnings: number; pendingBalance: number; status: string }>;
   payouts: Record<string, { affiliateId: string; amount: number; status: string }>;
   storeSettings: Record<string, any>;
+  supportTickets: Record<string, { id: string; userId: string | null; status: string }>;
+  internalNotes: Record<string, Record<string, { id: string; ticketId: string; authorUid: string; note: string }>>;
 }
 
 class FirestoreRulesSimulator {
@@ -257,6 +259,39 @@ class FirestoreRulesSimulator {
   canUpdatePayout(ctx: SecurityContext): boolean {
     return this.isStaff(ctx);
   }
+
+  // 10. Support Tickets & Confidential Staff Internal Notes
+  canReadTicket(ctx: SecurityContext, ticketId: string): boolean {
+    if (this.isStaff(ctx)) return true;
+    const t = this.state.supportTickets[ticketId];
+    if (!t || !ctx.auth) return false;
+    return t.userId === ctx.auth.uid;
+  }
+
+  canCreateTicket(ctx: SecurityContext, ticket: { id: string; userId: string | null; status: string }): boolean {
+    if (ticket.status !== 'new') return false;
+    if (ctx.auth) return ticket.userId === ctx.auth.uid;
+    return ticket.userId === null;
+  }
+
+  canUpdateTicket(ctx: SecurityContext, ticketId: string, updatedFields: Record<string, any>): boolean {
+    if (this.isStaff(ctx)) return true;
+    const existing = this.state.supportTickets[ticketId];
+    if (!existing || !ctx.auth || existing.userId !== ctx.auth.uid) return false;
+    if (existing.status === 'closed') return false;
+    const allowedKeys = ['messages', 'status', 'updatedAt'];
+    if (!Object.keys(updatedFields).every((k) => allowedKeys.includes(k))) return false;
+    if (updatedFields.status && !['new', 'in_progress'].includes(updatedFields.status)) return false;
+    return true;
+  }
+
+  canReadInternalNotes(ctx: SecurityContext): boolean {
+    return this.isStaff(ctx);
+  }
+
+  canWriteInternalNote(ctx: SecurityContext, authorUid: string): boolean {
+    return this.isStaff(ctx) && ctx.auth !== null && authorUid === ctx.auth.uid;
+  }
 }
 
 // Storage Rules Evaluator
@@ -303,6 +338,12 @@ class StorageRulesSimulator {
       return this.isStaff(ctx, usersState);
     }
 
+    if (path.startsWith('support/')) {
+      const parts = path.split('/');
+      const ownerUid = parts[1];
+      return ctx.auth !== null && (ctx.auth.uid === ownerUid || this.isStaff(ctx, usersState));
+    }
+
     return false;
   }
 
@@ -328,6 +369,12 @@ class StorageRulesSimulator {
       const parts = path.split('/');
       const targetUserId = parts[1];
       return ctx.auth !== null && ctx.auth.uid === targetUserId && isImage && fileSize <= 3 * 1024 * 1024;
+    }
+
+    if (path.startsWith('support/')) {
+      const parts = path.split('/');
+      const ownerUid = parts[1];
+      return ctx.auth !== null && ctx.auth.uid === ownerUid && isImage && fileSize <= 5 * 1024 * 1024;
     }
 
     if (path.startsWith('orders/') || path.startsWith('receipts/')) {
@@ -392,6 +439,16 @@ const mockState: FirestoreState = {
   },
   storeSettings: {
     'general': { minOrderAmount: 20, freeDeliveryThreshold: 300, deliveryFeeDefault: 20 }
+  },
+  supportTickets: {
+    'tkt_cust123': { id: 'tkt_cust123', userId: 'cust_123', status: 'replied' },
+    'tkt_cust456': { id: 'tkt_cust456', userId: 'cust_456', status: 'new' },
+    'tkt_closed': { id: 'tkt_closed', userId: 'cust_123', status: 'closed' }
+  },
+  internalNotes: {
+    'tkt_cust123': {
+      'note_1': { id: 'note_1', ticketId: 'tkt_cust123', authorUid: 'staff_emp', note: 'ملاحظة سرية للإدارة' }
+    }
   }
 };
 
@@ -510,6 +567,22 @@ assertTest('SEC-7.9', 'Attack: Suspended staff uploading image to packages/ is R
 assertTest('SEC-7.10', 'Attack: Staff uploading executable or script (malicious.php) is REJECTED', storageSim.canWrite(staffCtx, 'products/malicious.php', 1024, 'application/x-php', usersState) === false);
 assertTest('SEC-7.11', 'Attack: Staff uploading oversized file (> 5MB) to products is REJECTED', storageSim.canWrite(staffCtx, 'products/large.png', 6 * 1024 * 1024, 'image/png', usersState) === false);
 assertTest('SEC-7.12', 'Staff uploading valid package image (<= 5MB, image/webp) is ALLOWED', storageSim.canWrite(staffCtx, 'packages/pkg_bundle.webp', 1.5 * 1024 * 1024, 'image/webp', usersState) === true);
+
+// ----------------------------------------------------
+// SECTION 8: Support Tickets, Confidential Internal Notes & Attachments
+// ----------------------------------------------------
+console.log('\n--- SECTION 8: Support Tickets, Internal Notes & Support Storage Isolation ---');
+assertTest('SEC-8.1', 'Customer 1 CAN read their own support ticket (tkt_cust123) (ALLOWED)', sim.canReadTicket(customerCtx, 'tkt_cust123') === true);
+assertTest('SEC-8.2', 'Attack: Customer 1 CANNOT read Customer 2 support ticket (tkt_cust456) (REJECTED)', sim.canReadTicket(customerCtx, 'tkt_cust456') === false);
+assertTest('SEC-8.3', 'Attack: Guest CANNOT read any support ticket directly from Firestore (REJECTED)', sim.canReadTicket(guestCtx, 'tkt_cust123') === false);
+assertTest('SEC-8.4', 'Active Staff CAN read any customer support ticket (ALLOWED)', sim.canReadTicket(staffCtx, 'tkt_cust456') === true);
+assertTest('SEC-8.5', 'Customer CAN create a new support ticket bound to their uid with status "new" (ALLOWED)', sim.canCreateTicket(customerCtx, { id: 'tkt_new', userId: 'cust_123', status: 'new' }) === true);
+assertTest('SEC-8.6', 'Attack: Customer CANNOT forge ticket userId belonging to another user or pre-set status "closed" (REJECTED)', sim.canCreateTicket(customerCtx, { id: 'tkt_spoof', userId: 'cust_456', status: 'new' }) === false && sim.canCreateTicket(customerCtx, { id: 'tkt_bad_status', userId: 'cust_123', status: 'closed' }) === false);
+assertTest('SEC-8.7', 'Customer CAN append follow-up message on open ticket, CANNOT mutate emailNotificationStatus or update closed ticket (VERIFIED)', sim.canUpdateTicket(customerCtx, 'tkt_cust123', { messages: [], status: 'in_progress', updatedAt: '2026-11-23T00:00:00Z' }) === true && sim.canUpdateTicket(customerCtx, 'tkt_cust123', { emailNotificationStatus: 'sent' }) === false && sim.canUpdateTicket(customerCtx, 'tkt_closed', { messages: [] }) === false);
+assertTest('SEC-8.8', 'Attack: Customer CANNOT read confidential staff internalNotes subcollection (BLOCKED)', sim.canReadInternalNotes(customerCtx) === false);
+assertTest('SEC-8.9', 'Attack: Customer or Suspended Staff CANNOT write internalNotes (BLOCKED)', sim.canWriteInternalNote(customerCtx, 'cust_123') === false && sim.canWriteInternalNote(suspendedStaffCtx, 'staff_suspended') === false);
+assertTest('SEC-8.10', 'Active Staff CAN read and author own internalNotes (ALLOWED)', sim.canReadInternalNotes(staffCtx) === true && sim.canWriteInternalNote(staffCtx, 'staff_emp') === true && sim.canWriteInternalNote(staffCtx, 'admin_owner') === false);
+assertTest('SEC-8.11', 'Support Storage Scoping: Customer CAN upload & read own support attachment, CANNOT access other customer attachment, Staff CAN read (VERIFIED)', storageSim.canWrite(customerCtx, 'support/cust_123/issue.png', 512 * 1024, 'image/png', usersState) === true && storageSim.canRead(customerCtx, 'support/cust_123/issue.png', usersState) === true && storageSim.canRead(customerCtx, 'support/cust_456/issue.png', usersState) === false && storageSim.canRead(staffCtx, 'support/cust_456/issue.png', usersState) === true);
 
 console.log('\n================================================================');
 console.log(`🎯 AUDIT SUMMARY: Total Tests: ${passed + failed} | Passed: ${passed} | Failed: ${failed}`);

@@ -17,6 +17,7 @@ import { CartDrawer } from './components/cart/CartDrawer';
 import { CheckoutModal } from './components/checkout/CheckoutModal';
 import { OrderTrackingView } from './components/tracking/OrderTrackingView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
+import { SupportChatWidget } from './components/support/SupportChatWidget';
 import { UserAccountView } from './components/account/UserAccountView';
 import { AffiliatePortalView } from './components/affiliate/AffiliatePortalView';
 import { WishlistView } from './components/wishlist/WishlistView';
@@ -57,6 +58,8 @@ const MainAppContent: React.FC = () => {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
   const [adminCheckLoading, setAdminCheckLoading] = useState(false);
+  const [initialAdminTab, setInitialAdminTab] = useState<string | null>(null);
+  const [initialTicketId, setInitialTicketId] = useState<string | null>(null);
 
   // Navigate helper with strict guard for admin route
   const handleNavigate = (tab: string) => {
@@ -69,13 +72,17 @@ const MainAppContent: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Detect manual URL attempts to access admin (?tab=admin, #/admin, /admin)
+  // Detect manual URL attempts & deep-link support ticket URLs (?tab=admin&adminTab=support&ticketId=...)
   React.useEffect(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const tabParam = urlParams.get('tab');
+      const adminTabParam = urlParams.get('adminTab');
+      const ticketIdParam = urlParams.get('ticketId');
       const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
       const hashIsAdmin = window.location.hash.toLowerCase().includes('/admin');
+      if (adminTabParam) setInitialAdminTab(adminTabParam);
+      if (ticketIdParam) setInitialTicketId(ticketIdParam);
       if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
         setCurrentTab('admin');
       }
@@ -334,7 +341,7 @@ const MainAppContent: React.FC = () => {
           </div>
         );
       }
-      return <AdminDashboard />;
+      return <AdminDashboard initialAdminTab={initialAdminTab} initialTicketId={initialTicketId} />;
     }
 
     if (currentTab === 'about') {
@@ -496,6 +503,15 @@ const MainAppContent: React.FC = () => {
             {compareList.length}
           </span>
         </button>
+      )}
+
+      {/* Floating Smart AI Customer Service & Support Widget */}
+      {!loadingData && currentTab !== 'admin' && (
+        <SupportChatWidget
+          onOpenProductById={handleSelectProduct}
+          onOpenPackageById={handleSelectPackage}
+          onNavigate={handleNavigate}
+        />
       )}
 
     </div>

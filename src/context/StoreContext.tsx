@@ -58,7 +58,12 @@ import {
   Banner,
   BannerSliderSettings,
   FilterSettings,
-  BottomNavSettings
+  BottomNavSettings,
+  SupportSettings,
+  SupportTicket,
+  SupportTicketStatus,
+  SupportMessage,
+  SupportInternalNote
 } from '../types';
 import { 
   STORE_OCCASIONS,
@@ -70,7 +75,8 @@ import {
   INITIAL_BANNERS,
   DEFAULT_BANNER_SLIDER_SETTINGS,
   DEFAULT_FILTER_SETTINGS,
-  DEFAULT_BOTTOM_NAV_SETTINGS
+  DEFAULT_BOTTOM_NAV_SETTINGS,
+  DEFAULT_SUPPORT_SETTINGS
 } from '../lib/initialData';
 import { isValidMakkahDeliveryDate } from '../lib/dateUtils';
 import { isSafeNavigationUrl, sanitizeSlugId } from '../lib/urlSafety';
@@ -196,6 +202,8 @@ interface StoreContextType {
   visibleCategories: Category[];
   filterSettings: FilterSettings;
   bottomNavSettings: BottomNavSettings;
+  supportSettings: SupportSettings;
+  supportTickets: SupportTicket[];
   banners: Banner[];
   activeBanners: Banner[];
   settings: StoreSettings;
@@ -329,6 +337,14 @@ interface StoreContextType {
   uploadCategoryImage: (file: File) => Promise<string>;
   clearAllMockImages: () => Promise<{ productsCleaned: number; categoriesCleaned: number; bannersCleaned: number }>;
   resetToInitialData: () => Promise<void>;
+
+  // Customer Support & AI Assistant Management
+  updateSupportSettings: (next: SupportSettings) => Promise<void>;
+  updateSupportTicketStatus: (ticketId: string, status: SupportTicketStatus) => Promise<void>;
+  addSupportInternalNote: (ticketId: string, note: string) => Promise<void>;
+  deleteSupportInternalNote: (ticketId: string, noteId: string) => Promise<void>;
+  sendCustomerTicketFollowUp: (ticketId: string, message: string) => Promise<void>;
+  uploadSupportAttachment: (file: File) => Promise<string>;
 }
 
 const StoreContext = createContext<StoreContextType | null>(null);
@@ -365,6 +381,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_SETTINGS);
   const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [reviews, setReviews] = useState<ProductReview[]>(INITIAL_REVIEWS);
   const [affiliates, setAffiliates] = useState<AffiliateProfile[]>(INITIAL_AFFILIATES);
   const [payouts, setPayouts] = useState<PayoutRequest[]>(INITIAL_PAYOUTS);
@@ -595,12 +612,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 : DEFAULT_BOTTOM_NAV_SETTINGS.links
             };
 
+            const mergedSupportSettings: SupportSettings = {
+              ...DEFAULT_SUPPORT_SETTINGS,
+              ...(data.supportSettings || {}),
+              workingDayIndices:
+                Array.isArray(data.supportSettings?.workingDayIndices) && data.supportSettings.workingDayIndices.length > 0
+                  ? data.supportSettings.workingDayIndices
+                  : DEFAULT_SUPPORT_SETTINGS.workingDayIndices
+            };
+
             const mergedSettings: StoreSettings = {
               ...INITIAL_SETTINGS,
               ...data,
               announcementSettings,
               filterSettings: mergedFilterSettings,
-              bottomNavSettings: mergedBottomNavSettings
+              bottomNavSettings: mergedBottomNavSettings,
+              supportSettings: mergedSupportSettings
             };
 
             setSettings(mergedSettings);
@@ -856,6 +883,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : DEFAULT_BOTTOM_NAV_SETTINGS.links
   }), [settings.bottomNavSettings]);
 
+  const supportSettings: SupportSettings = React.useMemo(() => ({
+    ...DEFAULT_SUPPORT_SETTINGS,
+    ...(settings.supportSettings || {}),
+    supportEmail: settings.supportSettings?.supportEmail || settings.email || DEFAULT_SUPPORT_SETTINGS.supportEmail,
+    workingDayIndices:
+      Array.isArray(settings.supportSettings?.workingDayIndices) && settings.supportSettings.workingDayIndices.length > 0
+        ? settings.supportSettings.workingDayIndices
+        : DEFAULT_SUPPORT_SETTINGS.workingDayIndices
+  }), [settings.supportSettings, settings.email]);
+
   const visibleCategories = React.useMemo(() => {
     const hiddenSet = new Set(filterSettings.hiddenCategorySlugs || []);
     return [...categories]
@@ -905,6 +942,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setAllUsers(uList);
       }, (err) => console.warn('Staff users snapshot:', err));
       unsubs.push(unsubUsers);
+
+      // 5. Staff can view all support tickets
+      const ticketsRef = collection(db, 'supportTickets');
+      const unsubTickets = onSnapshot(ticketsRef, (querySnap) => {
+        const tList: SupportTicket[] = [];
+        querySnap.forEach((d) => tList.push({ ...d.data(), id: d.id } as SupportTicket));
+        tList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setSupportTickets(tList);
+      }, (err) => console.warn('Staff supportTickets snapshot:', err));
+      unsubs.push(unsubTickets);
     } else if (currentUser) {
       // Authenticated customer: listen ONLY to their own orders
       const userOrdersQuery = query(collection(db, 'orders'), where('userId', '==', currentUser.uid));
@@ -915,7 +962,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setOrders(ordList);
       }, (err) => console.warn('User orders snapshot:', err));
       unsubs.push(unsubUserOrders);
+
+      // Authenticated customer: listen ONLY to their own support tickets
+      const userTicketsQuery = query(collection(db, 'supportTickets'), where('userId', '==', currentUser.uid));
+      const unsubUserTickets = onSnapshot(userTicketsQuery, (querySnap) => {
+        const tList: SupportTicket[] = [];
+        querySnap.forEach((d) => tList.push({ ...d.data(), id: d.id } as SupportTicket));
+        tList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setSupportTickets(tList);
+      }, (err) => console.warn('User supportTickets snapshot:', err));
+      unsubs.push(unsubUserTickets);
     } else {
+      setSupportTickets([]);
       // Guest visitor: load their own saved orders from local storage
       try {
         const guestSaved = JSON.parse(localStorage.getItem('florafaten_my_orders') || '[]');
@@ -2508,6 +2566,161 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     console.warn('resetToInitialData is permanently disabled in production to protect real catalog data.');
   };
 
+  // ==========================================
+  // Customer Support & AI Assistant Management
+  // ==========================================
+  const updateSupportSettings = async (next: SupportSettings): Promise<void> => {
+    const newSettings: StoreSettings = {
+      ...settings,
+      supportSettings: next,
+      updatedAt: new Date().toISOString()
+    };
+    await saveSettings(newSettings);
+    setSettings(newSettings);
+  };
+
+  const updateSupportTicketStatus = async (ticketId: string, status: SupportTicketStatus): Promise<void> => {
+    if (!isStaff) {
+      throw new Error('غير مصرح لك بتعديل حالة التذكرة.');
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      await updateDoc(doc(db, 'supportTickets', ticketId), {
+        status,
+        updatedAt: nowIso,
+        closedAt: status === 'closed' ? nowIso : null
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
+      throw error;
+    }
+  };
+
+  const addSupportInternalNote = async (ticketId: string, note: string): Promise<void> => {
+    if (!isStaff || !currentUser) {
+      throw new Error('الملاحظات الداخلية متاحة لطاقم الإدارة فقط.');
+    }
+    const trimmed = note.trim();
+    if (!trimmed) return;
+    const noteId = `note_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const payload: SupportInternalNote = {
+      id: noteId,
+      ticketId,
+      authorUid: currentUser.uid,
+      authorName: userProfile?.displayName || currentUser.email || 'فريق الإدارة',
+      note: trimmed,
+      createdAt: new Date().toISOString()
+    };
+    try {
+      await setDoc(doc(db, 'supportTickets', ticketId, 'internalNotes', noteId), payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `supportTickets/${ticketId}/internalNotes/${noteId}`);
+      throw error;
+    }
+  };
+
+  const deleteSupportInternalNote = async (ticketId: string, noteId: string): Promise<void> => {
+    if (!isStaff) {
+      throw new Error('غير مصرح لك بحذف الملاحظات الداخلية.');
+    }
+    try {
+      await deleteDoc(doc(db, 'supportTickets', ticketId, 'internalNotes', noteId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `supportTickets/${ticketId}/internalNotes/${noteId}`);
+      throw error;
+    }
+  };
+
+  const sendCustomerTicketFollowUp = async (ticketId: string, message: string): Promise<void> => {
+    if (!currentUser) {
+      throw new Error('يرجى تسجيل الدخول لإرسال متابعة على التذكرة.');
+    }
+    const target = supportTickets.find((t) => t.id === ticketId);
+    if (!target || target.userId !== currentUser.uid) {
+      throw new Error('لم يتم العثور على التذكرة ضمن حسابك.');
+    }
+    if (target.status === 'closed') {
+      throw new Error('التذكرة مغلقة حالياً. يمكنك فتح تذكرة دعم جديدة.');
+    }
+    const trimmed = message.trim();
+    if (trimmed.length < 2) return;
+
+    const nowIso = new Date().toISOString();
+    const msg: SupportMessage = {
+      id: `msg_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
+      senderRole: 'customer',
+      senderName: userProfile?.displayName || target.customerName || 'العميل',
+      message: trimmed,
+      createdAt: nowIso
+    };
+
+    const nextStatus: SupportTicketStatus = target.status === 'replied' ? 'in_progress' : 'new';
+    await updateDoc(doc(db, 'supportTickets', ticketId), {
+      messages: [...(target.messages || []), msg],
+      status: nextStatus,
+      updatedAt: nowIso
+    });
+  };
+
+  const uploadSupportAttachment = async (file: File): Promise<string> => {
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedMimes.includes(file.type)) {
+      throw new Error('يرجى اختيار صورة بصيغة JPEG أو PNG أو WebP فقط.');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('حجم الصورة يجب ألا يتجاوز 5 ميجابايت.');
+    }
+
+    if (currentUser) {
+      try {
+        const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+        const safeExt = ['jpg', 'jpeg', 'png', 'webp'].includes(ext) ? ext : 'jpg';
+        const filePath = `support/${currentUser.uid}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${safeExt}`;
+        const fileRef = storageRef(storage, filePath);
+        const snap = await uploadBytes(fileRef, file, { contentType: file.type });
+        return await getDownloadURL(snap.ref);
+      } catch (storageErr) {
+        console.warn('Support attachment storage upload failed, falling back to compressed image:', storageErr);
+      }
+    }
+
+    // Guest or storage fallback: compress safely onto canvas so payload stays <= 500KB
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1100;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('تعذر معالجة الصورة في المتصفح.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          if (dataUrl.length > 620000) {
+            const smallerUrl = canvas.toDataURL('image/jpeg', 0.55);
+            if (smallerUrl.length > 650000) {
+              reject(new Error('الصورة كبيرة جداً حتى بعد الضغط. يرجى اختيار صورة أصغر.'));
+              return;
+            }
+            resolve(smallerUrl);
+          } else {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+        img.src = reader.result as string;
+      };
+      reader.onerror = () => reject(new Error('فشل قراءة الملف.'));
+      reader.readAsDataURL(file);
+    });
+  };
+
   return (
     <StoreContext.Provider value={{
       currentUser,
@@ -2538,6 +2751,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       visibleCategories,
       filterSettings,
       bottomNavSettings,
+      supportSettings,
+      supportTickets,
       banners,
       activeBanners,
       settings,
@@ -2618,7 +2833,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       uploadProductImage,
       uploadCategoryImage,
       clearAllMockImages,
-      resetToInitialData
+      resetToInitialData,
+      updateSupportSettings,
+      updateSupportTicketStatus,
+      addSupportInternalNote,
+      deleteSupportInternalNote,
+      sendCustomerTicketFollowUp,
+      uploadSupportAttachment
     }}>
       {children}
     </StoreContext.Provider>

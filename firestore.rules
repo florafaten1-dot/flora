@@ -65,6 +65,7 @@ service cloud.firestore {
         (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 10000)) &&
         (!('deliveryFeeDefault' in data) || (data.deliveryFeeDefault is number && data.deliveryFeeDefault >= 0 && data.deliveryFeeDefault <= 1000)) &&
         (!('freeDeliveryThreshold' in data) || (data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0 && data.freeDeliveryThreshold <= 50000)) &&
+        (!('supportSettings' in data) || data.supportSettings is map) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -257,6 +258,52 @@ service cloud.firestore {
         data.affiliateId is string && data.affiliateId.size() <= 128 &&
         data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
         data.status in ['pending', 'approved', 'paid', 'rejected'];
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'id', 'ticketNumber', 'customerName', 'customerEmail', 'customerPhone',
+          'issueType', 'subject', 'description', 'status', 'emailNotificationStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ticketNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+          'orderId', 'orderNumber', 'issueType', 'subject', 'description', 'attachmentUrl',
+          'status', 'messages', 'emailNotificationStatus', 'emailNotificationError',
+          'emailProvider', 'lastEmailSentAt', 'createdAt', 'updatedAt', 'closedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.ticketNumber is string && data.ticketNumber.size() >= 4 && data.ticketNumber.size() <= 40 &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 150 &&
+        data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 200 &&
+        data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 30 &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128)) &&
+        (!('orderNumber' in data) || data.orderNumber == null || (data.orderNumber is string && data.orderNumber.size() <= 64)) &&
+        data.issueType in ['order_issue', 'delivery_delay', 'product_issue', 'payment_issue', 'website_issue', 'other'] &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 5000 &&
+        (!('attachmentUrl' in data) || data.attachmentUrl == null || (data.attachmentUrl is string && data.attachmentUrl.size() <= 700000)) &&
+        data.status in ['new', 'in_progress', 'replied', 'closed'] &&
+        (!('messages' in data) || (data.messages is list && data.messages.size() <= 100 && (data.messages.size() == 0 || data.messages[0] is map))) &&
+        data.emailNotificationStatus in ['pending', 'sent', 'failed'] &&
+        (!('emailNotificationError' in data) || data.emailNotificationError == null || (data.emailNotificationError is string && data.emailNotificationError.size() <= 1000)) &&
+        (!('emailProvider' in data) || data.emailProvider == null || (data.emailProvider is string && data.emailProvider.size() <= 64)) &&
+        (!('lastEmailSentAt' in data) || data.lastEmailSentAt == null || (data.lastEmailSentAt is string && data.lastEmailSentAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('closedAt' in data) || data.closedAt == null || (data.closedAt is string && data.closedAt.size() <= 64));
+    }
+
+    function isValidSupportInternalNote(data) {
+      return data.keys().hasAll(['id', 'ticketId', 'authorUid', 'authorName', 'note', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ticketId', 'authorUid', 'authorName', 'note', 'createdAt']) &&
+        data.id is string && isValidId(data.id) &&
+        data.ticketId is string && isValidId(data.ticketId) &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 150 &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 3000 &&
+        data.createdAt is string && data.createdAt.size() <= 64;
     }
 
     // ==========================================
@@ -487,6 +534,54 @@ service cloud.firestore {
       allow get: if isValidId(transId) && (isStaff() || (isAuthenticated() && existing().affiliateId == request.auth.uid));
       allow list: if isStaff() || (isAuthenticated() && resource.data.affiliateId == request.auth.uid);
       allow create, update, delete: if isValidId(transId) && isStaff();
+    }
+
+    // ==========================================
+    // 13. Support Tickets & Confidential Staff Internal Notes
+    // ==========================================
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isStaff() || (isAuthenticated() && existing().userId == request.auth.uid)
+      );
+      allow list: if isStaff() || (
+        isAuthenticated() && resource.data.userId == request.auth.uid
+      );
+      allow create: if isValidId(ticketId) &&
+        isValidSupportTicket(incoming()) &&
+        incoming().id == ticketId &&
+        incoming().status == 'new' && (
+          (isAuthenticated() && incoming().userId == request.auth.uid) ||
+          (!isAuthenticated() && (!('userId' in incoming()) || incoming().userId == null))
+        );
+      allow update: if isValidId(ticketId) &&
+        isValidSupportTicket(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ticketNumber == existing().ticketNumber &&
+        incoming().createdAt == existing().createdAt && (
+          isStaff() || (
+            isAuthenticated() &&
+            existing().userId == request.auth.uid &&
+            existing().status != 'closed' &&
+            incoming().userId == existing().userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['messages', 'status', 'updatedAt']) &&
+            incoming().status in ['new', 'in_progress']
+          )
+        );
+      allow delete: if isValidId(ticketId) && isStaff();
+
+      // Strictly confidential internal staff notes — NEVER readable or writable by customers
+      match /internalNotes/{noteId} {
+        allow get, list: if isStaff();
+        allow create: if isValidId(ticketId) &&
+          isValidId(noteId) &&
+          isStaff() &&
+          isValidSupportInternalNote(incoming()) &&
+          incoming().id == noteId &&
+          incoming().ticketId == ticketId &&
+          incoming().authorUid == request.auth.uid &&
+          exists(/databases/$(database)/documents/supportTickets/$(ticketId));
+        allow update, delete: if isValidId(ticketId) && isValidId(noteId) && isStaff();
+      }
     }
   }
 }

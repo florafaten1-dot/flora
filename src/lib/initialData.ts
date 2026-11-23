@@ -10,7 +10,8 @@ import {
   OccasionInfo,
   OccasionType,
   FilterSettings,
-  BottomNavSettings
+  BottomNavSettings,
+  SupportSettings
 } from '../types';
 
 export const STORE_OCCASIONS: OccasionInfo[] = [
@@ -631,6 +632,24 @@ export const DEFAULT_BOTTOM_NAV_SETTINGS: BottomNavSettings = {
   ]
 };
 
+export const DEFAULT_SUPPORT_SETTINGS: SupportSettings = {
+  chatbotEnabled: true,
+  botName: 'مساعد Flora Faten الذكي 🌸',
+  botNameEn: 'Flora Faten Smart Assistant 🌸',
+  welcomeMessage: 'أهلاً بك في Flora Faten 🌸 كيف يمكننا مساعدتك اليوم؟',
+  welcomeMessageEn: 'Welcome to Flora Faten 🌸 How can we help you today?',
+  showSupportButton: true,
+  supportEmail: 'floraf.aten1@gmail.com',
+  deliveryScopeText: 'التوصيل إلى جميع أحياء مكة المكرمة',
+  workingDaysText: 'السبت إلى الخميس (من 9 صباحاً حتى 10 مساءً بتوقيت مكة المكرمة)',
+  workingDayIndices: [0, 1, 2, 3, 4, 6],
+  estimatedDeliveryMinDays: 2,
+  estimatedDeliveryMaxDays: 5,
+  paymentPolicyText: 'الدفع عند الاستلام فقط',
+  taxPolicyText: 'الأسعار تشمل ضريبة القيمة المضافة 15%',
+  extraKnowledgeNotes: ''
+};
+
 export const INITIAL_SETTINGS: StoreSettings = {
   storeName: 'Flora Faten | فلورا فاتن',
   storeNameEn: 'Flora Faten Boutique - Makkah',
@@ -659,6 +678,7 @@ export const INITIAL_SETTINGS: StoreSettings = {
   },
   filterSettings: DEFAULT_FILTER_SETTINGS,
   bottomNavSettings: DEFAULT_BOTTOM_NAV_SETTINGS,
+  supportSettings: DEFAULT_SUPPORT_SETTINGS,
   cities: [
     { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 15, active: true },
     { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 15, active: true },

@@ -334,8 +334,80 @@ export interface StoreSettings {
   bannerSliderSettings?: BannerSliderSettings;
   filterSettings?: FilterSettings;
   bottomNavSettings?: BottomNavSettings;
+  supportSettings?: SupportSettings;
   cities: CityOption[];
   updatedAt: string;
+}
+
+export interface SupportSettings {
+  chatbotEnabled: boolean;
+  botName: string;
+  botNameEn: string;
+  welcomeMessage: string;
+  welcomeMessageEn: string;
+  showSupportButton: boolean;
+  supportEmail: string;
+  deliveryScopeText: string;
+  workingDaysText: string;
+  workingDayIndices: number[]; // 0=Sun .. 6=Sat
+  estimatedDeliveryMinDays: number;
+  estimatedDeliveryMaxDays: number;
+  paymentPolicyText: string;
+  taxPolicyText: string;
+  extraKnowledgeNotes?: string;
+}
+
+export type SupportIssueType =
+  | 'order_issue'
+  | 'delivery_delay'
+  | 'product_issue'
+  | 'payment_issue'
+  | 'website_issue'
+  | 'other';
+
+export type SupportTicketStatus = 'new' | 'in_progress' | 'replied' | 'closed';
+
+export interface SupportMessage {
+  id: string;
+  senderRole: 'customer' | 'staff';
+  senderName: string;
+  message: string;
+  createdAt: string;
+  emailSent?: boolean;
+  emailError?: string;
+}
+
+export interface SupportInternalNote {
+  id: string;
+  ticketId: string;
+  authorUid: string;
+  authorName: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  ticketNumber: string;
+  userId?: string | null;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  orderId?: string;
+  orderNumber?: string;
+  issueType: SupportIssueType;
+  subject: string;
+  description: string;
+  attachmentUrl?: string;
+  status: SupportTicketStatus;
+  messages: SupportMessage[];
+  emailNotificationStatus: 'pending' | 'sent' | 'failed';
+  emailNotificationError?: string;
+  emailProvider?: string;
+  lastEmailSentAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string;
 }
 
 export type BannerLinkType = 'none' | 'category' | 'product' | 'page' | 'custom';

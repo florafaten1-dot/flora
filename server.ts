@@ -7,7 +7,19 @@ import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, getDoc, runTransaction } from 'firebase/firestore/lite';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants';
-import { isValidMakkahDeliveryDate } from './src/lib/dateUtils';
+import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils';
+import {
+  buildCustomerReplyEmail,
+  buildNewTicketAdminEmail,
+  createSupportTicketInFirestore,
+  getSupportTicketAsStaff,
+  handleSupportChat,
+  loadStoreSettingsAndSupport,
+  sendTransactionalEmail,
+  updateSupportTicketAsStaff,
+  verifyCustomerOrderOwnership
+} from './src/lib/serverSupport';
+import { SupportIssueType, SupportMessage, SupportTicket, SupportTicketStatus } from './src/types';
 import firebaseConfig from './firebase-applet-config.json';
 
 const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
@@ -21,7 +33,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 // ==========================================
 // Server-Side Cryptographic Firebase Auth Verification
@@ -748,6 +760,407 @@ app.post('/api/orders/create', async (req, res) => {
     return res.status(400).json({
       success: false,
       error: error.message || 'حدث خطأ أثناء معالجة الطلب.'
+    });
+  }
+});
+
+// ==========================================
+// Customer Service AI Assistant & Support Ticket Endpoints
+// ==========================================
+const ALLOWED_ISSUE_TYPES: SupportIssueType[] = [
+  'order_issue',
+  'delivery_delay',
+  'product_issue',
+  'payment_issue',
+  'website_issue',
+  'other'
+];
+
+function validateSupportAttachmentUrl(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error('صيغة المرفق غير صالحة.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 680000) {
+    throw new Error('حجم الصورة المرفقة كبير جداً (الحد الأقصى 650 كيلوبايت).');
+  }
+  if (/^https:\/\/(firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error('نوع المرفق غير مدعوم. يُسمح فقط بصور JPEG أو PNG أو WebP.');
+}
+
+function buildTrustedAdminTicketUrl(req: express.Request, ticketId: string): string {
+  const configuredOrigin = process.env.APP_URL?.trim();
+  let origin = 'http://localhost:3000';
+  if (configuredOrigin && /^https?:\/\/[a-zA-Z0-9.:-]+(\/.*)?$/i.test(configuredOrigin)) {
+    origin = configuredOrigin.replace(/\/+$/, '');
+  } else {
+    const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+    const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'http';
+    const hostHeader = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
+    if (/^[a-zA-Z0-9.:-]+$/.test(hostHeader)) {
+      origin = `${proto}://${hostHeader}`;
+    }
+  }
+  return `${origin}/?tab=admin&adminTab=support&ticketId=${encodeURIComponent(ticketId)}`;
+}
+
+// 1. Grounded Gemini AI Customer Service Chat
+app.post('/api/support/chat', async (req, res) => {
+  try {
+    const { message, history, language } = req.body || {};
+    if (typeof message !== 'string' || message.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'يرجى كتابة رسالتك قبل الإرسال.'
+      });
+    }
+    if (message.trim().length > 2000) {
+      return res.status(400).json({
+        success: false,
+        error: 'الرسالة طويلة جداً (الحد الأقصى 2000 حرف).'
+      });
+    }
+
+    const token = extractBearerToken(req);
+    let authUser: { uid: string; email?: string; idToken: string } | null = null;
+    if (token) {
+      try {
+        const decoded = await verifyFirebaseIdToken(token);
+        authUser = { uid: decoded.uid, email: decoded.email, idToken: token };
+      } catch {
+        return res.status(401).json({
+          success: false,
+          error: 'جلسة الدخول غير صالحة أو منتهية. يرجى إعادة تسجيل الدخول.'
+        });
+      }
+    }
+
+    const safeHistory = Array.isArray(history)
+      ? history
+          .filter(
+            (h: any) =>
+              h &&
+              (h.role === 'user' || h.role === 'model') &&
+              typeof h.text === 'string' &&
+              h.text.trim().length > 0
+          )
+          .slice(-10)
+          .map((h: any) => ({ role: h.role as 'user' | 'model', text: h.text }))
+      : [];
+
+    const result = await handleSupportChat({
+      db,
+      message: message.trim(),
+      history: safeHistory,
+      language: language === 'en' ? 'en' : 'ar',
+      authUser
+    });
+
+    return res.status(200).json(result);
+  } catch (error: any) {
+    const msg = error?.message || 'تعذر الاتصال بالمساعد الذكي حالياً.';
+    const explicitStatus = typeof error?.statusCode === 'number' ? error.statusCode : null;
+    const isUnavailable = explicitStatus === 503 || msg.includes('GEMINI_API_KEY') || msg.includes('متوقف مؤقتاً');
+    const httpStatus = explicitStatus || (isUnavailable ? 503 : 500);
+    return res.status(httpStatus).json({
+      success: false,
+      error: msg
+    });
+  }
+});
+
+// 2. Create Support Ticket + Send Server-Side Admin Email Notification
+app.post('/api/support/tickets', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+    const customerEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
+    const rawPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
+    const issueType: SupportIssueType = ALLOWED_ISSUE_TYPES.includes(body.issueType)
+      ? body.issueType
+      : 'other';
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+    const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const orderNumber = typeof body.orderNumber === 'string' && body.orderNumber.trim()
+      ? body.orderNumber.trim().slice(0, 64)
+      : undefined;
+
+    if (customerName.length < 2 || customerName.length > 150) {
+      return res.status(400).json({ success: false, error: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) || customerEmail.length > 200) {
+      return res.status(400).json({ success: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+    }
+
+    const saudiPhoneCheck = validateAndFormatSaudiPhone(rawPhone);
+    const cleanedIntlPhone = rawPhone.replace(/[\s\-()]/g, '');
+    const customerPhone = saudiPhoneCheck.isValid
+      ? saudiPhoneCheck.formatted
+      : /^\+?[0-9]{8,20}$/.test(cleanedIntlPhone)
+        ? cleanedIntlPhone
+        : '';
+    if (!customerPhone) {
+      return res.status(400).json({
+        success: false,
+        error: saudiPhoneCheck.error || 'يرجى إدخال رقم جوال صحيح.'
+      });
+    }
+
+    if (subject.length < 2 || subject.length > 200) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة عنوان واضح للمشكلة.' });
+    }
+    if (description.length < 5 || description.length > 5000) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة تفاصيل المشكلة (5 أحرف على الأقل).' });
+    }
+
+    let attachmentUrl: string | undefined;
+    try {
+      attachmentUrl = validateSupportAttachmentUrl(body.attachmentUrl);
+    } catch (attachErr: any) {
+      return res.status(400).json({ success: false, error: attachErr.message });
+    }
+
+    // Verify optional Firebase ID Token & resolve verified order ownership (never leak unowned orders)
+    const token = extractBearerToken(req);
+    let verifiedUid: string | null = null;
+    if (token) {
+      try {
+        const decoded = await verifyFirebaseIdToken(token);
+        verifiedUid = decoded.uid;
+      } catch {
+        return res.status(401).json({
+          success: false,
+          error: 'جلسة الدخول غير صالحة أو منتهية. يرجى إعادة تسجيل الدخول.'
+        });
+      }
+    }
+
+    let linkedOrderId: string | undefined;
+    if (orderNumber && verifiedUid && token) {
+      const ownedOrder = await verifyCustomerOrderOwnership(orderNumber, token, verifiedUid);
+      if (ownedOrder) {
+        linkedOrderId = ownedOrder.id;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const nowDate = new Date();
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const yyyyMM = `${nowDate.getFullYear()}${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+    const ticketId = `tkt_${Date.now()}_${randomSuffix}`;
+    const ticketNumber = `TKT-${yyyyMM}-${randomSuffix}`;
+
+    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const adminRecipientEmail = supportSettings.supportEmail || 'floraf.aten1@gmail.com';
+    const adminTicketUrl = buildTrustedAdminTicketUrl(req, ticketId);
+
+    const ticket: SupportTicket = {
+      id: ticketId,
+      ticketNumber,
+      userId: verifiedUid || null,
+      customerName,
+      customerEmail,
+      customerPhone,
+      ...(linkedOrderId ? { orderId: linkedOrderId } : {}),
+      ...(orderNumber ? { orderNumber } : {}),
+      issueType,
+      subject,
+      description,
+      ...(attachmentUrl ? { attachmentUrl } : {}),
+      status: 'new',
+      messages: [],
+      emailNotificationStatus: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const emailContent = buildNewTicketAdminEmail(ticket, adminTicketUrl);
+    const emailResult = await sendTransactionalEmail({
+      to: adminRecipientEmail,
+      replyTo: customerEmail,
+      subject: emailContent.subject,
+      html: emailContent.html,
+      text: emailContent.text
+    });
+
+    ticket.emailNotificationStatus = emailResult.sent ? 'sent' : 'failed';
+    ticket.emailProvider = emailResult.provider;
+    if (emailResult.sentAt) {
+      ticket.lastEmailSentAt = emailResult.sentAt;
+    } else if (emailResult.error) {
+      ticket.emailNotificationError = emailResult.error.slice(0, 1000);
+    }
+
+    await createSupportTicketInFirestore(ticket, verifiedUid && token ? token : null);
+
+    return res.status(200).json({
+      success: true,
+      ticket
+    });
+  } catch (error: any) {
+    console.error('Support ticket creation error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'حدث خطأ أثناء حفظ تذكرة الدعم الفني.'
+    });
+  }
+});
+
+// 3. Staff Reply to Support Ticket + Customer Email Notification (Staff Only)
+app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
+  try {
+    const ticketId = req.params.ticketId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ success: false, error: 'معرّف التذكرة غير صالح.' });
+    }
+
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.' });
+    }
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      return res.status(403).json({ success: false, error: 'هذا الحساب لا يملك صلاحيات الرد على تذاكر الدعم.' });
+    }
+
+    const replyMessage = typeof req.body?.replyMessage === 'string' ? req.body.replyMessage.trim() : '';
+    if (replyMessage.length < 2 || replyMessage.length > 3000) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة نص الرد (حرفين على الأقل).' });
+    }
+
+    const nextStatusRaw = req.body?.nextStatus;
+    const allowedNextStatuses: SupportTicketStatus[] = ['in_progress', 'replied', 'closed'];
+    const nextStatus: SupportTicketStatus = allowedNextStatuses.includes(nextStatusRaw) ? nextStatusRaw : 'replied';
+
+    const existingTicket = await getSupportTicketAsStaff(ticketId, token);
+    if (!existingTicket) {
+      return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
+    }
+
+    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const staffName =
+      typeof req.body?.staffName === 'string' && req.body.staffName.trim()
+        ? req.body.staffName.trim().slice(0, 120)
+        : staffAuth.email || 'فريق خدمة عملاء Flora Faten';
+
+    const emailContent = buildCustomerReplyEmail({
+      ticket: existingTicket,
+      replyMessage,
+      staffName
+    });
+
+    const emailResult = await sendTransactionalEmail({
+      to: existingTicket.customerEmail,
+      replyTo: supportSettings.supportEmail || undefined,
+      subject: emailContent.subject,
+      html: emailContent.html,
+      text: emailContent.text
+    });
+
+    const nowIso = new Date().toISOString();
+    const newMessage: SupportMessage = {
+      id: `msg_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
+      senderRole: 'staff',
+      senderName: staffName,
+      message: replyMessage,
+      createdAt: nowIso,
+      emailSent: emailResult.sent,
+      ...(emailResult.error ? { emailError: emailResult.error.slice(0, 500) } : {})
+    };
+
+    const updatedMessages = [...(Array.isArray(existingTicket.messages) ? existingTicket.messages : []), newMessage];
+    const updatedTicket = await updateSupportTicketAsStaff(
+      ticketId,
+      {
+        messages: updatedMessages,
+        status: nextStatus,
+        updatedAt: nowIso,
+        closedAt: nextStatus === 'closed' ? nowIso : null
+      } as Partial<SupportTicket>,
+      token
+    );
+
+    return res.status(200).json({
+      success: true,
+      ticket: updatedTicket,
+      emailSent: emailResult.sent,
+      emailError: emailResult.error || null
+    });
+  } catch (error: any) {
+    console.error('Support ticket reply error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'حدث خطأ أثناء إرسال الرد.'
+    });
+  }
+});
+
+// 4. Resend Admin Email Notification for a Support Ticket (Staff Only)
+app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
+  try {
+    const ticketId = req.params.ticketId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ success: false, error: 'معرّف التذكرة غير صالح.' });
+    }
+
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.' });
+    }
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      return res.status(403).json({ success: false, error: 'هذا الحساب لا يملك صلاحيات إعادة إرسال الإشعارات.' });
+    }
+
+    const existingTicket = await getSupportTicketAsStaff(ticketId, token);
+    if (!existingTicket) {
+      return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
+    }
+
+    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const adminRecipientEmail = supportSettings.supportEmail || 'floraf.aten1@gmail.com';
+    const adminTicketUrl = buildTrustedAdminTicketUrl(req, ticketId);
+
+    const emailContent = buildNewTicketAdminEmail(existingTicket, adminTicketUrl);
+    const emailResult = await sendTransactionalEmail({
+      to: adminRecipientEmail,
+      replyTo: existingTicket.customerEmail,
+      subject: emailContent.subject,
+      html: emailContent.html,
+      text: emailContent.text
+    });
+
+    const nowIso = new Date().toISOString();
+    const updatedTicket = await updateSupportTicketAsStaff(
+      ticketId,
+      {
+        emailNotificationStatus: emailResult.sent ? 'sent' : 'failed',
+        emailNotificationError: emailResult.sent ? null : (emailResult.error || 'فشل الإرسال').slice(0, 1000),
+        emailProvider: emailResult.provider,
+        ...(emailResult.sentAt ? { lastEmailSentAt: emailResult.sentAt } : {}),
+        updatedAt: nowIso
+      } as Partial<SupportTicket>,
+      token
+    );
+
+    return res.status(200).json({
+      success: true,
+      ticket: updatedTicket,
+      emailSent: emailResult.sent,
+      emailError: emailResult.error || null
+    });
+  } catch (error: any) {
+    console.error('Support ticket resend email error:', error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'حدث خطأ أثناء إعادة إرسال إشعار البريد.'
     });
   }
 });
