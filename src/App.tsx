@@ -108,18 +108,25 @@ const MainAppContent: React.FC = () => {
     } catch (e) {}
   }, []);
 
-  // Verify admin access against backend token/Firestore when viewing admin tab
+  const adminTabEntryVerifiedRef = React.useRef(false);
+
+  // Verify admin access against backend token/Firestore when entering admin tab
   React.useEffect(() => {
+    if (currentTab !== 'admin') {
+      adminTabEntryVerifiedRef.current = false;
+      return;
+    }
+
     let active = true;
     if (
-      currentTab === 'admin' &&
       isStaff &&
       !serverStaffVerified &&
       !adminVerifyLoading &&
-      adminVerifyError === null
+      !adminTabEntryVerifiedRef.current
     ) {
+      adminTabEntryVerifiedRef.current = true;
       setAdminCheckLoading(true);
-      verifyAdminAccess().finally(() => {
+      verifyAdminAccess(adminVerifyError !== null).finally(() => {
         if (active) setAdminCheckLoading(false);
       });
     }

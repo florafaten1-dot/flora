@@ -833,10 +833,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const requestVerify = async (idToken: string) =>
         fetch('/api/admin/verify', {
           method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
           headers: {
             'Content-Type': 'application/json',
+            Accept: 'application/json',
             Authorization: `Bearer ${idToken}`
-          }
+          },
+          body: JSON.stringify({})
         });
 
       let idToken = await currentUser.getIdToken(forceTokenRefresh);
@@ -848,13 +852,65 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         res = await requestVerify(idToken);
       }
 
-      const data = await res.json().catch(() => ({}));
+      // If upstream returned transient 502/503/504 (e.g. warmup or brief upstream hiccup), retry once
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        res = await requestVerify(idToken);
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const rawText = await res.text().catch(() => '');
+      let data: Record<string, any> | null = null;
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === 'object') {
+            data = parsed;
+          }
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok) {
         setServerStaffVerified(false);
+        const serverErrorMsg = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+
+        console.warn('[AdminVerify] Failed HTTP response', {
+          status: res.status,
+          contentType,
+          redirected: res.redirected,
+          hasJsonBody: Boolean(data),
+          code: data?.code || null
+        });
+
+        if (serverErrorMsg) {
+          setAdminVerifyError(serverErrorMsg);
+        } else if (res.status === 403) {
+          setAdminVerifyError(
+            'رفض الخادم أو وسيط المعاينة طلب التحقق من الصلاحيات (HTTP 403). تأكد من أن الحساب مضاف كموظف/مدير في قاعدة البيانات أو أعد تسجيل الدخول.'
+          );
+        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+          setAdminVerifyError(
+            `خدمة التحقق أو قاعدة البيانات غير متاحة مؤقتاً (HTTP ${res.status}). يرجى إعادة المحاولة بعد لحظات.`
+          );
+        } else if (res.status === 500) {
+          setAdminVerifyError('حدث خطأ داخلي في خادم التحقق من الصلاحيات (HTTP 500).');
+        } else {
+          setAdminVerifyError(`تعذر التحقق من صلاحيات الإدارة على الخادم (HTTP ${res.status}).`);
+        }
+        return false;
+      }
+
+      if (!data) {
+        setServerStaffVerified(false);
+        console.warn('[AdminVerify] Expected JSON but received non-JSON 200 response', {
+          status: res.status,
+          contentType,
+          redirected: res.redirected
+        });
         setAdminVerifyError(
-          typeof data?.error === 'string' && data.error
-            ? data.error
-            : 'تعذر التحقق من صلاحيات الإدارة على الخادم.'
+          'تم اعتراض طلب التحقق بواسطة بوابة الجلسة في المتصفح (استجابة HTML بدلاً من JSON). يرجى تحديث الصفحة والسماح بملفات تعريف الارتباط ثم المحاولة مجدداً.'
         );
         return false;
       }
@@ -869,7 +925,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
       return verified;
-    } catch {
+    } catch (err) {
+      console.warn('[AdminVerify] Network/fetch error', err);
       setServerStaffVerified(false);
       setAdminVerifyError('تعذر الاتصال بخادم التحقق من الصلاحيات، يرجى إعادة المحاولة.');
       return false;

@@ -65,15 +65,41 @@ function getTrustedNowSec(): number {
   return Math.floor(effectiveMs / 1000);
 }
 
+class TokenVerificationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TokenVerificationError';
+  }
+}
+
+class UpstreamServiceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UpstreamServiceError';
+  }
+}
+
 async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
   if (!forceRefresh && now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
 
-  const response = await fetch(FIREBASE_CERTS_URL);
+  let response: Response;
+  try {
+    response = await fetch(FIREBASE_CERTS_URL, {
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch (err: any) {
+    throw new UpstreamServiceError(
+      `تعذر الاتصال بخدمة شهادات التحقق من Google: ${err?.message || 'network error'}`
+    );
+  }
+
   if (!response.ok) {
-    throw new Error('Failed to fetch Google public certificates for ID token verification.');
+    throw new UpstreamServiceError(
+      `فشل جلب شهادات التحقق العامة من Google (HTTP ${response.status}).`
+    );
   }
 
   updateGoogleClockOffsetFromResponse(response);
@@ -103,20 +129,26 @@ interface VerifiedFirebaseToken {
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
   if (!idToken || typeof idToken !== 'string') {
-    throw new Error('Missing Firebase ID token.');
+    throw new TokenVerificationError('Missing Firebase ID token.');
   }
 
   const parts = idToken.split('.');
   if (parts.length !== 3) {
-    throw new Error('Malformed Firebase ID token.');
+    throw new TokenVerificationError('Malformed Firebase ID token.');
   }
 
   const [headerB64, payloadB64, signatureB64] = parts;
-  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
-  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
+    payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
+  } catch {
+    throw new TokenVerificationError('Malformed Firebase ID token payload.');
+  }
 
   if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Unsupported Firebase ID token algorithm.');
+    throw new TokenVerificationError('Unsupported Firebase ID token algorithm.');
   }
 
   let certs = await getFirebasePublicCerts(false);
@@ -127,7 +159,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     certPem = certs[header.kid];
   }
   if (!certPem) {
-    throw new Error('Firebase ID token signing key is unknown or expired.');
+    throw new TokenVerificationError('Firebase ID token signing key is unknown or expired.');
   }
 
   const verifier = crypto.createVerify('RSA-SHA256');
@@ -136,17 +168,17 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
 
   const signatureValid = verifier.verify(certPem, decodeBase64Url(signatureB64));
   if (!signatureValid) {
-    throw new Error('Invalid Firebase ID token signature.');
+    throw new TokenVerificationError('Invalid Firebase ID token signature.');
   }
 
   const projectId = firebaseConfig.projectId;
   const expectedIssuer = `https://securetoken.google.com/${projectId}`;
 
   if (payload.aud !== projectId) {
-    throw new Error('Firebase ID token audience mismatch.');
+    throw new TokenVerificationError('Firebase ID token audience mismatch.');
   }
   if (payload.iss !== expectedIssuer) {
-    throw new Error('Firebase ID token issuer mismatch.');
+    throw new TokenVerificationError('Firebase ID token issuer mismatch.');
   }
 
   let nowSec = getTrustedNowSec();
@@ -162,13 +194,13 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
   }
 
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Firebase ID token has expired.');
+    throw new TokenVerificationError('Firebase ID token has expired.');
   }
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
-    throw new Error('Firebase ID token issued-at timestamp is invalid.');
+    throw new TokenVerificationError('Firebase ID token issued-at timestamp is invalid.');
   }
   if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
-    throw new Error('Firebase ID token subject (uid) is missing.');
+    throw new TokenVerificationError('Firebase ID token subject (uid) is missing.');
   }
 
   const claimRole =
@@ -205,17 +237,34 @@ async function fetchUserProfileWithToken(
     projectId
   )}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
 
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${idToken}` }
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch (err: any) {
+    throw new UpstreamServiceError(
+      `تعذر الاتصال بقاعدة بيانات Firestore للتحقق من الصلاحيات: ${err?.message || 'network error'}`
+    );
+  }
 
   if (res.status === 404) {
     return null;
   }
 
+  if (res.status === 401) {
+    throw new TokenVerificationError('جلسة Firebase Auth مرفوضة أو منتهية لدى Firestore (401).');
+  }
+
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Firestore user profile lookup failed (${res.status}): ${errText.slice(0, 200)}`);
+    throw new UpstreamServiceError(
+      `Firestore user profile lookup failed (${res.status}): ${errText.slice(0, 200)}`
+    );
   }
 
   const docJson = (await res.json()) as {
@@ -226,14 +275,14 @@ async function fetchUserProfileWithToken(
   };
 
   return {
-    role: docJson.fields?.role?.stringValue,
-    status: docJson.fields?.status?.stringValue
+    role: docJson.fields?.role?.stringValue?.trim().toLowerCase(),
+    status: docJson.fields?.status?.stringValue?.trim().toLowerCase()
   };
 }
 
 async function verifyStaffAuthorization(
   idToken: string
-): Promise<{ authorized: boolean; uid: string; email?: string; role: string }> {
+): Promise<{ authorized: boolean; uid: string; email?: string; role: string; source: string }> {
   const decoded = await verifyFirebaseIdToken(idToken);
 
   if (
@@ -245,7 +294,8 @@ async function verifyStaffAuthorization(
       authorized: true,
       uid: decoded.uid,
       email: decoded.email,
-      role: 'owner'
+      role: 'owner',
+      source: 'super_admin_email'
     };
   }
 
@@ -257,7 +307,8 @@ async function verifyStaffAuthorization(
       authorized: false,
       uid: decoded.uid,
       email: decoded.email,
-      role: profile?.role || 'customer'
+      role: profile?.role || 'customer',
+      source: 'suspended_profile'
     };
   }
 
@@ -272,7 +323,8 @@ async function verifyStaffAuthorization(
     authorized: isValidStaffRole,
     uid: decoded.uid,
     email: decoded.email,
-    role
+    role,
+    source: profile ? 'firestore_user_doc' : decoded.claimRole ? 'custom_claim' : 'no_profile'
   };
 }
 
@@ -286,37 +338,69 @@ app.post('/api/admin/verify', async (req, res) => {
   try {
     const token = extractBearerToken(req);
     if (!token) {
+      console.warn('[POST /api/admin/verify] 401 missing bearer token');
       return res.status(401).json({
         success: false,
         authorized: false,
+        code: 'MISSING_TOKEN',
         error: 'يرجى تسجيل الدخول بحساب مصرح له.'
       });
     }
 
     const result = await verifyStaffAuthorization(token);
     if (!result.authorized) {
+      console.warn(
+        `[POST /api/admin/verify] 403 not staff uid=${result.uid.slice(0, 8)}... role=${result.role} source=${result.source}`
+      );
       return res.status(403).json({
         success: false,
         authorized: false,
+        code: 'FORBIDDEN_NOT_STAFF',
         role: result.role,
         error: 'عذراً، هذا الحساب لا يملك صلاحيات الوصول إلى لوحة التحكم الإدارية.'
       });
     }
 
+    console.info(
+      `[POST /api/admin/verify] 200 authorized uid=${result.uid.slice(0, 8)}... role=${result.role} source=${result.source}`
+    );
     return res.status(200).json({
       success: true,
       authorized: true,
       uid: result.uid,
       email: result.email,
-      role: result.role
+      role: result.role,
+      source: result.source
     });
   } catch (error: any) {
     const msg = error?.message || 'فشل التحقق من الجلسة.';
-    const isUpstreamLookupFailure = msg.includes('Firestore user profile lookup failed');
-    return res.status(isUpstreamLookupFailure ? 503 : 401).json({
+    if (error instanceof TokenVerificationError) {
+      console.warn(`[POST /api/admin/verify] 401 token error: ${msg}`);
+      return res.status(401).json({
+        success: false,
+        authorized: false,
+        code: 'INVALID_TOKEN',
+        error: msg
+      });
+    }
+    if (
+      error instanceof UpstreamServiceError ||
+      msg.includes('Firestore user profile lookup failed')
+    ) {
+      console.error(`[POST /api/admin/verify] 503 upstream error: ${msg}`);
+      return res.status(503).json({
+        success: false,
+        authorized: false,
+        code: 'UPSTREAM_UNAVAILABLE',
+        error: msg
+      });
+    }
+    console.error(`[POST /api/admin/verify] 500 internal error: ${msg}`);
+    return res.status(500).json({
       success: false,
       authorized: false,
-      error: msg
+      code: 'INTERNAL_ERROR',
+      error: 'حدث خطأ داخلي أثناء التحقق من صلاحيات الإدارة على الخادم.'
     });
   }
 });
