@@ -48,6 +48,7 @@ const FIREBASE_CERTS_URL =
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
 let googleClockOffsetMs = 0;
+let inFlightCertsPromise: Promise<Record<string, string>> | null = null;
 
 function updateGoogleClockOffsetFromResponse(response: Response) {
   const dateHeader = response.headers.get('date');
@@ -85,32 +86,47 @@ async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<stri
     return cachedCerts;
   }
 
-  let response: Response;
+  if (inFlightCertsPromise && !forceRefresh) {
+    return inFlightCertsPromise;
+  }
+
+  const fetchTask = (async () => {
+    let response: Response;
+    try {
+      response = await fetch(FIREBASE_CERTS_URL, {
+        signal: AbortSignal.timeout(8000)
+      });
+    } catch (err: any) {
+      throw new UpstreamServiceError(
+        `تعذر الاتصال بخدمة شهادات التحقق من Google: ${err?.message || 'network error'}`
+      );
+    }
+
+    if (!response.ok) {
+      throw new UpstreamServiceError(
+        `فشل جلب شهادات التحقق العامة من Google (HTTP ${response.status}).`
+      );
+    }
+
+    updateGoogleClockOffsetFromResponse(response);
+
+    const cacheControl = response.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+    const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+
+    cachedCerts = (await response.json()) as Record<string, string>;
+    certsExpiresAt = Date.now() + maxAgeSec * 1000;
+    return cachedCerts;
+  })();
+
+  inFlightCertsPromise = fetchTask;
   try {
-    response = await fetch(FIREBASE_CERTS_URL, {
-      signal: AbortSignal.timeout(8000)
-    });
-  } catch (err: any) {
-    throw new UpstreamServiceError(
-      `تعذر الاتصال بخدمة شهادات التحقق من Google: ${err?.message || 'network error'}`
-    );
+    return await fetchTask;
+  } finally {
+    if (inFlightCertsPromise === fetchTask) {
+      inFlightCertsPromise = null;
+    }
   }
-
-  if (!response.ok) {
-    throw new UpstreamServiceError(
-      `فشل جلب شهادات التحقق العامة من Google (HTTP ${response.status}).`
-    );
-  }
-
-  updateGoogleClockOffsetFromResponse(response);
-
-  const cacheControl = response.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-
-  cachedCerts = (await response.json()) as Record<string, string>;
-  certsExpiresAt = now + maxAgeSec * 1000;
-  return cachedCerts;
 }
 
 function decodeBase64Url(input: string): Buffer {
@@ -1405,6 +1421,11 @@ async function startServer() {
       return res.sendFile(distIndexPath);
     });
   }
+
+  // Pre-warm Google public signing keys & clock offset before first login verification
+  getFirebasePublicCerts(false).catch((err) => {
+    console.warn('Pre-warming Firebase public certs deferred:', err?.message || err);
+  });
 
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);

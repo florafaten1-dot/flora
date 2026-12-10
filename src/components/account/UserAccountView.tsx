@@ -37,6 +37,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     isOwner,
     isAdmin, 
     isStaff, 
+    adminVerifyLoading,
     isAffiliate,
     loginWithGoogle, 
     loginWithEmail,
@@ -95,6 +96,9 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     if (code.includes('weak-password')) return 'كلمة المرور ضعيفة، يجب أن تتكون من 6 خانات على الأقل.';
     if (code.includes('popup-closed-by-user')) return 'تم إلغاء تسجيل الدخول عبر Google قبل إكماله.';
     if (code.includes('popup-blocked')) return 'تم حظر النافذة المنبثقة من قبل المتصفح، يرجى السماح بها أو الدخول بالبريد.';
+    if (code.includes('unauthorized-domain')) {
+      return 'النطاق الحالي غير مضاف في قائمة النطاقات المعتمدة داخل Firebase Authentication (Authorized Domains).';
+    }
     if (code.includes('network-request-failed')) return 'تعذر الاتصال بالشبكة، يرجى التحقق من اتصالك بالإنترنت.';
     return err.message || 'حدث خطأ أثناء المصادقة، يرجى المحاولة لاحقاً.';
   };
@@ -289,7 +293,12 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap justify-center">
+                {isOwner && adminVerifyLoading && (
+                  <span className="text-[11px] font-bold text-[#AD647D] bg-[#FFF0F4] border border-[#F8DDE6] px-3 py-1.5 rounded-xl">
+                    جاري التوجيه التلقائي إلى لوحة التحكم...
+                  </span>
+                )}
                 {isStaff && (
                   <button
                     onClick={() => onNavigate('admin')}

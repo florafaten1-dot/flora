@@ -2,6 +2,9 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { 
   getAuth, 
   GoogleAuthProvider, 
+  browserLocalPersistence,
+  browserSessionPersistence,
+  setPersistence,
   signInWithPopup, 
   signOut,
   signInWithEmailAndPassword,
@@ -59,7 +62,18 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export const storage = getStorage(app);
 
+// Explicitly persist Firebase Auth sessions in browserLocalPersistence (IndexedDB/localStorage)
+export const authPersistenceReady: Promise<void> =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch((err) => {
+        console.warn('Firebase auth persistence setup warning:', err);
+      })
+    : Promise.resolve();
+
 export {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  setPersistence,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,

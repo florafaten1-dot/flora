@@ -50,7 +50,9 @@ import {
   Compass,
   LifeBuoy,
   QrCode,
-  Globe
+  Globe,
+  LogOut,
+  Store
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
@@ -80,11 +82,13 @@ import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 interface AdminDashboardProps {
   initialAdminTab?: string | null;
   initialTicketId?: string | null;
+  onNavigate?: (tab: string) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   initialAdminTab,
-  initialTicketId
+  initialTicketId,
+  onNavigate
 }) => {
   const { 
     orders, 
@@ -109,6 +113,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     resetToInitialData,
     currentUser,
     isOwner,
+    logout,
     allUsers,
     updateUserRole,
     affiliates,
@@ -554,6 +559,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">تهيئة الكتالوج</span>
+          </button>
+
+          {onNavigate && (
+            <button
+              type="button"
+              data-testid="admin-view-store-button"
+              onClick={() => onNavigate('home')}
+              className="py-2.5 px-3.5 bg-white/20 hover:bg-white/30 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              title="الانتقال لمعاينة واجهة المتجر"
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>عرض المتجر</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="admin-logout-button"
+            onClick={() => {
+              void logout();
+            }}
+            className="py-2.5 px-3.5 bg-[#2D141E]/85 hover:bg-[#2D141E] text-white border border-white/25 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="تسجيل الخروج والعودة إلى واجهة المتجر"
+          >
+            <LogOut className="w-3.5 h-3.5 text-[#FFE680]" />
+            <span>تسجيل الخروج</span>
           </button>
         </div>
       </div>

@@ -859,6 +859,39 @@ assert(
   '15.6 Floating SupportChatWidget, Compare button, and Footer clear FixedBottomNav without overlapping'
 );
 
+const firebaseTsContent = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf-8');
+const adminDashboardContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/AdminDashboard.tsx'), 'utf-8');
+
+assert(
+  firebaseTsContent.includes('browserLocalPersistence') &&
+  firebaseTsContent.includes('setPersistence(auth, browserLocalPersistence)') &&
+  firebaseTsContent.includes('authPersistenceReady') &&
+  storeContextContent.includes('await authPersistenceReady') &&
+  storeContextContent.includes('setPersistence(\n        auth,\n        rememberMe ? browserLocalPersistence : browserSessionPersistence'),
+  '15.7 Firebase Auth enforces official browserLocalPersistence across sessions and respects rememberMe persistence'
+);
+
+assert(
+  storeContextContent.includes('profileSyncInFlightRef') &&
+  storeContextContent.includes('inFlightVerifyRef') &&
+  storeContextContent.includes('lastVerifiedUidRef') &&
+  storeContextContent.includes('if (isSuperEmail)') &&
+  serverTsContent.includes('inFlightCertsPromise') &&
+  serverTsContent.includes('Pre-warming Firebase public certs deferred'),
+  '15.8 Eliminates auth/profile waterfalls, deduplicates concurrent verify requests, and pre-warms Google signing certs on server boot'
+);
+
+assert(
+  appTsxContent.includes('isOwner &&') &&
+  appTsxContent.includes('ownerPausedAutoAdminRef') &&
+  appTsxContent.includes('buildAdminUrlPreservingParams') &&
+  appTsxContent.includes('else if (wasAuthenticatedRef.current)') &&
+  appTsxContent.includes("setCurrentTab('home')") &&
+  adminDashboardContent.includes('data-testid="admin-logout-button"') &&
+  adminDashboardContent.includes('data-testid="admin-view-store-button"'),
+  '15.9 Auto-redirects verified Owner to Admin Dashboard on login & reload, exposes Admin logout/storefront actions, and returns to Storefront on logout'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);

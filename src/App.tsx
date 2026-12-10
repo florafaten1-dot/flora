@@ -46,11 +46,14 @@ import { Flower2, ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
   const {
+    currentUser,
+    isOwner,
     isStaff,
     serverStaffVerified,
     adminVerifyLoading,
     adminVerifyError,
     verifyAdminAccess,
+    interactiveAuthSeq,
     authLoading,
     loadingData,
     products,
@@ -84,16 +87,135 @@ const MainAppContent: React.FC = () => {
   const [initialAdminTab, setInitialAdminTab] = useState<string | null>(null);
   const [initialTicketId, setInitialTicketId] = useState<string | null>(null);
 
-  // Navigate helper with strict guard for admin route
+  const wasAuthenticatedRef = React.useRef(false);
+  const ownerPausedAutoAdminRef = React.useRef(false);
+  const lastHandledAuthSeqRef = React.useRef(interactiveAuthSeq);
+
+  const buildUrlPreservingReferral = (targetPathname: string) => {
+    try {
+      const current = new URL(window.location.href);
+      const nextParams = new URLSearchParams();
+      const ref = current.searchParams.get('ref') || current.searchParams.get('aff');
+      if (ref) {
+        nextParams.set(current.searchParams.has('aff') ? 'aff' : 'ref', ref);
+      }
+      const qs = nextParams.toString();
+      return qs ? `${targetPathname}?${qs}` : targetPathname;
+    } catch {
+      return targetPathname;
+    }
+  };
+
+  const buildAdminUrlPreservingParams = () => {
+    try {
+      const current = new URL(window.location.href);
+      const nextParams = new URLSearchParams();
+      const ref = current.searchParams.get('ref') || current.searchParams.get('aff');
+      if (ref) {
+        nextParams.set(current.searchParams.has('aff') ? 'aff' : 'ref', ref);
+      }
+      nextParams.set('tab', 'admin');
+      const adminTab = current.searchParams.get('adminTab');
+      const ticketId = current.searchParams.get('ticketId');
+      if (adminTab) nextParams.set('adminTab', adminTab);
+      if (ticketId) nextParams.set('ticketId', ticketId);
+      return `/?${nextParams.toString()}`;
+    } catch {
+      return '/?tab=admin';
+    }
+  };
+
+  // Navigate helper with strict guard for admin route & owner preview state
   const handleNavigate = (tab: string) => {
-    if (tab === 'admin' && !isStaff) {
+    if (tab === 'admin') {
+      ownerPausedAutoAdminRef.current = false;
+      if (!isStaff) {
+        setCurrentTab('admin');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      try {
+        window.history.replaceState({}, '', buildAdminUrlPreservingParams());
+      } catch {}
       setCurrentTab('admin');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+
+    if (isOwner) {
+      ownerPausedAutoAdminRef.current = true;
+    }
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
+      if (urlParams.get('tab') === 'admin' || pathIsAdmin) {
+        window.history.replaceState({}, '', buildUrlPreservingReferral('/'));
+      }
+    } catch {}
     setCurrentTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // Reset storefront pause flag whenever an interactive sign-in completes
+  React.useEffect(() => {
+    if (interactiveAuthSeq !== lastHandledAuthSeqRef.current) {
+      lastHandledAuthSeqRef.current = interactiveAuthSeq;
+      ownerPausedAutoAdminRef.current = false;
+    }
+  }, [interactiveAuthSeq]);
+
+  // Auto-redirect verified Owner to Admin Dashboard on sign-in & reload, and return to Storefront on logout
+  React.useEffect(() => {
+    if (authLoading) return;
+
+    if (currentUser) {
+      wasAuthenticatedRef.current = true;
+      const hasDirectItemUrl = Boolean(
+        parseDirectItemRoute(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash
+        )
+      );
+      if (
+        isOwner &&
+        !ownerPausedAutoAdminRef.current &&
+        !hasDirectItemUrl &&
+        !selectedProductForModal &&
+        !selectedPackageForModal
+      ) {
+        if (currentTab !== 'admin') {
+          setCurrentTab('admin');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        try {
+          const urlParams = new URLSearchParams(window.location.search);
+          if (urlParams.get('tab') !== 'admin') {
+            window.history.replaceState({}, '', buildAdminUrlPreservingParams());
+          }
+        } catch {}
+      }
+    } else if (wasAuthenticatedRef.current) {
+      wasAuthenticatedRef.current = false;
+      ownerPausedAutoAdminRef.current = false;
+      setCurrentTab('home');
+      try {
+        const urlParams = new URLSearchParams(window.location.search);
+        const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
+        if (urlParams.get('tab') === 'admin' || pathIsAdmin) {
+          window.history.replaceState({}, '', buildUrlPreservingReferral('/'));
+        }
+      } catch {}
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [
+    authLoading,
+    currentUser,
+    isOwner,
+    currentTab,
+    selectedProductForModal,
+    selectedPackageForModal
+  ]);
 
   // Detect manual URL attempts & deep-link support ticket URLs (?tab=admin&adminTab=support&ticketId=...)
   React.useEffect(() => {
@@ -107,6 +229,7 @@ const MainAppContent: React.FC = () => {
       if (adminTabParam) setInitialAdminTab(adminTabParam);
       if (ticketIdParam) setInitialTicketId(ticketIdParam);
       if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
+        ownerPausedAutoAdminRef.current = false;
         setCurrentTab('admin');
       }
     } catch (e) {}
@@ -126,11 +249,12 @@ const MainAppContent: React.FC = () => {
       isStaff &&
       !serverStaffVerified &&
       !adminVerifyLoading &&
+      adminVerifyError === null &&
       !adminTabEntryVerifiedRef.current
     ) {
       adminTabEntryVerifiedRef.current = true;
       setAdminCheckLoading(true);
-      verifyAdminAccess(adminVerifyError !== null).finally(() => {
+      verifyAdminAccess(false).finally(() => {
         if (active) setAdminCheckLoading(false);
       });
     }
@@ -138,21 +262,6 @@ const MainAppContent: React.FC = () => {
       active = false;
     };
   }, [currentTab, isStaff, serverStaffVerified, adminVerifyLoading, adminVerifyError, verifyAdminAccess]);
-
-  const buildUrlPreservingReferral = (targetPathname: string) => {
-    try {
-      const current = new URL(window.location.href);
-      const nextParams = new URLSearchParams();
-      const ref = current.searchParams.get('ref') || current.searchParams.get('aff');
-      if (ref) {
-        nextParams.set(current.searchParams.has('aff') ? 'aff' : 'ref', ref);
-      }
-      const qs = nextParams.toString();
-      return qs ? `${targetPathname}?${qs}` : targetPathname;
-    } catch {
-      return targetPathname;
-    }
-  };
 
   // Handle Deep Linking for Products (/product/:id, ?product=, #/product/) and Packages (/package/:id, ?package=, #/package/)
   React.useEffect(() => {
@@ -507,14 +616,14 @@ const MainAppContent: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={() => setCurrentTab('account')}
+                onClick={() => handleNavigate('account')}
                 className="min-h-[44px] py-2.5 px-5 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold cursor-pointer transition"
               >
                 {language === 'en' ? 'Sign In' : 'تسجيل الدخول'}
               </button>
               <button
                 type="button"
-                onClick={() => setCurrentTab('home')}
+                onClick={() => handleNavigate('home')}
                 className="min-h-[44px] py-2.5 px-5 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer transition"
               >
                 {language === 'en' ? 'Back to Store' : 'العودة للمتجر'}
@@ -523,7 +632,13 @@ const MainAppContent: React.FC = () => {
           </div>
         );
       }
-      return <AdminDashboard initialAdminTab={initialAdminTab} initialTicketId={initialTicketId} />;
+      return (
+        <AdminDashboard
+          initialAdminTab={initialAdminTab}
+          initialTicketId={initialTicketId}
+          onNavigate={handleNavigate}
+        />
+      );
     }
 
     if (currentTab === 'about') {

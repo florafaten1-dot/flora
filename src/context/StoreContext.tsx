@@ -24,6 +24,10 @@ import {
 } from 'firebase/firestore';
 import { 
   auth, 
+  authPersistenceReady,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  setPersistence,
   db, 
   storage,
   storageRef,
@@ -179,6 +183,7 @@ interface StoreContextType {
   adminVerifyLoading: boolean;
   adminVerifyError: string | null;
   verifyAdminAccess: (forceTokenRefresh?: boolean) => Promise<boolean>;
+  interactiveAuthSeq: number;
   isAffiliate: boolean;
   authLoading: boolean;
   loginWithGoogle: () => Promise<void>;
@@ -360,9 +365,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [adminVerifyLoading, setAdminVerifyLoading] = useState(false);
   const [adminVerifyError, setAdminVerifyError] = useState<string | null>(null);
   const [tokenClaimRole, setTokenClaimRole] = useState<'owner' | 'admin' | 'employee' | null>(null);
+  const [interactiveAuthSeq, setInteractiveAuthSeq] = useState(0);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const verifySeqRef = React.useRef(0);
   const verifyAbortRef = React.useRef<AbortController | null>(null);
+  const inFlightVerifyRef = React.useRef<{ uid: string; promise: Promise<boolean> } | null>(null);
+  const lastVerifiedUidRef = React.useRef<string | null>(null);
+  const profileSyncInFlightRef = React.useRef<{ uid: string; promise: Promise<UserProfile | null> } | null>(null);
 
   // Firestore Real-time Collections
   const [products, setProducts] = useState<Product[]>([]);
@@ -521,78 +530,93 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const syncAuthenticatedUserProfile = useCallback(async (user: User): Promise<UserProfile | null> => {
-    const userDocRef = doc(db, 'users', user.uid);
-    const snap = await getDoc(userDocRef);
-    const isSuper = Boolean(
-      user.emailVerified &&
-      user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
-    );
-
-    if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
-      // Sync / merge wishlist between guest and user profile
-      if (existing.wishlist && Array.isArray(existing.wishlist)) {
-        setWishlist(prev => {
-          const merged = Array.from(new Set([...existing.wishlist!, ...prev])).slice(0, 200);
-          try {
-            localStorage.setItem('florafaten_wishlist', JSON.stringify(merged));
-          } catch {}
-          if (merged.length !== existing.wishlist!.length) {
-            updateDoc(userDocRef, { wishlist: merged, updatedAt: new Date().toISOString() }).catch(console.warn);
-          }
-          return merged;
-        });
-      } else {
-        setWishlist(prev => {
-          const trimmed = prev.slice(0, 200);
-          if (trimmed.length > 0) {
-            updateDoc(userDocRef, { wishlist: trimmed, updatedAt: new Date().toISOString() }).catch(console.warn);
-          }
-          return prev;
-        });
-      }
-
-      if (
-        isSuper &&
-        (existing.role !== 'owner' || existing.status === 'suspended' || !existing.emailVerified || existing.uid !== user.uid)
-      ) {
-        const sanitizedOwner = buildSanitizedUserProfile(user, existing, 'owner', 'active');
-        await setDoc(userDocRef, sanitizedOwner);
-        setUserProfile(sanitizedOwner);
-        return sanitizedOwner;
-      }
-
-      if (!existing.emailVerified && user.emailVerified) {
-        const nextVerified = { ...existing, emailVerified: true, updatedAt: new Date().toISOString() };
-        updateDoc(userDocRef, { emailVerified: true, updatedAt: nextVerified.updatedAt }).catch(console.warn);
-        setUserProfile(nextVerified);
-        return nextVerified;
-      }
-
-      const normalizedExisting: UserProfile = { ...existing, uid: existing.uid || user.uid };
-      setUserProfile(normalizedExisting);
-      return normalizedExisting;
+    if (profileSyncInFlightRef.current?.uid === user.uid) {
+      return profileSyncInFlightRef.current.promise;
     }
 
-    const currentGuestWishlist = (() => {
-      try {
-        const s = localStorage.getItem('florafaten_wishlist');
-        const parsed = s ? JSON.parse(s) : [];
-        return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
-      } catch {
-        return [];
+    const syncTask = (async (): Promise<UserProfile | null> => {
+      const userDocRef = doc(db, 'users', user.uid);
+      const snap = await getDoc(userDocRef);
+      const isSuper = Boolean(
+        user.emailVerified &&
+        user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      );
+
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        // Sync / merge wishlist between guest and user profile
+        if (existing.wishlist && Array.isArray(existing.wishlist)) {
+          setWishlist(prev => {
+            const merged = Array.from(new Set([...existing.wishlist!, ...prev])).slice(0, 200);
+            try {
+              localStorage.setItem('florafaten_wishlist', JSON.stringify(merged));
+            } catch {}
+            if (merged.length !== existing.wishlist!.length) {
+              updateDoc(userDocRef, { wishlist: merged, updatedAt: new Date().toISOString() }).catch(console.warn);
+            }
+            return merged;
+          });
+        } else {
+          setWishlist(prev => {
+            const trimmed = prev.slice(0, 200);
+            if (trimmed.length > 0) {
+              updateDoc(userDocRef, { wishlist: trimmed, updatedAt: new Date().toISOString() }).catch(console.warn);
+            }
+            return prev;
+          });
+        }
+
+        if (
+          isSuper &&
+          (existing.role !== 'owner' || existing.status === 'suspended' || !existing.emailVerified || existing.uid !== user.uid)
+        ) {
+          const sanitizedOwner = buildSanitizedUserProfile(user, existing, 'owner', 'active');
+          await setDoc(userDocRef, sanitizedOwner);
+          setUserProfile(sanitizedOwner);
+          return sanitizedOwner;
+        }
+
+        if (!existing.emailVerified && user.emailVerified) {
+          const nextVerified = { ...existing, emailVerified: true, updatedAt: new Date().toISOString() };
+          updateDoc(userDocRef, { emailVerified: true, updatedAt: nextVerified.updatedAt }).catch(console.warn);
+          setUserProfile(nextVerified);
+          return nextVerified;
+        }
+
+        const normalizedExisting: UserProfile = { ...existing, uid: existing.uid || user.uid };
+        setUserProfile(normalizedExisting);
+        return normalizedExisting;
       }
+
+      const currentGuestWishlist = (() => {
+        try {
+          const s = localStorage.getItem('florafaten_wishlist');
+          const parsed = s ? JSON.parse(s) : [];
+          return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+        } catch {
+          return [];
+        }
+      })();
+
+      const newProfile = buildSanitizedUserProfile(
+        user,
+        { wishlist: currentGuestWishlist },
+        isSuper ? 'owner' : 'customer',
+        'active'
+      );
+      await setDoc(userDocRef, newProfile);
+      setUserProfile(newProfile);
+      return newProfile;
     })();
 
-    const newProfile = buildSanitizedUserProfile(
-      user,
-      { wishlist: currentGuestWishlist },
-      isSuper ? 'owner' : 'customer',
-      'active'
-    );
-    await setDoc(userDocRef, newProfile);
-    setUserProfile(newProfile);
-    return newProfile;
+    profileSyncInFlightRef.current = { uid: user.uid, promise: syncTask };
+    try {
+      return await syncTask;
+    } finally {
+      if (profileSyncInFlightRef.current?.promise === syncTask) {
+        profileSyncInFlightRef.current = null;
+      }
+    }
   }, []);
 
   // Bounded promise timeout helper to prevent indefinite UI hang
@@ -612,18 +636,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
-  // Firebase Auth listener
+  // Firebase Auth listener (Zero waterfall blocking for verified SuperAdmin)
   useEffect(() => {
     let mounted = true;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!mounted) return;
       setCurrentUser(user);
       if (user) {
-        try {
-          try {
-            const tokenRes = await withTimeout(user.getIdTokenResult(), 8000, 'AUTH_CLAIMS_TIMEOUT');
-            if (!mounted) return;
-            const claims = tokenRes?.claims || {};
+        const isSuperEmail = Boolean(
+          user.emailVerified &&
+          user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+        );
+
+        const loadClaimsAndProfile = async () => {
+          const [claimsOutcome] = await Promise.allSettled([
+            withTimeout(user.getIdTokenResult(), 5000, 'AUTH_CLAIMS_TIMEOUT'),
+            withTimeout(syncAuthenticatedUserProfile(user), 8000, 'AUTH_PROFILE_TIMEOUT').catch((err) => {
+              console.warn('Error loading user profile:', err);
+              return null;
+            })
+          ]);
+
+          if (!mounted) return;
+          if (claimsOutcome.status === 'fulfilled') {
+            const claims = claimsOutcome.value?.claims || {};
             const cRole =
               typeof claims.role === 'string' && ['owner', 'admin', 'employee'].includes(claims.role)
                 ? (claims.role as 'owner' | 'admin' | 'employee')
@@ -633,13 +669,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 ? 'admin'
                 : null;
             setTokenClaimRole(cRole);
-          } catch {
-            if (mounted) setTokenClaimRole(null);
+          } else {
+            setTokenClaimRole(null);
           }
+        };
 
-          await withTimeout(syncAuthenticatedUserProfile(user), 10000, 'AUTH_PROFILE_TIMEOUT');
-        } catch (error) {
-          console.warn('Error loading user profile:', error);
+        if (isSuperEmail) {
+          // Owner email & emailVerified are already known synchronously from Firebase Auth;
+          // release authLoading immediately so server verification + auto-redirect begin without Firestore waterfall lag.
+          setTokenClaimRole('owner');
+          setAuthLoading(false);
+          void loadClaimsAndProfile();
+          return;
+        }
+
+        try {
+          await loadClaimsAndProfile();
         } finally {
           if (mounted) setAuthLoading(false);
         }
@@ -647,6 +692,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         verifySeqRef.current += 1;
         verifyAbortRef.current?.abort();
         verifyAbortRef.current = null;
+        inFlightVerifyRef.current = null;
+        lastVerifiedUidRef.current = null;
+        profileSyncInFlightRef.current = null;
         setUserProfile(null);
         setTokenClaimRole(null);
         setServerStaffVerified(false);
@@ -860,10 +908,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       verifySeqRef.current += 1;
       verifyAbortRef.current?.abort();
       verifyAbortRef.current = null;
+      inFlightVerifyRef.current = null;
+      lastVerifiedUidRef.current = null;
       setServerStaffVerified(false);
       setAdminVerifyLoading(false);
       setAdminVerifyError(null);
       return false;
+    }
+
+    if (!forceTokenRefresh && serverStaffVerified && lastVerifiedUidRef.current === currentUser.uid) {
+      return true;
+    }
+
+    if (!forceTokenRefresh && inFlightVerifyRef.current && inFlightVerifyRef.current.uid === currentUser.uid) {
+      return inFlightVerifyRef.current.promise;
     }
 
     const VERIFY_TIMEOUT_MS = 15_000;
@@ -872,180 +930,194 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     verifyAbortRef.current = controller;
     const requestSeq = ++verifySeqRef.current;
 
-    let timedOut = false;
-    const deadline = Date.now() + VERIFY_TIMEOUT_MS;
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, VERIFY_TIMEOUT_MS);
+    const runVerification = async (): Promise<boolean> => {
+      let timedOut = false;
+      const deadline = Date.now() + VERIFY_TIMEOUT_MS;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, VERIFY_TIMEOUT_MS);
 
-    setAdminVerifyLoading(true);
-    setAdminVerifyError(null);
+      setAdminVerifyLoading(true);
+      setAdminVerifyError(null);
 
-    try {
-      const remainingMs = () => Math.max(500, deadline - Date.now());
+      try {
+        const remainingMs = () => Math.max(500, deadline - Date.now());
 
-      const requestVerify = async (idToken: string) =>
-        fetch('/api/admin/verify', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            Authorization: `Bearer ${idToken}`
-          },
-          body: JSON.stringify({})
-        });
+        const requestVerify = async (idToken: string) =>
+          fetch('/api/admin/verify', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${idToken}`
+            },
+            body: JSON.stringify({})
+          });
 
-      const abortableDelay = (ms: number) =>
-        new Promise<void>((resolve, reject) => {
-          if (controller.signal.aborted) {
-            reject(new DOMException('Aborted', 'AbortError'));
-            return;
-          }
-          const t = setTimeout(() => {
-            controller.signal.removeEventListener('abort', onAbort);
-            resolve();
-          }, ms);
-          const onAbort = () => {
-            clearTimeout(t);
-            reject(new DOMException('Aborted', 'AbortError'));
-          };
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-        });
+        const abortableDelay = (ms: number) =>
+          new Promise<void>((resolve, reject) => {
+            if (controller.signal.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const t = setTimeout(() => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve();
+            }, ms);
+            const onAbort = () => {
+              clearTimeout(t);
+              reject(new DOMException('Aborted', 'AbortError'));
+            };
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+          });
 
-      let idToken = await withTimeout(
-        currentUser.getIdToken(forceTokenRefresh),
-        remainingMs(),
-        'VERIFY_TIMEOUT'
-      );
-      let res = await requestVerify(idToken);
-
-      // If token was rejected as stale/unverified (401), force-refresh Firebase ID token once and retry
-      if (res.status === 401 && !forceTokenRefresh && deadline - Date.now() > 1500) {
-        idToken = await withTimeout(
-          currentUser.getIdToken(true),
+        let idToken = await withTimeout(
+          currentUser.getIdToken(forceTokenRefresh),
           remainingMs(),
           'VERIFY_TIMEOUT'
         );
-        res = await requestVerify(idToken);
-      }
+        let res = await requestVerify(idToken);
 
-      // If upstream returned transient 502/503/504 (e.g. warmup or brief upstream hiccup), retry once if time permits
-      if ((res.status === 502 || res.status === 503 || res.status === 504) && deadline - Date.now() > 2500) {
-        await abortableDelay(650);
-        res = await requestVerify(idToken);
-      }
+        // If token was rejected as stale/unverified (401), force-refresh Firebase ID token once and retry
+        if (res.status === 401 && !forceTokenRefresh && deadline - Date.now() > 1500) {
+          idToken = await withTimeout(
+            currentUser.getIdToken(true),
+            remainingMs(),
+            'VERIFY_TIMEOUT'
+          );
+          res = await requestVerify(idToken);
+        }
 
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      const rawText = await withTimeout(res.text().catch(() => ''), remainingMs(), 'VERIFY_TIMEOUT');
-      if (requestSeq !== verifySeqRef.current) return false;
+        // If upstream returned transient 502/503/504 (e.g. warmup or brief upstream hiccup), retry once if time permits
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && deadline - Date.now() > 2500) {
+          await abortableDelay(650);
+          res = await requestVerify(idToken);
+        }
 
-      let data: Record<string, any> | null = null;
-      if (rawText) {
-        try {
-          const parsed = JSON.parse(rawText);
-          if (parsed && typeof parsed === 'object') {
-            data = parsed;
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        const rawText = await withTimeout(res.text().catch(() => ''), remainingMs(), 'VERIFY_TIMEOUT');
+        if (requestSeq !== verifySeqRef.current) return false;
+
+        let data: Record<string, any> | null = null;
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed && typeof parsed === 'object') {
+              data = parsed;
+            }
+          } catch {
+            data = null;
           }
-        } catch {
-          data = null;
         }
-      }
 
-      if (!res.ok) {
+        if (!res.ok) {
+          lastVerifiedUidRef.current = null;
+          setServerStaffVerified(false);
+          const serverErrorMsg = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+
+          console.warn('[AdminVerify] Failed HTTP response', {
+            status: res.status,
+            contentType,
+            redirected: res.redirected,
+            hasJsonBody: Boolean(data),
+            code: data?.code || null
+          });
+
+          if (serverErrorMsg) {
+            setAdminVerifyError(
+              serverErrorMsg.includes(`HTTP ${res.status}`)
+                ? serverErrorMsg
+                : `${serverErrorMsg} (HTTP ${res.status})`
+            );
+          } else if (res.status === 404) {
+            setAdminVerifyError(
+              'مسار التحقق من الصلاحيات (/api/admin/verify) غير متاح على الخادم الحالي (HTTP 404). يرجى التأكد من توجيه مسارات /api/* إلى خادم التطبيق ثم الضغط على إعادة المحاولة.'
+            );
+          } else if (res.status === 403) {
+            setAdminVerifyError(
+              'رفض الخادم أو وسيط المعاينة طلب التحقق من الصلاحيات (HTTP 403). تأكد من أن الحساب مضاف كموظف/مدير في قاعدة البيانات أو أعد تسجيل الدخول.'
+            );
+          } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+            setAdminVerifyError(
+              `خدمة التحقق أو قاعدة البيانات غير متاحة مؤقتاً (HTTP ${res.status}). يرجى إعادة المحاولة بعد لحظات.`
+            );
+          } else if (res.status === 500) {
+            setAdminVerifyError('حدث خطأ داخلي في خادم التحقق من الصلاحيات (HTTP 500).');
+          } else {
+            setAdminVerifyError(`تعذر التحقق من صلاحيات الإدارة على الخادم (HTTP ${res.status}).`);
+          }
+          return false;
+        }
+
+        if (!data) {
+          lastVerifiedUidRef.current = null;
+          setServerStaffVerified(false);
+          console.warn('[AdminVerify] Expected JSON but received non-JSON 200 response', {
+            status: res.status,
+            contentType,
+            redirected: res.redirected
+          });
+          setAdminVerifyError(
+            `تم اعتراض طلب التحقق أو إرجاع صفحة HTML بدلاً من استجابة الخادم JSON (HTTP ${res.status}). تأكد من إعدادات الـ Proxy لمسار /api/admin/verify ثم أعد المحاولة.`
+          );
+          return false;
+        }
+
+        const verified = Boolean(data.success && data.authorized);
+        lastVerifiedUidRef.current = verified ? currentUser.uid : null;
+        setServerStaffVerified(verified);
+        if (!verified) {
+          setAdminVerifyError(
+            typeof data?.error === 'string' && data.error
+              ? data.error
+              : 'هذا الحساب غير مصرح له بالدخول إلى لوحة الإدارة.'
+          );
+        }
+        return verified;
+      } catch (err: any) {
+        if (requestSeq !== verifySeqRef.current) return false;
+        console.warn('[AdminVerify] Network/timeout error', err);
+        lastVerifiedUidRef.current = null;
         setServerStaffVerified(false);
-        const serverErrorMsg = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
 
-        console.warn('[AdminVerify] Failed HTTP response', {
-          status: res.status,
-          contentType,
-          redirected: res.redirected,
-          hasJsonBody: Boolean(data),
-          code: data?.code || null
-        });
+        const isTimeoutAbort =
+          timedOut ||
+          err?.name === 'AbortError' ||
+          err?.message === 'VERIFY_TIMEOUT';
 
-        if (serverErrorMsg) {
+        if (isTimeoutAbort) {
           setAdminVerifyError(
-            serverErrorMsg.includes(`HTTP ${res.status}`)
-              ? serverErrorMsg
-              : `${serverErrorMsg} (HTTP ${res.status})`
+            'انتهت مهلة التحقق من صلاحيات الإدارة (15 ثانية) دون استجابة من الخادم. يرجى التحقق من اتصال الإنترنت وعمل مسار /api/admin/verify ثم الضغط على إعادة المحاولة.'
           );
-        } else if (res.status === 404) {
-          setAdminVerifyError(
-            'مسار التحقق من الصلاحيات (/api/admin/verify) غير متاح على الخادم الحالي (HTTP 404). يرجى التأكد من توجيه مسارات /api/* إلى خادم التطبيق ثم الضغط على إعادة المحاولة.'
-          );
-        } else if (res.status === 403) {
-          setAdminVerifyError(
-            'رفض الخادم أو وسيط المعاينة طلب التحقق من الصلاحيات (HTTP 403). تأكد من أن الحساب مضاف كموظف/مدير في قاعدة البيانات أو أعد تسجيل الدخول.'
-          );
-        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
-          setAdminVerifyError(
-            `خدمة التحقق أو قاعدة البيانات غير متاحة مؤقتاً (HTTP ${res.status}). يرجى إعادة المحاولة بعد لحظات.`
-          );
-        } else if (res.status === 500) {
-          setAdminVerifyError('حدث خطأ داخلي في خادم التحقق من الصلاحيات (HTTP 500).');
         } else {
-          setAdminVerifyError(`تعذر التحقق من صلاحيات الإدارة على الخادم (HTTP ${res.status}).`);
+          setAdminVerifyError(
+            'تعذر الاتصال بخادم التحقق من الصلاحيات (/api/admin/verify). يرجى التحقق من الشبكة وإعادة المحاولة.'
+          );
         }
         return false;
+      } finally {
+        clearTimeout(timeoutId);
+        if (verifyAbortRef.current === controller) {
+          verifyAbortRef.current = null;
+        }
+        if (requestSeq === verifySeqRef.current) {
+          setAdminVerifyLoading(false);
+        }
       }
+    };
 
-      if (!data) {
-        setServerStaffVerified(false);
-        console.warn('[AdminVerify] Expected JSON but received non-JSON 200 response', {
-          status: res.status,
-          contentType,
-          redirected: res.redirected
-        });
-        setAdminVerifyError(
-          `تم اعتراض طلب التحقق أو إرجاع صفحة HTML بدلاً من استجابة الخادم JSON (HTTP ${res.status}). تأكد من إعدادات الـ Proxy لمسار /api/admin/verify ثم أعد المحاولة.`
-        );
-        return false;
+    const verifyPromise = runVerification().finally(() => {
+      if (inFlightVerifyRef.current?.promise === verifyPromise) {
+        inFlightVerifyRef.current = null;
       }
-
-      const verified = Boolean(data.success && data.authorized);
-      setServerStaffVerified(verified);
-      if (!verified) {
-        setAdminVerifyError(
-          typeof data?.error === 'string' && data.error
-            ? data.error
-            : 'هذا الحساب غير مصرح له بالدخول إلى لوحة الإدارة.'
-        );
-      }
-      return verified;
-    } catch (err: any) {
-      if (requestSeq !== verifySeqRef.current) return false;
-      console.warn('[AdminVerify] Network/timeout error', err);
-      setServerStaffVerified(false);
-
-      const isTimeoutAbort =
-        timedOut ||
-        err?.name === 'AbortError' ||
-        err?.message === 'VERIFY_TIMEOUT';
-
-      if (isTimeoutAbort) {
-        setAdminVerifyError(
-          'انتهت مهلة التحقق من صلاحيات الإدارة (15 ثانية) دون استجابة من الخادم. يرجى التحقق من اتصال الإنترنت وعمل مسار /api/admin/verify ثم الضغط على إعادة المحاولة.'
-        );
-      } else {
-        setAdminVerifyError(
-          'تعذر الاتصال بخادم التحقق من الصلاحيات (/api/admin/verify). يرجى التحقق من الشبكة وإعادة المحاولة.'
-        );
-      }
-      return false;
-    } finally {
-      clearTimeout(timeoutId);
-      if (verifyAbortRef.current === controller) {
-        verifyAbortRef.current = null;
-      }
-      if (requestSeq === verifySeqRef.current) {
-        setAdminVerifyLoading(false);
-      }
-    }
-  }, [currentUser, withTimeout]);
+    });
+    inFlightVerifyRef.current = { uid: currentUser.uid, promise: verifyPromise };
+    return verifyPromise;
+  }, [currentUser, serverStaffVerified, withTimeout]);
 
   useEffect(() => {
     if (isStaff && currentUser) {
@@ -1054,6 +1126,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       verifySeqRef.current += 1;
       verifyAbortRef.current?.abort();
       verifyAbortRef.current = null;
+      inFlightVerifyRef.current = null;
+      lastVerifiedUidRef.current = null;
       setServerStaffVerified(false);
       setAdminVerifyLoading(false);
       setAdminVerifyError(null);
@@ -1275,8 +1349,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Google Login (Strictly customer for regular users; verified SuperAdmin/existing staff preserved)
   const loginWithGoogle = async () => {
     try {
+      // Trigger signInWithPopup synchronously on user click so Safari/mobile browsers do not block the popup;
+      // browserLocalPersistence is already initialized eagerly at startup via authPersistenceReady.
       const res = await signInWithPopup(auth, googleProvider);
-      await syncAuthenticatedUserProfile(res.user);
+      void setPersistence(auth, browserLocalPersistence).catch(() => {});
+      setInteractiveAuthSeq((prev) => prev + 1);
+      const isSuperEmail = Boolean(
+        res.user.emailVerified &&
+        res.user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      );
+      if (isSuperEmail) {
+        void withTimeout(syncAuthenticatedUserProfile(res.user), 10000, 'AUTH_PROFILE_TIMEOUT').catch(console.warn);
+      } else {
+        await withTimeout(syncAuthenticatedUserProfile(res.user), 10000, 'AUTH_PROFILE_TIMEOUT').catch(console.warn);
+      }
     } catch (error: any) {
       console.error('Google Sign In error:', error);
       throw error;
@@ -1286,8 +1372,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Email and Password Login
   const loginWithEmail = async (email: string, pass: string, rememberMe = true) => {
     try {
+      await authPersistenceReady;
+      await setPersistence(
+        auth,
+        rememberMe ? browserLocalPersistence : browserSessionPersistence
+      );
       const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
-      await syncAuthenticatedUserProfile(cred.user);
+      setInteractiveAuthSeq((prev) => prev + 1);
+      const isSuperEmail = Boolean(
+        cred.user.emailVerified &&
+        cred.user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      );
+      if (isSuperEmail) {
+        void withTimeout(syncAuthenticatedUserProfile(cred.user), 10000, 'AUTH_PROFILE_TIMEOUT').catch(console.warn);
+      } else {
+        await withTimeout(syncAuthenticatedUserProfile(cred.user), 10000, 'AUTH_PROFILE_TIMEOUT').catch(console.warn);
+      }
     } catch (error: any) {
       console.error('Email sign in error:', error);
       throw error;
@@ -1355,11 +1455,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const logout = async () => {
     try {
+      verifySeqRef.current += 1;
+      verifyAbortRef.current?.abort();
+      verifyAbortRef.current = null;
+      inFlightVerifyRef.current = null;
+      lastVerifiedUidRef.current = null;
+      profileSyncInFlightRef.current = null;
       await signOut(auth);
-      setServerStaffVerified(false);
-      setUserProfile(null);
     } catch (error) {
       console.error('Sign Out error:', error);
+    } finally {
+      setServerStaffVerified(false);
+      setAdminVerifyLoading(false);
+      setAdminVerifyError(null);
+      setUserProfile(null);
+      setTokenClaimRole(null);
     }
   };
 
@@ -2985,6 +3095,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       adminVerifyLoading,
       adminVerifyError,
       verifyAdminAccess,
+      interactiveAuthSeq,
       isAffiliate,
       authLoading,
       loginWithGoogle,
