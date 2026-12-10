@@ -361,6 +361,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [adminVerifyError, setAdminVerifyError] = useState<string | null>(null);
   const [tokenClaimRole, setTokenClaimRole] = useState<'owner' | 'admin' | 'employee' | null>(null);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const verifySeqRef = React.useRef(0);
+  const verifyAbortRef = React.useRef<AbortController | null>(null);
 
   // Firestore Real-time Collections
   const [products, setProducts] = useState<Product[]>([]);
@@ -375,6 +377,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return 'ar';
     }
   });
+
+  useEffect(() => {
+    try {
+      document.documentElement.dir = language === 'en' ? 'ltr' : 'rtl';
+      document.documentElement.lang = language === 'en' ? 'en' : 'ar';
+    } catch {}
+  }, [language]);
 
   const toggleLanguage = () => {
     const next = language === 'ar' ? 'en' : 'ar';
@@ -586,14 +595,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return newProfile;
   }, []);
 
+  // Bounded promise timeout helper to prevent indefinite UI hang
+  const withTimeout = useCallback(<T,>(promise: Promise<T>, timeoutMs: number, code: string): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(code)), timeoutMs);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }, []);
+
   // Firebase Auth listener
   useEffect(() => {
+    let mounted = true;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!mounted) return;
       setCurrentUser(user);
       if (user) {
         try {
           try {
-            const tokenRes = await user.getIdTokenResult();
+            const tokenRes = await withTimeout(user.getIdTokenResult(), 8000, 'AUTH_CLAIMS_TIMEOUT');
+            if (!mounted) return;
             const claims = tokenRes?.claims || {};
             const cRole =
               typeof claims.role === 'string' && ['owner', 'admin', 'employee'].includes(claims.role)
@@ -605,25 +634,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 : null;
             setTokenClaimRole(cRole);
           } catch {
-            setTokenClaimRole(null);
+            if (mounted) setTokenClaimRole(null);
           }
 
-          await syncAuthenticatedUserProfile(user);
+          await withTimeout(syncAuthenticatedUserProfile(user), 10000, 'AUTH_PROFILE_TIMEOUT');
         } catch (error) {
           console.warn('Error loading user profile:', error);
+        } finally {
+          if (mounted) setAuthLoading(false);
         }
       } else {
+        verifySeqRef.current += 1;
+        verifyAbortRef.current?.abort();
+        verifyAbortRef.current = null;
         setUserProfile(null);
         setTokenClaimRole(null);
         setServerStaffVerified(false);
         setAdminVerifyLoading(false);
         setAdminVerifyError(null);
+        setAuthLoading(false);
       }
-      setAuthLoading(false);
     });
 
-    return () => unsubscribe();
-  }, [syncAuthenticatedUserProfile]);
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, [syncAuthenticatedUserProfile, withTimeout]);
 
   // Real-time Firestore Listeners
   useEffect(() => {
@@ -820,21 +857,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const verifyAdminAccess = useCallback(async (forceTokenRefresh = false): Promise<boolean> => {
     if (!currentUser) {
+      verifySeqRef.current += 1;
+      verifyAbortRef.current?.abort();
+      verifyAbortRef.current = null;
       setServerStaffVerified(false);
       setAdminVerifyLoading(false);
       setAdminVerifyError(null);
       return false;
     }
 
+    const VERIFY_TIMEOUT_MS = 15_000;
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+    const requestSeq = ++verifySeqRef.current;
+
+    let timedOut = false;
+    const deadline = Date.now() + VERIFY_TIMEOUT_MS;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, VERIFY_TIMEOUT_MS);
+
     setAdminVerifyLoading(true);
     setAdminVerifyError(null);
 
     try {
+      const remainingMs = () => Math.max(500, deadline - Date.now());
+
       const requestVerify = async (idToken: string) =>
         fetch('/api/admin/verify', {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
@@ -843,23 +899,50 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           body: JSON.stringify({})
         });
 
-      let idToken = await currentUser.getIdToken(forceTokenRefresh);
+      const abortableDelay = (ms: number) =>
+        new Promise<void>((resolve, reject) => {
+          if (controller.signal.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          const t = setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(t);
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+
+      let idToken = await withTimeout(
+        currentUser.getIdToken(forceTokenRefresh),
+        remainingMs(),
+        'VERIFY_TIMEOUT'
+      );
       let res = await requestVerify(idToken);
 
       // If token was rejected as stale/unverified (401), force-refresh Firebase ID token once and retry
-      if (res.status === 401 && !forceTokenRefresh) {
-        idToken = await currentUser.getIdToken(true);
+      if (res.status === 401 && !forceTokenRefresh && deadline - Date.now() > 1500) {
+        idToken = await withTimeout(
+          currentUser.getIdToken(true),
+          remainingMs(),
+          'VERIFY_TIMEOUT'
+        );
         res = await requestVerify(idToken);
       }
 
-      // If upstream returned transient 502/503/504 (e.g. warmup or brief upstream hiccup), retry once
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        await new Promise((resolve) => setTimeout(resolve, 650));
+      // If upstream returned transient 502/503/504 (e.g. warmup or brief upstream hiccup), retry once if time permits
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && deadline - Date.now() > 2500) {
+        await abortableDelay(650);
         res = await requestVerify(idToken);
       }
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      const rawText = await res.text().catch(() => '');
+      const rawText = await withTimeout(res.text().catch(() => ''), remainingMs(), 'VERIFY_TIMEOUT');
+      if (requestSeq !== verifySeqRef.current) return false;
+
       let data: Record<string, any> | null = null;
       if (rawText) {
         try {
@@ -885,7 +968,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
 
         if (serverErrorMsg) {
-          setAdminVerifyError(serverErrorMsg);
+          setAdminVerifyError(
+            serverErrorMsg.includes(`HTTP ${res.status}`)
+              ? serverErrorMsg
+              : `${serverErrorMsg} (HTTP ${res.status})`
+          );
+        } else if (res.status === 404) {
+          setAdminVerifyError(
+            'مسار التحقق من الصلاحيات (/api/admin/verify) غير متاح على الخادم الحالي (HTTP 404). يرجى التأكد من توجيه مسارات /api/* إلى خادم التطبيق ثم الضغط على إعادة المحاولة.'
+          );
         } else if (res.status === 403) {
           setAdminVerifyError(
             'رفض الخادم أو وسيط المعاينة طلب التحقق من الصلاحيات (HTTP 403). تأكد من أن الحساب مضاف كموظف/مدير في قاعدة البيانات أو أعد تسجيل الدخول.'
@@ -910,7 +1001,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           redirected: res.redirected
         });
         setAdminVerifyError(
-          'تم اعتراض طلب التحقق بواسطة بوابة الجلسة في المتصفح (استجابة HTML بدلاً من JSON). يرجى تحديث الصفحة والسماح بملفات تعريف الارتباط ثم المحاولة مجدداً.'
+          `تم اعتراض طلب التحقق أو إرجاع صفحة HTML بدلاً من استجابة الخادم JSON (HTTP ${res.status}). تأكد من إعدادات الـ Proxy لمسار /api/admin/verify ثم أعد المحاولة.`
         );
         return false;
       }
@@ -925,21 +1016,44 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
       return verified;
-    } catch (err) {
-      console.warn('[AdminVerify] Network/fetch error', err);
+    } catch (err: any) {
+      if (requestSeq !== verifySeqRef.current) return false;
+      console.warn('[AdminVerify] Network/timeout error', err);
       setServerStaffVerified(false);
-      setAdminVerifyError('تعذر الاتصال بخادم التحقق من الصلاحيات، يرجى إعادة المحاولة.');
+
+      const isTimeoutAbort =
+        timedOut ||
+        err?.name === 'AbortError' ||
+        err?.message === 'VERIFY_TIMEOUT';
+
+      if (isTimeoutAbort) {
+        setAdminVerifyError(
+          'انتهت مهلة التحقق من صلاحيات الإدارة (15 ثانية) دون استجابة من الخادم. يرجى التحقق من اتصال الإنترنت وعمل مسار /api/admin/verify ثم الضغط على إعادة المحاولة.'
+        );
+      } else {
+        setAdminVerifyError(
+          'تعذر الاتصال بخادم التحقق من الصلاحيات (/api/admin/verify). يرجى التحقق من الشبكة وإعادة المحاولة.'
+        );
+      }
       return false;
     } finally {
-      setAdminVerifyLoading(false);
+      clearTimeout(timeoutId);
+      if (verifyAbortRef.current === controller) {
+        verifyAbortRef.current = null;
+      }
+      if (requestSeq === verifySeqRef.current) {
+        setAdminVerifyLoading(false);
+      }
     }
-  }, [currentUser]);
+  }, [currentUser, withTimeout]);
 
   useEffect(() => {
     if (isStaff && currentUser) {
-      setAdminVerifyLoading(true);
       verifyAdminAccess();
     } else {
+      verifySeqRef.current += 1;
+      verifyAbortRef.current?.abort();
+      verifyAbortRef.current = null;
       setServerStaffVerified(false);
       setAdminVerifyLoading(false);
       setAdminVerifyError(null);

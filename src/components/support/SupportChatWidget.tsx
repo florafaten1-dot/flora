@@ -375,7 +375,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
 
   return (
     <>
-      {/* Floating Support Launcher Button (Right bottom corner — never overlaps Left Compare pill) */}
+      {/* Floating Support Launcher Button (Positioned cleanly above FixedBottomNav on mobile/tablet) */}
       {!isOpen && (
         <button
           type="button"
@@ -386,9 +386,9 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
             }
           }}
           aria-label={botTitle}
-          className="fixed bottom-6 right-6 z-40 min-h-[48px] bg-gradient-to-r from-[#AD647D] via-[#9E526C] to-[#AD647D] hover:from-[#964F67] hover:to-[#8C465F] text-white px-4 py-3 rounded-full shadow-xl border border-[#C9A46A]/60 flex items-center gap-2.5 transition transform hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-4 lg:bottom-6 lg:right-6 z-40 min-h-[46px] bg-gradient-to-r from-[#AD647D] via-[#9E526C] to-[#AD647D] hover:from-[#964F67] hover:to-[#8C465F] text-white px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-full shadow-xl border border-[#C9A46A]/60 flex items-center gap-2 transition transform hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
         >
-          <span className="w-8 h-8 rounded-full bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+          <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
             <MessageCircle className="w-4 h-4 text-[#FFE6B3]" />
           </span>
           <span className="text-xs font-bold tracking-tight hidden sm:inline">
@@ -404,7 +404,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
       {isOpen && (
         <div
           dir={isEn ? 'ltr' : 'rtl'}
-          className="fixed inset-x-3 bottom-3 top-14 sm:inset-auto sm:bottom-6 sm:right-6 sm:w-[430px] sm:h-[650px] sm:max-h-[84vh] z-50 bg-white rounded-3xl shadow-2xl border border-[#F8DDE6] flex flex-col overflow-hidden animate-fadeIn"
+          className="fixed inset-x-3 bottom-3 top-14 sm:inset-auto sm:bottom-20 lg:bottom-6 sm:right-6 sm:w-[430px] sm:h-[650px] sm:max-h-[84vh] z-50 bg-white rounded-3xl shadow-2xl border border-[#F8DDE6] flex flex-col overflow-hidden animate-fadeIn"
         >
           {/* Luxury Header */}
           <div className="bg-gradient-to-r from-[#AD647D] via-[#9B506A] to-[#8C465F] text-white px-4 py-3.5 shrink-0">

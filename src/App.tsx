@@ -6,6 +6,8 @@
 import React, { useState } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Navbar } from './components/layout/Navbar';
+import { FixedBottomNav } from './components/layout/FixedBottomNav';
+import { SearchModal } from './components/layout/SearchModal';
 import { BottomNavSection } from './components/layout/BottomNavSection';
 import { Footer } from './components/layout/Footer';
 import { HomeView } from './components/home/HomeView';
@@ -57,13 +59,15 @@ const MainAppContent: React.FC = () => {
     visiblePackages,
     settings,
     activeReferralCode,
-    compareList
+    compareList,
+    language
   } = useStore();
   const [showReferralBanner, setShowReferralBanner] = useState(true);
 
   // Active navigation tab
   const [currentTab, setCurrentTab] = useState<string>('home');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   // Modals & Direct route state
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
@@ -434,60 +438,86 @@ const MainAppContent: React.FC = () => {
     }
 
     if (currentTab === 'admin') {
-      const isCheckingAdmin =
-        authLoading ||
-        adminCheckLoading ||
-        adminVerifyLoading ||
-        (isStaff && !serverStaffVerified && adminVerifyError === null);
+      const isCheckingAdmin = authLoading || adminCheckLoading || adminVerifyLoading;
 
       if (isCheckingAdmin) {
         return (
-          <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
+          <div
+            data-testid="admin-verifying-state"
+            className="flex flex-col items-center justify-center py-24 space-y-4 text-center"
+          >
             <div className="w-12 h-12 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
               <Flower2 className="w-6 h-6 text-[#AD647D]" />
             </div>
-            <span className="text-xs font-bold text-[#AD647D]">جاري التحقق من صلاحيات الإدارة...</span>
+            <span className="text-xs font-bold text-[#AD647D]">
+              {language === 'en'
+                ? 'Verifying administrator permissions...'
+                : 'جاري التحقق من صلاحيات الإدارة...'}
+            </span>
           </div>
         );
       }
       if (!isStaff || !serverStaffVerified) {
+        const displayError = isStaff
+          ? adminVerifyError ||
+            (language === 'en'
+              ? 'Unable to complete server administrator verification. Please retry.'
+              : 'تعذر إكمال التحقق من صلاحيات الإدارة على الخادم. يرجى الضغط على إعادة المحاولة.')
+          : null;
+
         return (
-          <div className="max-w-md mx-auto my-16 p-8 bg-white border border-[#F8DDE6] rounded-3xl text-center space-y-4 shadow-sm animate-fadeIn">
+          <div
+            data-testid="admin-protected-card"
+            className="max-w-md mx-auto my-16 p-8 bg-white border border-[#F8DDE6] rounded-3xl text-center space-y-4 shadow-sm animate-fadeIn"
+          >
             <div className="w-14 h-14 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
               <ShieldAlert className="w-8 h-8" />
             </div>
-            <h3 className="text-lg font-bold text-[#2D141E]">لوحة التحكم محمية بصلاحيات الإدارة</h3>
+            <h3 className="text-lg font-bold text-[#2D141E]">
+              {language === 'en'
+                ? 'Admin Dashboard Protected'
+                : 'لوحة التحكم محمية بصلاحيات الإدارة'}
+            </h3>
             <p className="text-xs text-gray-500">
-              هذه الصفحة مخصصة لمسؤولي وموظفي المتجر المصرح لهم فقط. يرجى تسجيل الدخول بحساب إداري معتمد.
+              {language === 'en'
+                ? 'This page is restricted to authorized store administrators and staff only. Please sign in with an approved admin account.'
+                : 'هذه الصفحة مخصصة لمسؤولي وموظفي المتجر المصرح لهم فقط. يرجى تسجيل الدخول بحساب إداري معتمد.'}
             </p>
-            {isStaff && adminVerifyError && (
-              <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-2xl text-[11px] text-amber-800">
-                {adminVerifyError}
+            {displayError && (
+              <div
+                data-testid="admin-verify-error"
+                className="p-3 bg-amber-50/80 border border-amber-200 rounded-2xl text-[11px] text-amber-800 leading-relaxed"
+              >
+                {displayError}
               </div>
             )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               {isStaff && (
                 <button
+                  type="button"
+                  data-testid="admin-retry-button"
                   onClick={() => {
                     setAdminCheckLoading(true);
                     verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
                   }}
-                  className="py-2.5 px-5 bg-[#C9A46A] text-white rounded-xl text-xs font-bold cursor-pointer"
+                  className="min-h-[44px] py-2.5 px-5 bg-[#C9A46A] hover:bg-[#b59157] text-white rounded-xl text-xs font-bold cursor-pointer transition"
                 >
-                  إعادة التحقق من الصلاحيات
+                  {language === 'en' ? 'Retry' : 'إعادة المحاولة'}
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => setCurrentTab('account')}
-                className="py-2.5 px-5 bg-[#AD647D] text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="min-h-[44px] py-2.5 px-5 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold cursor-pointer transition"
               >
-                تسجيل الدخول
+                {language === 'en' ? 'Sign In' : 'تسجيل الدخول'}
               </button>
               <button
+                type="button"
                 onClick={() => setCurrentTab('home')}
-                className="py-2.5 px-5 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer"
+                className="min-h-[44px] py-2.5 px-5 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer transition"
               >
-                العودة للمتجر
+                {language === 'en' ? 'Back to Store' : 'العودة للمتجر'}
               </button>
             </div>
           </div>
@@ -533,16 +563,13 @@ const MainAppContent: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col justify-between bg-[#FFFDFD] text-[#2D141E] w-full max-w-full overflow-x-hidden">
       
-      {/* Top Navbar */}
+      {/* Top Navbar (Strictly 3 controls + SideDrawer) */}
       <Navbar
         currentTab={currentTab}
         setCurrentTab={handleNavigate}
         onOpenCart={() => setIsCartOpen(true)}
         onOpenCompare={() => setIsCompareOpen(true)}
         onSelectProduct={handleSelectProduct}
-        onSelectPackage={handleSelectPackage}
-        searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
       />
 
       {/* Floating Referral Welcome Banner */}
@@ -641,12 +668,32 @@ const MainAppContent: React.FC = () => {
         onOpenCart={() => setIsCartOpen(true)}
       />
 
-      {/* Floating Compare Button when items are in compare list */}
+      {/* Global Search Modal (Triggered from Fixed Bottom Nav) */}
+      <SearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        onSelectProduct={handleSelectProduct}
+        onSelectPackage={handleSelectPackage}
+        onNavigate={handleNavigate}
+      />
+
+      {/* Fixed Bottom Navigation Bar (6 items: Home, Search, Wishlist, Account, Contact, Language) */}
+      <FixedBottomNav
+        currentTab={currentTab}
+        onNavigate={handleNavigate}
+        onOpenSearch={() => setIsSearchOpen(true)}
+        isSearchOpen={isSearchOpen}
+        hidden={isCartOpen || isCheckoutOpen}
+      />
+
+      {/* Floating Compare Button positioned cleanly above Fixed Bottom Nav on mobile/tablet */}
       {compareList.length > 0 && (
         <button
           type="button"
           onClick={() => setIsCompareOpen(true)}
-          className="fixed bottom-6 left-6 z-40 bg-gradient-to-r from-[#2D141E] via-[#4A2030] to-[#2D141E] text-white px-4 py-3 rounded-full shadow-2xl border border-[#C9A46A]/50 hover:border-[#C9A46A] flex items-center gap-2.5 transition transform hover:scale-105 active:scale-95 animate-fadeIn cursor-pointer"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 lg:bottom-6 lg:left-6 z-40 bg-gradient-to-r from-[#2D141E] via-[#4A2030] to-[#2D141E] text-white px-4 py-3 rounded-full shadow-2xl border border-[#C9A46A]/50 hover:border-[#C9A46A] flex items-center gap-2.5 transition transform hover:scale-105 active:scale-95 animate-fadeIn cursor-pointer"
           title="عرض جدول مقارنة الباقات"
         >
           <Scale className="w-4 h-4 text-[#C9A46A]" />

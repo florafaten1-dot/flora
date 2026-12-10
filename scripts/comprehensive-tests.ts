@@ -685,19 +685,24 @@ assert(
   '13.4 StoreContext exposes adminVerifyLoading/Error and force-refreshes Firebase ID token on 401 retry'
 );
 
+const sideDrawerTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/SideDrawer.tsx'), 'utf-8');
+const fixedBottomNavTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/FixedBottomNav.tsx'), 'utf-8');
+const supportChatTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/support/SupportChatWidget.tsx'), 'utf-8');
+const footerTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/Footer.tsx'), 'utf-8');
+
 assert(
-  navbarTsxContent.includes('{!authLoading && isStaff ?') &&
-  navbarTsxContent.includes('{!authLoading && isStaff &&') &&
+  sideDrawerTsxContent.includes('{!authLoading && isStaff &&') &&
+  !navbarTsxContent.includes('لوحة الإدارة') &&
   userAccountContent.includes('{isStaff &&'),
-  '13.5 Admin Dashboard buttons in Navbar & UserAccountView are strictly gated behind isStaff (hidden for ordinary customers)'
+  '13.5 Admin Dashboard buttons in SideDrawer & UserAccountView are strictly gated behind isStaff (and removed from Top Header)'
 );
 
 assert(
-  appTsxContent.includes('adminVerifyLoading') &&
-  appTsxContent.includes('(isStaff && !serverStaffVerified && adminVerifyError === null)') &&
+  appTsxContent.includes('const isCheckingAdmin = authLoading || adminCheckLoading || adminVerifyLoading;') &&
+  !appTsxContent.includes('(isStaff && !serverStaffVerified && adminVerifyError === null)') &&
   appTsxContent.includes('if (!isStaff || !serverStaffVerified)') &&
   appTsxContent.includes("tabParam === 'admin' || pathIsAdmin || hashIsAdmin"),
-  '13.6 App.tsx eliminates premature access-denied flash for staff while strictly blocking /admin and ?tab=admin for non-staff'
+  '13.6 App.tsx eliminates the infinite adminVerifyError===null spinner trap while strictly blocking /admin and ?tab=admin for non-staff'
 );
 
 assert(
@@ -788,6 +793,70 @@ assert(
   initialCategoryNames.includes('بوكسات الفخامة والجلد') &&
   initialCategoryNames.includes('بالونات وتوزيعات هيليوم'),
   '14.4 Store catalog categories & products remain untouched in initialData / DB layer'
+);
+
+// --- 15. Admin Verification Timeout, Top Header 3-Item Layout, Bottom Bar & Side Drawer ---
+console.log('\n--- 15. Admin Verification Timeout & Navigation Redesign ---');
+
+assert(
+  storeContextContent.includes('VERIFY_TIMEOUT_MS = 15_000') &&
+  storeContextContent.includes('new AbortController()') &&
+  storeContextContent.includes('signal: controller.signal') &&
+  storeContextContent.includes('res.status === 404') &&
+  storeContextContent.includes('withTimeout') &&
+  appTsxContent.includes('إعادة المحاولة'),
+  '15.1 StoreContext enforces 15s AbortController timeout, HTTP 404 diagnostic, bounded auth loading, and App.tsx exposes Retry CTA'
+);
+
+assert(
+  storeContextContent.includes("document.documentElement.dir = language === 'en' ? 'ltr' : 'rtl'"),
+  '15.2 Global RTL/LTR document direction stays synchronized with store language'
+);
+
+assert(
+  navbarTsxContent.includes('header-menu-button') &&
+  navbarTsxContent.includes('header-logo-button') &&
+  navbarTsxContent.includes('header-cart-button') &&
+  !navbarTsxContent.includes('wa.me') &&
+  !navbarTsxContent.includes('bottom-nav-search') &&
+  !navbarTsxContent.includes('تتبع الطلب') &&
+  !navbarTsxContent.includes('المفضلة'),
+  '15.3 Top Header strictly retains ONLY 3 controls (Menu button, Brand Logo, Cart button)'
+);
+
+assert(
+  fixedBottomNavTsxContent.includes('bottom-nav-home') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-search') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-wishlist') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-account') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-contact') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-language') &&
+  fixedBottomNavTsxContent.includes('env(safe-area-inset-bottom)'),
+  '15.4 FixedBottomNav renders all 6 required navigation buttons with Safe Area inset padding'
+);
+
+assert(
+  sideDrawerTsxContent.includes("'home'") &&
+  sideDrawerTsxContent.includes("'products'") &&
+  sideDrawerTsxContent.includes("'packages'") &&
+  sideDrawerTsxContent.includes('visibleCategories') &&
+  sideDrawerTsxContent.includes('activeOccasions') &&
+  sideDrawerTsxContent.includes("'wishlist'") &&
+  sideDrawerTsxContent.includes("'account'") &&
+  sideDrawerTsxContent.includes("'tracking'") &&
+  sideDrawerTsxContent.includes("'contact'") &&
+  sideDrawerTsxContent.includes("'about'") &&
+  sideDrawerTsxContent.includes("'affiliate'") &&
+  sideDrawerTsxContent.includes('toggleLanguage') &&
+  sideDrawerTsxContent.includes('logout'),
+  '15.5 SideDrawer contains all required store links, expandable categories & occasions, language switcher, and auth controls'
+);
+
+assert(
+  supportChatTsxContent.includes('bottom-[calc(4.75rem+env(safe-area-inset-bottom))]') &&
+  appTsxContent.includes('bottom-[calc(4.75rem+env(safe-area-inset-bottom))]') &&
+  footerTsxContent.includes('pb-28'),
+  '15.6 Floating SupportChatWidget, Compare button, and Footer clear FixedBottomNav without overlapping'
 );
 
 // --- SUMMARY ---
