@@ -236,15 +236,19 @@ const MainAppContent: React.FC = () => {
   }, []);
 
   const adminTabEntryVerifiedRef = React.useRef(false);
+  const [adminWaitSeconds, setAdminWaitSeconds] = useState(0);
+  const [adminWatchdogTimedOut, setAdminWatchdogTimedOut] = useState(false);
 
   // Verify admin access against backend token/Firestore when entering admin tab
   React.useEffect(() => {
     if (currentTab !== 'admin') {
       adminTabEntryVerifiedRef.current = false;
+      setAdminCheckLoading(false);
+      setAdminWaitSeconds(0);
+      setAdminWatchdogTimedOut(false);
       return;
     }
 
-    let active = true;
     if (
       isStaff &&
       !serverStaffVerified &&
@@ -253,15 +257,40 @@ const MainAppContent: React.FC = () => {
       !adminTabEntryVerifiedRef.current
     ) {
       adminTabEntryVerifiedRef.current = true;
+      setAdminWatchdogTimedOut(false);
       setAdminCheckLoading(true);
+      // Never gate setAdminCheckLoading(false) on an effect-local flag that resets when adminVerifyLoading flips true
       verifyAdminAccess(false).finally(() => {
-        if (active) setAdminCheckLoading(false);
+        setAdminCheckLoading(false);
       });
     }
-    return () => {
-      active = false;
-    };
   }, [currentTab, isStaff, serverStaffVerified, adminVerifyLoading, adminVerifyError, verifyAdminAccess]);
+
+  // Safety watchdog & live diagnostic elapsed timer while checking admin permissions
+  React.useEffect(() => {
+    const isCheckingNow =
+      currentTab === 'admin' &&
+      !adminWatchdogTimedOut &&
+      (authLoading || adminCheckLoading || adminVerifyLoading);
+
+    if (!isCheckingNow) {
+      setAdminWaitSeconds(0);
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setAdminWaitSeconds((prev) => {
+        const next = prev + 1;
+        if (next >= 17) {
+          setAdminCheckLoading(false);
+          setAdminWatchdogTimedOut(true);
+        }
+        return next;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [currentTab, authLoading, adminCheckLoading, adminVerifyLoading, adminWatchdogTimedOut]);
 
   // Handle Deep Linking for Products (/product/:id, ?product=, #/product/) and Packages (/package/:id, ?package=, #/package/)
   React.useEffect(() => {
@@ -547,13 +576,23 @@ const MainAppContent: React.FC = () => {
     }
 
     if (currentTab === 'admin') {
-      const isCheckingAdmin = authLoading || adminCheckLoading || adminVerifyLoading;
+      const isCheckingAdmin =
+        !adminWatchdogTimedOut &&
+        (authLoading || adminCheckLoading || adminVerifyLoading);
 
       if (isCheckingAdmin) {
+        const diagnosticStage = authLoading
+          ? language === 'en'
+            ? 'Step 1/2: Checking Firebase Auth session...'
+            : 'الخطوة 1/2: التحقق من جلسة المصادقة في Firebase...'
+          : language === 'en'
+          ? 'Step 2/2: Contacting backend endpoint POST /api/admin/verify...'
+          : 'الخطوة 2/2: الاتصال بخادم التطبيق عبر POST /api/admin/verify...';
+
         return (
           <div
             data-testid="admin-verifying-state"
-            className="flex flex-col items-center justify-center py-24 space-y-4 text-center"
+            className="flex flex-col items-center justify-center py-24 px-4 space-y-4 text-center"
           >
             <div className="w-12 h-12 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
               <Flower2 className="w-6 h-6 text-[#AD647D]" />
@@ -563,11 +602,43 @@ const MainAppContent: React.FC = () => {
                 ? 'Verifying administrator permissions...'
                 : 'جاري التحقق من صلاحيات الإدارة...'}
             </span>
+            <span className="text-[11px] text-gray-500 max-w-md">
+              {diagnosticStage}
+              {adminWaitSeconds >= 3 ? ` (${adminWaitSeconds}s)` : ''}
+            </span>
+            {adminWaitSeconds >= 5 && (
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminWatchdogTimedOut(false);
+                    setAdminWaitSeconds(0);
+                    setAdminCheckLoading(true);
+                    verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
+                  }}
+                  className="min-h-[40px] py-2 px-4 bg-[#C9A46A] hover:bg-[#b59157] text-white rounded-xl text-xs font-bold cursor-pointer transition"
+                >
+                  {language === 'en' ? 'Retry Now' : 'إعادة المحاولة الآن'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('home')}
+                  className="min-h-[40px] py-2 px-4 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer transition"
+                >
+                  {language === 'en' ? 'Back to Store' : 'العودة للمتجر'}
+                </button>
+              </div>
+            )}
           </div>
         );
       }
       if (!isStaff || !serverStaffVerified) {
-        const displayError = isStaff
+        const displayError = adminWatchdogTimedOut
+          ? adminVerifyError ||
+            (language === 'en'
+              ? 'Verification timed out waiting for POST /api/admin/verify. Please check that the API server is deployed and reachable on the current domain.'
+              : 'انتهت مهلة انتظار التحقق من الصلاحيات (17 ثانية). يرجى التأكد من عمل خادم API على المسار POST /api/admin/verify في النطاق الحالي ثم الضغط على إعادة المحاولة.')
+          : isStaff
           ? adminVerifyError ||
             (language === 'en'
               ? 'Unable to complete server administrator verification. Please retry.'
@@ -606,6 +677,8 @@ const MainAppContent: React.FC = () => {
                   type="button"
                   data-testid="admin-retry-button"
                   onClick={() => {
+                    setAdminWatchdogTimedOut(false);
+                    setAdminWaitSeconds(0);
                     setAdminCheckLoading(true);
                     verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
                   }}

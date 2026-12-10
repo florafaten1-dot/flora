@@ -636,10 +636,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
-  // Firebase Auth listener (Zero waterfall blocking for verified SuperAdmin)
+  // Firebase Auth listener (Zero waterfall blocking for verified SuperAdmin + hard safety timeout)
   useEffect(() => {
     let mounted = true;
+    const authSafetyTimer = setTimeout(() => {
+      if (mounted) setAuthLoading(false);
+    }, 10000);
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      clearTimeout(authSafetyTimer);
       if (!mounted) return;
       setCurrentUser(user);
       if (user) {
@@ -706,6 +711,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return () => {
       mounted = false;
+      clearTimeout(authSafetyTimer);
       unsubscribe();
     };
   }, [syncAuthenticatedUserProfile, withTimeout]);
@@ -1113,6 +1119,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const verifyPromise = runVerification().finally(() => {
       if (inFlightVerifyRef.current?.promise === verifyPromise) {
         inFlightVerifyRef.current = null;
+        setAdminVerifyLoading(false);
       }
     });
     inFlightVerifyRef.current = { uid: currentUser.uid, promise: verifyPromise };

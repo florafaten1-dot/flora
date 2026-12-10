@@ -698,11 +698,15 @@ assert(
 );
 
 assert(
-  appTsxContent.includes('const isCheckingAdmin = authLoading || adminCheckLoading || adminVerifyLoading;') &&
+  appTsxContent.includes('!adminWatchdogTimedOut') &&
+  appTsxContent.includes('authLoading || adminCheckLoading || adminVerifyLoading') &&
+  appTsxContent.includes('adminWatchdogTimedOut') &&
+  appTsxContent.includes('POST /api/admin/verify') &&
   !appTsxContent.includes('(isStaff && !serverStaffVerified && adminVerifyError === null)') &&
+  !appTsxContent.includes('if (active) setAdminCheckLoading(false)') &&
   appTsxContent.includes('if (!isStaff || !serverStaffVerified)') &&
   appTsxContent.includes("tabParam === 'admin' || pathIsAdmin || hashIsAdmin"),
-  '13.6 App.tsx eliminates the infinite adminVerifyError===null spinner trap while strictly blocking /admin and ?tab=admin for non-staff'
+  '13.6 App.tsx eliminates the infinite spinner traps, adds live verification diagnostics + 17s watchdog, and strictly blocks /admin for non-staff'
 );
 
 assert(
