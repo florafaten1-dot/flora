@@ -1,14 +1,14 @@
 import express from 'express';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-import crypto from 'crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, runTransaction } from 'firebase/firestore/lite';
-import { SUPER_ADMIN_EMAIL } from './src/lib/constants';
-import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils';
-import { parseDirectItemRoute } from './src/lib/shareLinks';
+import { getFirestore, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
+import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
+import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
+import { parseDirectItemRoute } from './src/lib/shareLinks.js';
 import {
   buildCustomerReplyEmail,
   buildNewTicketAdminEmail,
@@ -21,12 +21,22 @@ import {
   sendTransactionalEmail,
   updateSupportTicketAsStaff,
   verifyCustomerOrderOwnership
-} from './src/lib/serverSupport';
-import { SupportIssueType, SupportMessage, SupportTicket, SupportTicketStatus } from './src/types';
-import firebaseConfig from './firebase-applet-config.json';
+} from './src/lib/serverSupport.js';
+import type { SupportIssueType, SupportMessage, SupportTicket, SupportTicketStatus } from './src/types/index.js';
+import { firebaseServerConfig as firebaseConfig } from './src/lib/firebaseServerConfig.js';
 
-const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+let dbInstance: Firestore | null = null;
+try {
+  if (firebaseConfig.projectId) {
+    const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
+    dbInstance = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId || '(default)');
+  }
+} catch (initErr) {
+  console.error(
+    '[server] Deferred Firebase client initialization warning:',
+    initErr instanceof Error ? initErr.message : initErr
+  );
+}
 
 dotenv.config();
 
@@ -81,6 +91,16 @@ class UpstreamServiceError extends Error {
     super(message);
     this.name = 'UpstreamServiceError';
   }
+}
+
+function getServerFirestore(): Firestore {
+  if (dbInstance) return dbInstance;
+  if (!firebaseConfig.projectId) {
+    throw new UpstreamServiceError('إعدادات مشروع Firebase غير متوفرة على الخادم.');
+  }
+  const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
+  dbInstance = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId || '(default)');
+  return dbInstance;
 }
 
 async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
@@ -191,6 +211,9 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
   }
 
   const projectId = firebaseConfig.projectId;
+  if (!projectId) {
+    throw new UpstreamServiceError('إعدادات مشروع Firebase غير متوفرة على الخادم.');
+  }
   const expectedIssuer = `https://securetoken.google.com/${projectId}`;
 
   if (payload.aud !== projectId) {
@@ -251,6 +274,9 @@ async function fetchUserProfileWithToken(
   uid: string
 ): Promise<{ role?: string; status?: string } | null> {
   const projectId = firebaseConfig.projectId;
+  if (!projectId) {
+    throw new UpstreamServiceError('إعدادات مشروع Firebase غير متوفرة على الخادم.');
+  }
   const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
@@ -349,7 +375,19 @@ async function verifyStaffAuthorization(
 
 // Health Check
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'flora-faten-api', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    service: 'flora-faten-api',
+    runtime: 'node',
+    nodeVersion: process.version,
+    firebaseConfigured: Boolean(firebaseConfig.projectId),
+    firebaseConnection: dbInstance
+      ? 'initialized'
+      : firebaseConfig.projectId
+      ? 'configured'
+      : 'unconfigured',
+    timestamp: new Date().toISOString()
+  });
 });
 
 // Server-Side Staff Role Verification Endpoint
@@ -494,8 +532,10 @@ app.post('/api/orders/create', async (req, res) => {
     let deliveryFeeDefault = 20;
     let storeCities: any[] = [];
 
+    const serverDb = getServerFirestore();
+
     try {
-      const settingsSnap = await getDoc(doc(db, 'storeSettings', 'general'));
+      const settingsSnap = await getDoc(doc(serverDb, 'storeSettings', 'general'));
       if (settingsSnap.exists()) {
         const sData = settingsSnap.data();
         if (typeof sData.minOrderAmount === 'number') minOrderAmount = sData.minOrderAmount;
@@ -520,11 +560,11 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    const orderRef = doc(db, 'orders', orderId);
+    const orderRef = doc(serverDb, 'orders', orderId);
     let createdOrder: any = null;
 
     // 6. Execute atomic transaction for idempotency, authoritative pricing, package expansion & stock deduction
-    await runTransaction(db, async (transaction) => {
+    await runTransaction(serverDb, async (transaction) => {
       // A. Idempotency check FIRST
       const existingOrderSnap = await transaction.get(orderRef);
       if (existingOrderSnap.exists()) {
@@ -578,7 +618,7 @@ app.post('/api/orders/create', async (req, res) => {
       // C. Read all referenced Packages
       const packageMap = new Map<string, any>();
       for (const pkgId of uniquePackageIds) {
-        const pkgRef = doc(db, 'packages', pkgId);
+        const pkgRef = doc(serverDb, 'packages', pkgId);
         const pkgSnap = await transaction.get(pkgRef);
         if (!pkgSnap.exists()) {
           throw new Error(`عذراً، الباقة المطلوبة لم تعد متاحة في المتجر.`);
@@ -602,7 +642,7 @@ app.post('/api/orders/create', async (req, res) => {
       // D. Read all unique Products (individual + package components) in one pass
       const productMap = new Map<string, { ref: any; data: any }>();
       for (const prodId of directProductIds) {
-        const prodRef = doc(db, 'products', prodId);
+        const prodRef = doc(serverDb, 'products', prodId);
         const prodSnap = await transaction.get(prodRef);
         if (!prodSnap.exists()) {
           throw new Error(`المنتج "${prodId}" لم يعد متاحاً في المتجر.`);
@@ -618,7 +658,7 @@ app.post('/api/orders/create', async (req, res) => {
       let couponSnap: any = null;
       let couponRef: any = null;
       if (payload.couponCode && typeof payload.couponCode === 'string') {
-        couponRef = doc(db, 'coupons', payload.couponCode.trim().toUpperCase());
+        couponRef = doc(serverDb, 'coupons', payload.couponCode.trim().toUpperCase());
         couponSnap = await transaction.get(couponRef);
       }
 
@@ -1032,7 +1072,7 @@ app.post('/api/support/chat', async (req, res) => {
       : [];
 
     const result = await handleSupportChat({
-      db,
+      db: getServerFirestore(),
       message: message.trim(),
       history: safeHistory,
       language: language === 'en' ? 'en' : 'ar',
@@ -1133,7 +1173,7 @@ app.post('/api/support/tickets', async (req, res) => {
     const ticketId = `tkt_${Date.now()}_${randomSuffix}`;
     const ticketNumber = `TKT-${yyyyMM}-${randomSuffix}`;
 
-    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const { supportSettings } = await loadStoreSettingsAndSupport(getServerFirestore());
     const adminRecipientEmail = supportSettings.supportEmail || 'floraf.aten1@gmail.com';
     const adminTicketUrl = buildTrustedAdminTicketUrl(req, ticketId);
 
@@ -1220,7 +1260,7 @@ app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
       return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
     }
 
-    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const { supportSettings } = await loadStoreSettingsAndSupport(getServerFirestore());
     const staffName =
       typeof req.body?.staffName === 'string' && req.body.staffName.trim()
         ? req.body.staffName.trim().slice(0, 120)
@@ -1300,7 +1340,7 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
       return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
     }
 
-    const { supportSettings } = await loadStoreSettingsAndSupport(db);
+    const { supportSettings } = await loadStoreSettingsAndSupport(getServerFirestore());
     const adminRecipientEmail = supportSettings.supportEmail || 'floraf.aten1@gmail.com';
     const adminTicketUrl = buildTrustedAdminTicketUrl(req, ticketId);
 
@@ -1350,6 +1390,21 @@ app.all('/api/*', (_req, res) => {
   });
 });
 
+// Global Express JSON error handler for /api/* (prevents plain-text/HTML 500 fallback on malformed JSON or middleware exceptions)
+app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (res.headersSent) return;
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  console.error(`[API Error Middleware] HTTP ${status}:`, err?.message || err);
+  res.status(status).json({
+    success: false,
+    code: status === 400 ? 'BAD_REQUEST' : 'INTERNAL_ERROR',
+    error:
+      status === 400
+        ? 'صيغة البيانات المرسلة في الطلب غير صالحة.'
+        : 'حدث خطأ داخلي في خادم التحقق من الصلاحيات.'
+  });
+});
+
 function extractSafeRequestOrigin(req: express.Request): string | null {
   const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
   const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'https';
@@ -1381,8 +1436,9 @@ function shouldRenderItemOpenGraph(req: express.Request) {
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
 
-  if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
+  if (!isProduction && !process.env.VERCEL) {
+    const vitePkg = ['vi', 'te'].join('');
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
@@ -1397,7 +1453,7 @@ async function startServer() {
         const templatePath = path.resolve(__dirname, 'index.html');
         let template = fs.readFileSync(templatePath, 'utf-8');
         const meta = await resolveItemOpenGraphMeta({
-          db,
+          db: getServerFirestore(),
           match,
           requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
         });
@@ -1421,7 +1477,7 @@ async function startServer() {
         try {
           const template = fs.readFileSync(distIndexPath, 'utf-8');
           const meta = await resolveItemOpenGraphMeta({
-            db,
+            db: getServerFirestore(),
             match,
             requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
           });

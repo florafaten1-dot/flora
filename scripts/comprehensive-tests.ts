@@ -911,16 +911,19 @@ assert(
 );
 
 assert(
-  serverTsContent.includes("await import('vite')") &&
+  serverTsContent.includes('!isProduction && !process.env.VERCEL') &&
+  serverTsContent.includes('/* @vite-ignore */') &&
   !serverTsContent.includes("import { createServer as createViteServer } from 'vite'") &&
   serverTsContent.includes("app.all('/api/*'") &&
   serverTsContent.includes('process.env.VERCEL') &&
   serverTsContent.includes('export default app;'),
-  '16.2 server.ts lazy-loads Vite only in dev, enforces JSON 404 for unknown /api/* routes, and exports app cleanly for Vercel'
+  '16.2 server.ts lazy-loads Vite only in non-Vercel dev, enforces JSON 404 for unknown /api/* routes, and exports app cleanly for Vercel'
 );
 
 process.env.SKIP_SERVER_LISTEN = '1';
-const { normalizeVercelApiRequestUrl } = await import('../api/index');
+const apiIndexMod = await import('../api/index');
+const { normalizeVercelApiRequestUrl } = apiIndexMod;
+const vercelHandler = apiIndexMod.default;
 assert(
   apiIndexContent.includes('normalizeVercelApiRequestUrl') &&
   normalizeVercelApiRequestUrl('/api/index?__path=admin/verify') === '/api/admin/verify' &&
@@ -928,6 +931,313 @@ assert(
   normalizeVercelApiRequestUrl('/api/admin/verify') === '/api/admin/verify',
   '16.3 api/index.ts preserves full /api/* paths across Vercel rewrites and query parameters'
 );
+
+const serverSupportContent = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/serverSupport.ts'), 'utf-8');
+const firebaseServerConfigContent = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebaseServerConfig.ts'), 'utf-8');
+
+assert(
+  apiIndexContent.includes("from '../server.js'") &&
+  serverTsContent.includes("from './src/lib/firebaseServerConfig.js'") &&
+  serverTsContent.includes("from './src/lib/serverSupport.js'") &&
+  !serverTsContent.includes("firebase-applet-config.json'") &&
+  !serverSupportContent.includes("firebase-applet-config.json'") &&
+  firebaseServerConfigContent.includes('createRequire(import.meta.url)'),
+  '16.4 Server entrypoints use explicit .js ESM extensions and Node-22-safe JSON config loading (prevents FUNCTION_INVOCATION_FAILED)'
+);
+
+assert(
+  vercelJson.functions?.['api/index.ts']?.includeFiles === 'firebase-applet-config.json' &&
+  serverTsContent.includes("app.use('/api', (err: any,"),
+  '16.5 vercel.json bundles firebase-applet-config.json with api/index.ts and server.ts enforces JSON error middleware'
+);
+
+// --- 17. Live HTTP Vercel Handler, Body Safety & Cryptographic /api/admin/verify Matrix ---
+console.log('\n--- 17. Live HTTP Handler, Pre-Parsed Body Guard & /api/admin/verify Matrix ---');
+
+const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
+assert(
+  pkgJson.engines?.node === '22.x',
+  '17.1 package.json pins Node.js 22.x engine for Vercel serverless compatibility'
+);
+
+assert(
+  adminDashboardContent.includes('if (!currentUser || !isStaff || !serverStaffVerified)') &&
+  appTsxContent.includes('lastAdminAuthKeyRef'),
+  '17.2 AdminDashboard enforces post-hook !serverStaffVerified guard and App.tsx resets entry lock on auth user change'
+);
+
+const http = await import('node:http');
+const cryptoMod = await import('node:crypto');
+const firebaseCfgJson = JSON.parse(
+  fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf-8')
+);
+
+const testServer = http.createServer((req, res) => vercelHandler(req, res));
+await new Promise<void>((resolve) => testServer.listen(0, '127.0.0.1', () => resolve()));
+const addr = testServer.address();
+const baseUrl =
+  typeof addr === 'object' && addr ? `http://127.0.0.1:${addr.port}` : 'http://127.0.0.1:0';
+
+try {
+  // 17.3 Real HTTP GET /api/health
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  const healthText = await healthRes.text();
+  const healthJson = JSON.parse(healthText);
+  assert(
+    healthRes.status === 200 &&
+    healthJson.status === 'ok' &&
+    healthJson.firebaseConfigured === true &&
+    typeof healthJson.nodeVersion === 'string' &&
+    ['initialized', 'configured'].includes(healthJson.firebaseConnection) &&
+    !healthText.includes('private_key') &&
+    !healthText.includes('AIza'),
+    '17.3 GET /api/health returns 200 with safe Firebase status, Node version, and zero secrets'
+  );
+
+  // 17.4 Unknown /api/* route returns JSON 404 (not HTML)
+  const notFoundRes = await fetch(`${baseUrl}/api/nonexistent-endpoint-check`);
+  const notFoundJson = await notFoundRes.json();
+  assert(
+    notFoundRes.status === 404 &&
+    notFoundJson.success === false &&
+    notFoundJson.code === 'API_ROUTE_NOT_FOUND',
+    '17.4 Unknown /api/* endpoint returns structured JSON 404'
+  );
+
+  // 17.5 Missing Bearer token returns 401 MISSING_TOKEN
+  const noTokenRes = await fetch(`${baseUrl}/api/admin/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  const noTokenJson = await noTokenRes.json();
+  assert(
+    noTokenRes.status === 401 && noTokenJson.code === 'MISSING_TOKEN',
+    '17.5 POST /api/admin/verify without token returns 401 MISSING_TOKEN'
+  );
+
+  // 17.6 Malformed JWT returns 401 INVALID_TOKEN
+  const badJwtRes = await fetch(`${baseUrl}/api/admin/verify`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer invalid.jwt.payload'
+    },
+    body: '{}'
+  });
+  const badJwtJson = await badJwtRes.json();
+  assert(
+    badJwtRes.status === 401 && badJwtJson.code === 'INVALID_TOKEN',
+    '17.6 POST /api/admin/verify with malformed JWT returns 401 INVALID_TOKEN'
+  );
+
+  // 17.7 Pre-parsed malformed JSON body in Vercel req.body returns clean 400 JSON (never throws 500)
+  let mock400Status = 0;
+  let mock400Body = '';
+  const captureRes: any = {
+    statusCode: 200,
+    headersSent: false,
+    setHeader: () => {},
+    end(chunk?: any) {
+      mock400Status = this.statusCode;
+      mock400Body = String(chunk || '');
+    }
+  };
+  vercelHandler(
+    {
+      url: '/api/admin/verify',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"broken-json":',
+      readableEnded: true,
+      complete: true
+    } as any,
+    captureRes
+  );
+  const parsed400 = JSON.parse(mock400Body || '{}');
+  assert(
+    mock400Status === 400 && parsed400.code === 'BAD_REQUEST',
+    '17.7 Pre-parsed invalid JSON string on Vercel req.body cleanly returns HTTP 400 BAD_REQUEST'
+  );
+
+  // 17.8–17.12 Cryptographic RS256 JWT + Firestore profile role matrix (scoped test fetch double)
+  const { publicKey, privateKey } = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const TEST_KID = 'test-rsa-kid-2026';
+
+  const signTestJwt = (payloadObj: Record<string, unknown>, kid = TEST_KID) => {
+    const b64url = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const h = b64url({ alg: 'RS256', typ: 'JWT', kid });
+    const p = b64url(payloadObj);
+    const signer = cryptoMod.createSign('RSA-SHA256');
+    signer.update(`${h}.${p}`);
+    signer.end();
+    const sig = signer.sign(privateKey).toString('base64url');
+    return `${h}.${p}.${sig}`;
+  };
+
+  let mockFirestoreResponse: () => Response = () =>
+    new Response(JSON.stringify({ fields: { role: { stringValue: 'customer' }, status: { stringValue: 'active' } } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+      return new Response(JSON.stringify({ [TEST_KID]: publicKeyPem }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'max-age=300',
+          Date: new Date().toUTCString()
+        }
+      });
+    }
+    if (urlStr.startsWith('https://firestore.googleapis.com/v1/')) {
+      return mockFirestoreResponse();
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const projectId = firebaseCfgJson.projectId;
+    const issuer = `https://securetoken.google.com/${projectId}`;
+
+    // 17.8 Expired RS256 token rejected with 401
+    const expiredJwt = signTestJwt({
+      aud: projectId,
+      iss: issuer,
+      sub: 'uid_expired',
+      email: 'owner@example.com',
+      email_verified: true,
+      iat: nowSec - 7200,
+      exp: nowSec - 120
+    });
+    const expRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${expiredJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const expJson = await expRes.json();
+    assert(
+      expRes.status === 401 && expJson.code === 'INVALID_TOKEN',
+      '17.8 Cryptographically signed but expired Firebase RS256 JWT returns 401 INVALID_TOKEN'
+    );
+
+    // 17.9 Normal customer account strictly blocked with 403
+    mockFirestoreResponse = () =>
+      new Response(
+        JSON.stringify({ fields: { role: { stringValue: 'customer' }, status: { stringValue: 'active' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const customerJwt = signTestJwt({
+      aud: projectId,
+      iss: issuer,
+      sub: 'uid_customer_1',
+      email: 'customer@example.com',
+      email_verified: true,
+      iat: nowSec - 10,
+      exp: nowSec + 3600
+    });
+    const custRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const custJson = await custRes.json();
+    assert(
+      custRes.status === 403 && custJson.code === 'FORBIDDEN_NOT_STAFF' && custJson.authorized === false,
+      '17.9 Regular customer account is blocked with HTTP 403 FORBIDDEN_NOT_STAFF'
+    );
+
+    // 17.10 Suspended admin blocked with 403
+    mockFirestoreResponse = () =>
+      new Response(
+        JSON.stringify({ fields: { role: { stringValue: 'admin' }, status: { stringValue: 'suspended' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const suspRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    assert(
+      suspRes.status === 403,
+      '17.10 Suspended staff account is blocked with HTTP 403'
+    );
+
+    // 17.11 Active admin returns 200 authorized
+    mockFirestoreResponse = () =>
+      new Response(
+        JSON.stringify({ fields: { role: { stringValue: 'admin' }, status: { stringValue: 'active' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const adminJwt = signTestJwt({
+      aud: projectId,
+      iss: issuer,
+      sub: 'uid_admin_1',
+      email: 'staff@florafaten.store',
+      email_verified: true,
+      iat: nowSec - 10,
+      exp: nowSec + 3600
+    });
+    const adminRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const adminJson = await adminRes.json();
+    assert(
+      adminRes.status === 200 && adminJson.authorized === true && adminJson.role === 'admin',
+      '17.11 Active Firestore admin passes cryptographic verification with HTTP 200'
+    );
+
+    // 17.12 Firestore 503 outage returns structured 503 UPSTREAM_UNAVAILABLE (never hangs or crashes)
+    mockFirestoreResponse = () =>
+      new Response(JSON.stringify({ error: { message: 'Service Unavailable' } }), { status: 503 });
+    const outageRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const outageJson = await outageRes.json();
+    assert(
+      outageRes.status === 503 && outageJson.code === 'UPSTREAM_UNAVAILABLE',
+      '17.12 Upstream Firestore failure returns HTTP 503 UPSTREAM_UNAVAILABLE instead of hanging or HTTP 500'
+    );
+
+    // 17.13 Verified SuperAdmin email passes even without Firestore profile
+    const ownerJwt = signTestJwt({
+      aud: projectId,
+      iss: issuer,
+      sub: 'uid_owner_super',
+      email: 'floraf.aten1@gmail.com',
+      email_verified: true,
+      iat: nowSec - 10,
+      exp: nowSec + 3600
+    });
+    const ownerRes = await originalFetch(`${baseUrl}/api/admin/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const ownerJson = await ownerRes.json();
+    assert(
+      ownerRes.status === 200 &&
+      ownerJson.authorized === true &&
+      ownerJson.role === 'owner' &&
+      ownerJson.source === 'super_admin_email',
+      '17.13 Verified SuperAdmin email passes server verification with role=owner'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+} finally {
+  testServer.close();
+}
 
 // --- SUMMARY ---
 console.log('\n====================================================');

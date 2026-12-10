@@ -1052,7 +1052,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               `خدمة التحقق أو قاعدة البيانات غير متاحة مؤقتاً (HTTP ${res.status}). يرجى إعادة المحاولة بعد لحظات.`
             );
           } else if (res.status === 500) {
-            setAdminVerifyError('حدث خطأ داخلي في خادم التحقق من الصلاحيات (HTTP 500).');
+            if (rawText.includes('FUNCTION_INVOCATION_FAILED')) {
+              setAdminVerifyError(
+                'فشل تشغيل دالة الخادم (/api/admin/verify) على مزود الاستضافة قبل تنفيذ Express (HTTP 500 FUNCTION_INVOCATION_FAILED). يرجى تحديث النشر بالنسخة المُصلحة من api/index.ts وserver.ts.'
+              );
+            } else {
+              setAdminVerifyError('حدث خطأ داخلي في خادم التحقق من الصلاحيات (HTTP 500).');
+            }
           } else {
             setAdminVerifyError(`تعذر التحقق من صلاحيات الإدارة على الخادم (HTTP ${res.status}).`);
           }

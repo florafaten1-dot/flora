@@ -113,6 +113,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     resetToInitialData,
     currentUser,
     isOwner,
+    isStaff,
+    serverStaffVerified,
     logout,
     allUsers,
     updateUserRole,
@@ -474,6 +476,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     link.click();
     document.body.removeChild(link);
   };
+
+  // Defense-in-depth: never render admin panel DOM unless backend token verification passed
+  if (!currentUser || !isStaff || !serverStaffVerified) {
+    return null;
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn">

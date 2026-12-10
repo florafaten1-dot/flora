@@ -1,4 +1,4 @@
-import { GiftPackage, Product } from '../types';
+import type { GiftPackage, Product } from '../types/index.js';
 
 export const DEFAULT_PUBLIC_STORE_URL = 'https://www.florafaten.store';
 

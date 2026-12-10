@@ -1,4 +1,4 @@
-import { 
+import type { 
   Product, 
   Category, 
   StoreSettings, 
@@ -12,7 +12,7 @@ import {
   FilterSettings,
   BottomNavSettings,
   SupportSettings
-} from '../types';
+} from '../types/index.js';
 
 export const STORE_OCCASIONS: OccasionInfo[] = [
   {

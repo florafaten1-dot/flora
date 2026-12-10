@@ -1,8 +1,8 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { Firestore, collection, doc, getDoc, getDocs } from 'firebase/firestore/lite';
-import firebaseConfig from '../../firebase-applet-config.json';
-import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData';
-import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate';
+import { firebaseServerConfig as firebaseConfig } from './firebaseServerConfig.js';
+import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData.js';
+import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate.js';
 import {
   DirectItemRouteMatch,
   getPermanentPackageUrl,
@@ -11,8 +11,8 @@ import {
   resolveCurrentProductPrice,
   resolvePublicStoreBaseUrl,
   truncateDescription
-} from './shareLinks';
-import {
+} from './shareLinks.js';
+import type {
   Category,
   GiftPackage,
   OccasionInfo,
@@ -24,7 +24,7 @@ import {
   SupportSettings,
   SupportTicket,
   SupportTicketStatus
-} from '../types';
+} from '../types/index.js';
 
 export interface ItemOpenGraphMeta {
   title: string;

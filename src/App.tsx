@@ -236,11 +236,18 @@ const MainAppContent: React.FC = () => {
   }, []);
 
   const adminTabEntryVerifiedRef = React.useRef(false);
+  const lastAdminAuthKeyRef = React.useRef<string>('');
   const [adminWaitSeconds, setAdminWaitSeconds] = useState(0);
   const [adminWatchdogTimedOut, setAdminWatchdogTimedOut] = useState(false);
 
   // Verify admin access against backend token/Firestore when entering admin tab
   React.useEffect(() => {
+    const authKey = `${currentUser?.uid || ''}:${interactiveAuthSeq}`;
+    if (lastAdminAuthKeyRef.current !== authKey) {
+      lastAdminAuthKeyRef.current = authKey;
+      adminTabEntryVerifiedRef.current = false;
+    }
+
     if (currentTab !== 'admin') {
       adminTabEntryVerifiedRef.current = false;
       setAdminCheckLoading(false);
@@ -264,7 +271,7 @@ const MainAppContent: React.FC = () => {
         setAdminCheckLoading(false);
       });
     }
-  }, [currentTab, isStaff, serverStaffVerified, adminVerifyLoading, adminVerifyError, verifyAdminAccess]);
+  }, [currentTab, currentUser?.uid, interactiveAuthSeq, isStaff, serverStaffVerified, adminVerifyLoading, adminVerifyError, verifyAdminAccess]);
 
   // Safety watchdog & live diagnostic elapsed timer while checking admin permissions
   React.useEffect(() => {

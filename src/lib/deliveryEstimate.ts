@@ -1,4 +1,4 @@
-import { Order, SupportSettings } from '../types';
+import type { Order, SupportSettings } from '../types/index.js';
 
 export interface OrderDeliveryEstimate {
   orderNumber: string;

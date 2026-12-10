@@ -1,5 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'http';
-import app from '../server';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import app from '../server.js';
 
 export function normalizeVercelApiRequestUrl(rawUrl = '/'): string {
   try {
@@ -29,14 +29,54 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     body?: unknown;
     _body?: boolean;
     readableEnded?: boolean;
+    complete?: boolean;
   };
 
   mutableReq.url = normalizeVercelApiRequestUrl(mutableReq.url || '/');
 
-  // Guard Express body-parser against hanging if Vercel runtime pre-parsed req.body
-  if (mutableReq.body !== undefined && mutableReq.readableEnded && !mutableReq._body) {
-    mutableReq._body = true;
+  // Guard Express body-parser against hanging or crashing if Vercel runtime pre-parsed req.body
+  try {
+    const preParsedBody = mutableReq.body;
+    if (preParsedBody !== undefined) {
+      const contentType = String(mutableReq.headers['content-type'] || '').toLowerCase();
+      if (contentType.includes('application/json') && (typeof preParsedBody === 'string' || Buffer.isBuffer(preParsedBody))) {
+        const rawStr = Buffer.isBuffer(preParsedBody) ? preParsedBody.toString('utf8') : preParsedBody;
+        mutableReq.body = rawStr.trim() ? JSON.parse(rawStr) : {};
+      }
+      if ((mutableReq.readableEnded || mutableReq.complete) && !mutableReq._body) {
+        mutableReq._body = true;
+      }
+    }
+  } catch (bodyErr: any) {
+    console.warn('[api/index] Malformed pre-parsed request body:', bodyErr?.message || bodyErr);
+    if (!res.headersSent) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'صيغة البيانات المرسلة في الطلب غير صالحة.'
+        })
+      );
+    }
+    return;
   }
 
-  return app(mutableReq as any, res as any);
+  try {
+    return app(mutableReq as any, res as any);
+  } catch (err: any) {
+    console.error('[api/index] Unhandled Express dispatch error:', err?.message || err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          success: false,
+          code: 'SERVERLESS_HANDLER_ERROR',
+          error: 'حدث خطأ داخلي أثناء معالجة طلب الخادم.'
+        })
+      );
+    }
+  }
 }
