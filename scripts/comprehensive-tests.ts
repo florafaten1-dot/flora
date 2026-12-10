@@ -892,6 +892,39 @@ assert(
   '15.9 Auto-redirects verified Owner to Admin Dashboard on login & reload, exposes Admin logout/storefront actions, and returns to Storefront on logout'
 );
 
+// --- 16. Production Hosting (Vercel) /api/* Routing & Express Serverless Adapter ---
+console.log('\n--- 16. Production Hosting (/api/*) & Vercel Routing Configuration ---');
+const vercelJsonRaw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf-8');
+const vercelJson = JSON.parse(vercelJsonRaw);
+const apiIndexContent = fs.readFileSync(path.resolve(process.cwd(), 'api/index.ts'), 'utf-8');
+
+assert(
+  vercelJson.outputDirectory === 'dist' &&
+  Array.isArray(vercelJson.rewrites) &&
+  vercelJson.rewrites.some((r: any) => r.source === '/api/((?!index).*)' && r.destination === '/api/index?__path=$1') &&
+  vercelJson.rewrites.some((r: any) => r.source === '/((?!api(?:/|$)).*)' && r.destination === '/index.html'),
+  '16.1 vercel.json routes /api/* to /api/index serverless handler and SPA paths to /index.html'
+);
+
+assert(
+  serverTsContent.includes("await import('vite')") &&
+  !serverTsContent.includes("import { createServer as createViteServer } from 'vite'") &&
+  serverTsContent.includes("app.all('/api/*'") &&
+  serverTsContent.includes('process.env.VERCEL') &&
+  serverTsContent.includes('export default app;'),
+  '16.2 server.ts lazy-loads Vite only in dev, enforces JSON 404 for unknown /api/* routes, and exports app cleanly for Vercel'
+);
+
+process.env.SKIP_SERVER_LISTEN = '1';
+const { normalizeVercelApiRequestUrl } = await import('../api/index');
+assert(
+  apiIndexContent.includes('normalizeVercelApiRequestUrl') &&
+  normalizeVercelApiRequestUrl('/api/index?__path=admin/verify') === '/api/admin/verify' &&
+  normalizeVercelApiRequestUrl('/api/index?__path=health&check=1') === '/api/health?check=1' &&
+  normalizeVercelApiRequestUrl('/api/admin/verify') === '/api/admin/verify',
+  '16.3 api/index.ts preserves full /api/* paths across Vercel rewrites and query parameters'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);

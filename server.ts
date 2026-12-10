@@ -1,5 +1,4 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -34,10 +33,14 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
+export const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  next();
+});
 
 // ==========================================
 // Server-Side Cryptographic Firebase Auth Verification
@@ -1338,6 +1341,15 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
   }
 });
 
+// Explicit JSON 404 fallback for any unmatched /api/* route (never return HTML for API errors)
+app.all('/api/*', (_req, res) => {
+  return res.status(404).json({
+    success: false,
+    code: 'API_ROUTE_NOT_FOUND',
+    error: 'مسار API المطلوب غير موجود على الخادم.'
+  });
+});
+
 function extractSafeRequestOrigin(req: express.Request): string | null {
   const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
   const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'https';
@@ -1370,6 +1382,7 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
@@ -1432,4 +1445,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL && !process.env.SKIP_SERVER_LISTEN) {
+  startServer();
+}
+
+export default app;
