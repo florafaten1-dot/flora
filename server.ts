@@ -1,6 +1,7 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
@@ -8,13 +9,16 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, getDoc, runTransaction } from 'firebase/firestore/lite';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils';
+import { parseDirectItemRoute } from './src/lib/shareLinks';
 import {
   buildCustomerReplyEmail,
   buildNewTicketAdminEmail,
   createSupportTicketInFirestore,
   getSupportTicketAsStaff,
   handleSupportChat,
+  injectOpenGraphIntoHtml,
   loadStoreSettingsAndSupport,
+  resolveItemOpenGraphMeta,
   sendTransactionalEmail,
   updateSupportTicketAsStaff,
   verifyCustomerOrderOwnership
@@ -43,10 +47,27 @@ const FIREBASE_CERTS_URL =
 
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
+let googleClockOffsetMs = 0;
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+function updateGoogleClockOffsetFromResponse(response: Response) {
+  const dateHeader = response.headers.get('date');
+  if (!dateHeader) return;
+  const googleTimeMs = Date.parse(dateHeader);
+  if (Number.isFinite(googleTimeMs)) {
+    googleClockOffsetMs = googleTimeMs - Date.now();
+  }
+}
+
+function getTrustedNowSec(): number {
+  // Only apply Google HTTPS Date offset if local system clock drifts > 60s from Google's signed TLS response
+  const effectiveMs =
+    Math.abs(googleClockOffsetMs) > 60_000 ? Date.now() + googleClockOffsetMs : Date.now();
+  return Math.floor(effectiveMs / 1000);
+}
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+  if (!forceRefresh && now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
 
@@ -54,6 +75,8 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   if (!response.ok) {
     throw new Error('Failed to fetch Google public certificates for ID token verification.');
   }
+
+  updateGoogleClockOffsetFromResponse(response);
 
   const cacheControl = response.headers.get('cache-control') || '';
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
@@ -74,6 +97,8 @@ interface VerifiedFirebaseToken {
   uid: string;
   email?: string;
   emailVerified: boolean;
+  claimRole?: string;
+  isAdminClaim?: boolean;
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
@@ -94,8 +119,13 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     throw new Error('Unsupported Firebase ID token algorithm.');
   }
 
-  const certs = await getFirebasePublicCerts();
-  const certPem = certs[header.kid];
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    // Handle Google signing key rotation seamlessly by refreshing public certs once
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[header.kid];
+  }
   if (!certPem) {
     throw new Error('Firebase ID token signing key is unknown or expired.');
   }
@@ -111,7 +141,6 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
 
   const projectId = firebaseConfig.projectId;
   const expectedIssuer = `https://securetoken.google.com/${projectId}`;
-  const nowSec = Math.floor(Date.now() / 1000);
 
   if (payload.aud !== projectId) {
     throw new Error('Firebase ID token audience mismatch.');
@@ -119,6 +148,19 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
   if (payload.iss !== expectedIssuer) {
     throw new Error('Firebase ID token issuer mismatch.');
   }
+
+  let nowSec = getTrustedNowSec();
+  if (
+    typeof payload.exp !== 'number' ||
+    typeof payload.iat !== 'number' ||
+    payload.exp <= nowSec ||
+    payload.iat > nowSec + 300
+  ) {
+    // Re-sync trusted Google HTTPS clock once in case cached certs header is stale
+    await getFirebasePublicCerts(true).catch(() => null);
+    nowSec = getTrustedNowSec();
+  }
+
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
     throw new Error('Firebase ID token has expired.');
   }
@@ -129,10 +171,21 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     throw new Error('Firebase ID token subject (uid) is missing.');
   }
 
+  const claimRole =
+    typeof payload.role === 'string' && ['owner', 'admin', 'employee'].includes(payload.role)
+      ? payload.role
+      : payload.owner === true
+      ? 'owner'
+      : payload.admin === true
+      ? 'admin'
+      : undefined;
+
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
-    emailVerified: payload.email_verified === true
+    emailVerified: payload.email_verified === true,
+    claimRole,
+    isAdminClaim: payload.admin === true || payload.owner === true || Boolean(claimRole)
   };
 }
 
@@ -156,8 +209,13 @@ async function fetchUserProfileWithToken(
     headers: { Authorization: `Bearer ${idToken}` }
   });
 
-  if (!res.ok) {
+  if (res.status === 404) {
     return null;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Firestore user profile lookup failed (${res.status}): ${errText.slice(0, 200)}`);
   }
 
   const docJson = (await res.json()) as {
@@ -192,10 +250,23 @@ async function verifyStaffAuthorization(
   }
 
   const profile = await fetchUserProfileWithToken(idToken, decoded.uid);
-  const role = profile?.role || 'customer';
-  const status = profile?.status || 'active';
+  const profileStatus = profile?.status || 'active';
 
-  const isValidStaffRole = ['owner', 'admin', 'employee'].includes(role) && status !== 'suspended';
+  if (profileStatus === 'suspended') {
+    return {
+      authorized: false,
+      uid: decoded.uid,
+      email: decoded.email,
+      role: profile?.role || 'customer'
+    };
+  }
+
+  const role =
+    profile?.role && ['owner', 'admin', 'employee'].includes(profile.role)
+      ? profile.role
+      : decoded.claimRole || profile?.role || 'customer';
+
+  const isValidStaffRole = ['owner', 'admin', 'employee'].includes(role);
 
   return {
     authorized: isValidStaffRole,
@@ -240,10 +311,12 @@ app.post('/api/admin/verify', async (req, res) => {
       role: result.role
     });
   } catch (error: any) {
-    return res.status(401).json({
+    const msg = error?.message || 'فشل التحقق من الجلسة.';
+    const isUpstreamLookupFailure = msg.includes('Firestore user profile lookup failed');
+    return res.status(isUpstreamLookupFailure ? 503 : 401).json({
       success: false,
       authorized: false,
-      error: error?.message || 'فشل التحقق من الجلسة.'
+      error: msg
     });
   }
 });
@@ -1165,6 +1238,33 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
   }
 });
 
+function extractSafeRequestOrigin(req: express.Request): string | null {
+  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+  const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'https';
+  const hostHeader =
+    (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.get('host') ||
+    '';
+  if (!hostHeader || !/^[a-zA-Z0-9.:-]+$/.test(hostHeader)) return null;
+  return `${proto}://${hostHeader}`;
+}
+
+function shouldRenderItemOpenGraph(req: express.Request) {
+  if (req.method !== 'GET') return null;
+  const reqPath = req.path || '/';
+  if (
+    reqPath.startsWith('/api/') ||
+    reqPath.startsWith('/assets/') ||
+    reqPath.startsWith('/@') ||
+    reqPath.startsWith('/src/') ||
+    reqPath.startsWith('/node_modules/')
+  ) {
+    return null;
+  }
+  const search = req.originalUrl.includes('?') ? `?${req.originalUrl.split('?')[1]}` : '';
+  return parseDirectItemRoute(reqPath, search, '');
+}
+
 // Setup Vite in development or static serving in production
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
@@ -1174,11 +1274,51 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa'
     });
+
+    // Inject dynamic Open Graph meta tags for /product/:id, /package/:id, ?product=, ?package=
+    app.use(async (req, res, next) => {
+      const match = shouldRenderItemOpenGraph(req);
+      if (!match) return next();
+
+      try {
+        const templatePath = path.resolve(__dirname, 'index.html');
+        let template = fs.readFileSync(templatePath, 'utf-8');
+        const meta = await resolveItemOpenGraphMeta({
+          db,
+          match,
+          requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+        });
+        template = injectOpenGraphIntoHtml(template, meta);
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(transformed);
+      } catch (err) {
+        console.warn('Dev OpenGraph SSR fallback:', err);
+        return next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    const distDir = path.resolve(__dirname, 'dist');
+    const distIndexPath = path.join(distDir, 'index.html');
+    app.use(express.static(distDir));
+    app.get('*', async (req, res) => {
+      const match = shouldRenderItemOpenGraph(req);
+      if (match) {
+        try {
+          const template = fs.readFileSync(distIndexPath, 'utf-8');
+          const meta = await resolveItemOpenGraphMeta({
+            db,
+            match,
+            requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+          });
+          const htmlWithOg = injectOpenGraphIntoHtml(template, meta);
+          return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithOg);
+        } catch (err) {
+          console.warn('Prod OpenGraph SSR fallback:', err);
+        }
+      }
+      return res.sendFile(distIndexPath);
     });
   }
 

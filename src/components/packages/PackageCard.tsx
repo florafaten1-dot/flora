@@ -1,7 +1,9 @@
-import React from 'react';
-import { Gift, Eye, ShoppingBag, CheckCircle2, Sparkles, AlertCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { Gift, Eye, ShoppingBag, CheckCircle2, Sparkles, AlertCircle, Share2 } from 'lucide-react';
 import { GiftPackage } from '../../types';
 import { useStore } from '../../context/StoreContext';
+import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface PackageCardProps {
   pkg: GiftPackage;
@@ -10,6 +12,7 @@ interface PackageCardProps {
 
 export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) => {
   const { addPackageToCart, visibleProducts, occasions, language } = useStore();
+  const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
 
   // Compute live available stock across all component products (and their selected colors)
   const stockAnalysis = React.useMemo(() => {
@@ -205,6 +208,26 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                const { currentPrice } = resolveCurrentPackagePrice(pkg);
+                setShareTarget({
+                  type: 'package',
+                  id: pkg.id,
+                  name: displayName,
+                  description: displayDesc,
+                  currentPrice,
+                  imageUrl: pkg.image
+                });
+              }}
+              className="p-2.5 rounded-xl bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A]/40 hover:bg-[#FCEFC7] transition cursor-pointer"
+              title="مشاركة الباقة أو رمز QR"
+              aria-label="مشاركة الباقة"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
                 onOpenDetails(pkg);
               }}
               className="p-2.5 rounded-xl bg-[#FFF4F7] text-[#AD647D] hover:bg-[#F8DDE6] transition cursor-pointer"
@@ -229,6 +252,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
           </div>
         </div>
       </div>
+
+      <ShareItemModal item={shareTarget} onClose={() => setShareTarget(null)} />
     </div>
   );
 };

@@ -328,6 +328,7 @@ export interface StoreSettings {
   minOrderAmount: number;
   logoUrl?: string;
   logoStoragePath?: string;
+  publicSiteUrl?: string;
   announcementText: string;
   announcementActive: boolean;
   announcementSettings?: AnnouncementSettings;
@@ -467,7 +468,12 @@ export interface UserProfile {
   emailVerified?: boolean;
   affiliateId?: string;
   wishlist?: string[];
+  addresses?: any[];
+  defaultAddress?: string;
+  district?: string;
+  photoURL?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AffiliateProfile {

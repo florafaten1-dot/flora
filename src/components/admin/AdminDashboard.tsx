@@ -48,7 +48,9 @@ import {
   EyeOff,
   SlidersHorizontal,
   Compass,
-  LifeBuoy
+  LifeBuoy,
+  QrCode,
+  Globe
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
@@ -65,12 +67,15 @@ import {
   ProductReview
 } from '../../types';
 import { INITIAL_SETTINGS, DEFAULT_ANNOUNCEMENT_SETTINGS } from '../../lib/initialData';
+import { resolveCurrentProductPrice } from '../../lib/shareLinks';
 import { AnnouncementSettingsManager } from './AnnouncementSettingsManager';
 import { BannerManager } from './BannerManager';
 import { PackagesManager } from './PackagesManager';
 import { CategoriesFiltersManager } from './CategoriesFiltersManager';
 import { BottomNavManager } from './BottomNavManager';
 import { SupportManager } from './SupportManager';
+import { AdminShareQrSection } from './AdminShareQrSection';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface AdminDashboardProps {
   initialAdminTab?: string | null;
@@ -174,9 +179,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [selectedOrderForInvoice, setSelectedOrderForInvoice] = useState<Order | null>(null);
 
-  // Product modal
+  // Product modal & quick share
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [adminShareTarget, setAdminShareTarget] = useState<ShareItemTarget | null>(null);
 
   // Coupon modal
   const [editingCoupon, setEditingCoupon] = useState<Partial<Coupon> | null>(null);
@@ -389,13 +395,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   });
 
   // Handle Save Product
-  const handleSaveProductSubmit = async (e: React.FormEvent) => {
+  const handleSaveProductSubmit = async (e: React.FormEvent, keepOpenForQr = false) => {
     e.preventDefault();
     if (!editingProduct?.name || !editingProduct?.price || !editingProduct?.category) {
       alert('يرجى ملء الحقول الإلزامية للمنتج');
       return;
     }
-    await saveProduct(editingProduct as any);
+    const savedId = await saveProduct(editingProduct as any);
+    if (keepOpenForQr) {
+      setEditingProduct((prev) => (prev ? { ...prev, id: savedId } : prev));
+      return;
+    }
     setIsProductModalOpen(false);
     setEditingProduct(null);
   };
@@ -1318,16 +1328,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
 
                   <div className="pt-3 mt-3 border-t border-pink-50 flex items-center justify-between gap-2">
-                    <button
-                      onClick={() => {
-                        setEditingProduct(p);
-                        setIsProductModalOpen(true);
-                      }}
-                      className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>تعديل</span>
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingProduct(p);
+                          setIsProductModalOpen(true);
+                        }}
+                        className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { currentPrice } = resolveCurrentProductPrice(p);
+                          setAdminShareTarget({
+                            type: 'product',
+                            id: p.id,
+                            name: p.name,
+                            description: p.description,
+                            currentPrice,
+                            imageUrl: p.image
+                          });
+                        }}
+                        className="text-[11px] font-bold text-[#9A7432] bg-[#FFF8E7] hover:bg-[#FCEFC7] border border-[#C9A46A]/50 px-2 py-1 rounded-lg flex items-center gap-1 cursor-pointer"
+                        title="رابط المشاركة ورمز QR"
+                      >
+                        <QrCode className="w-3.5 h-3.5" />
+                        <span>QR ورابط</span>
+                      </button>
+                    </div>
 
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1858,6 +1891,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onChange={(e) => setSettingsForm({ ...settingsForm, freeDeliveryThreshold: Number(e.target.value) })}
                   className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs"
                 />
+              </div>
+
+              <div className="md:col-span-2 p-4 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-1.5">
+                <label className="block text-xs font-bold text-[#2D141E] flex items-center gap-1.5">
+                  <Globe className="w-4 h-4 text-[#AD647D]" />
+                  <span>رابط الموقع الرسمي للمتجر (المستخدم في روابط المشاركة ورموز QR)</span>
+                </label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  placeholder="https://www.florafaten.store"
+                  value={settingsForm.publicSiteUrl || ''}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, publicSiteUrl: e.target.value })}
+                  className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2.5 text-xs font-mono text-left"
+                />
+                <p className="text-[11px] text-[#5D2B3D]/80">
+                  يُستخدم هذا النطاق الدائم عند مشاركة المنتجات والباقات وطباعة بطاقات QR (مثال: https://florafaten.com أو https://www.florafaten.store)، ولن يتم استخدام localhost أبداً.
+                </p>
               </div>
             </div>
 
@@ -3456,17 +3507,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-pink-100 flex justify-end gap-2">
+              {/* Share & QR Code Section */}
+              <div className="pt-2 border-t border-pink-100">
+                <AdminShareQrSection
+                  type="product"
+                  itemId={editingProduct.id}
+                  itemName={editingProduct.name}
+                  description={editingProduct.description}
+                  currentPrice={
+                    editingProduct.salePrice && editingProduct.salePrice > 0 && editingProduct.price && editingProduct.salePrice < editingProduct.price
+                      ? Number(editingProduct.salePrice)
+                      : Number(editingProduct.price || 0)
+                  }
+                  isActive={editingProduct.isActive !== false}
+                />
+              </div>
+
+              <div className="pt-3 border-t border-pink-100 flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsProductModalOpen(false)}
-                  className="px-4 py-2 border rounded-xl"
+                  className="px-4 py-2 border rounded-xl cursor-pointer"
                 >
                   إلغاء
                 </button>
+                {!editingProduct.id && (
+                  <button
+                    type="button"
+                    onClick={(e) => handleSaveProductSubmit(e as any, true)}
+                    className="px-4 py-2 bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A] rounded-xl font-bold flex items-center gap-1.5 cursor-pointer hover:bg-[#FCEFC7]"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>حفظ وعرض الرابط وQR</span>
+                  </button>
+                )}
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#AD647D] text-white rounded-xl font-bold"
+                  className="px-5 py-2 bg-[#AD647D] text-white rounded-xl font-bold cursor-pointer"
                 >
                   حفظ في قاعدة البيانات
                 </button>
@@ -3784,6 +3861,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      <ShareItemModal item={adminShareTarget} onClose={() => setAdminShareTarget(null)} />
 
     </div>
   );

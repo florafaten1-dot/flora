@@ -21,27 +21,41 @@ import { SupportChatWidget } from './components/support/SupportChatWidget';
 import { UserAccountView } from './components/account/UserAccountView';
 import { AffiliatePortalView } from './components/affiliate/AffiliatePortalView';
 import { WishlistView } from './components/wishlist/WishlistView';
-import { 
-  AboutView, 
-  ContactView, 
-  PolicyView, 
-  FAQView, 
-  PrivacyPolicyView, 
-  TermsView, 
-  DeliveryReturnPolicyView 
+import { UnavailableItemView } from './components/common/UnavailableItemView';
+import {
+  AboutView,
+  ContactView,
+  PolicyView,
+  FAQView,
+  PrivacyPolicyView,
+  TermsView,
+  DeliveryReturnPolicyView
 } from './components/pages/StaticPages';
 import { Product, GiftPackage, Order } from './types';
+import {
+  getPermanentPackageUrl,
+  getPermanentProductUrl,
+  parseDirectItemRoute,
+  resolveCurrentPackagePrice,
+  resolveCurrentProductPrice,
+  truncateDescription
+} from './lib/shareLinks';
 import { Flower2, ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
   const {
     isStaff,
     serverStaffVerified,
+    adminVerifyLoading,
+    adminVerifyError,
     verifyAdminAccess,
     authLoading,
     loadingData,
+    products,
+    packages,
     visibleProducts,
     visiblePackages,
+    settings,
     activeReferralCode,
     compareList
   } = useStore();
@@ -51,9 +65,14 @@ const MainAppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('home');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Modals state
+  // Modals & Direct route state
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
   const [selectedPackageForModal, setSelectedPackageForModal] = useState<GiftPackage | null>(null);
+  const [unavailableDirectItem, setUnavailableDirectItem] = useState<{
+    type: 'product' | 'package';
+    id: string;
+    isDeactivated: boolean;
+  } | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
@@ -92,7 +111,13 @@ const MainAppContent: React.FC = () => {
   // Verify admin access against backend token/Firestore when viewing admin tab
   React.useEffect(() => {
     let active = true;
-    if (currentTab === 'admin' && isStaff && !serverStaffVerified) {
+    if (
+      currentTab === 'admin' &&
+      isStaff &&
+      !serverStaffVerified &&
+      !adminVerifyLoading &&
+      adminVerifyError === null
+    ) {
       setAdminCheckLoading(true);
       verifyAdminAccess().finally(() => {
         if (active) setAdminCheckLoading(false);
@@ -101,48 +126,74 @@ const MainAppContent: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [currentTab, isStaff, serverStaffVerified, verifyAdminAccess]);
+  }, [currentTab, isStaff, serverStaffVerified, adminVerifyLoading, adminVerifyError, verifyAdminAccess]);
 
-  // Handle Deep Linking for Products (?product=ID / #/product/ID) and Packages (?package=ID / #/package/ID)
+  const buildUrlPreservingReferral = (targetPathname: string) => {
+    try {
+      const current = new URL(window.location.href);
+      const nextParams = new URLSearchParams();
+      const ref = current.searchParams.get('ref') || current.searchParams.get('aff');
+      if (ref) {
+        nextParams.set(current.searchParams.has('aff') ? 'aff' : 'ref', ref);
+      }
+      const qs = nextParams.toString();
+      return qs ? `${targetPathname}?${qs}` : targetPathname;
+    } catch {
+      return targetPathname;
+    }
+  };
+
+  // Handle Deep Linking for Products (/product/:id, ?product=, #/product/) and Packages (/package/:id, ?package=, #/package/)
   React.useEffect(() => {
     if (loadingData) return;
 
     const parseItemFromUrl = () => {
       try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const productFromQuery = urlParams.get('product');
-        const packageFromQuery = urlParams.get('package');
+        const match = parseDirectItemRoute(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash
+        );
 
-        let productFromHash: string | null = null;
-        if (window.location.hash.includes('/product/')) {
-          const parts = window.location.hash.split('/product/');
-          if (parts[1]) {
-            productFromHash = parts[1].split('?')[0].split('&')[0];
-          }
+        if (!match) {
+          setUnavailableDirectItem(null);
+          return;
         }
 
-        let packageFromHash: string | null = null;
-        if (window.location.hash.includes('/package/')) {
-          const parts = window.location.hash.split('/package/');
-          if (parts[1]) {
-            packageFromHash = parts[1].split('?')[0].split('&')[0];
+        if (match.type === 'product') {
+          const activeProd = visibleProducts.find((p) => p.id === match.id);
+          if (activeProd) {
+            setUnavailableDirectItem(null);
+            setSelectedPackageForModal(null);
+            setSelectedProductForModal(activeProd);
+          } else {
+            const rawProd = products.find((p) => p.id === match.id);
+            setSelectedProductForModal(null);
+            setSelectedPackageForModal(null);
+            setUnavailableDirectItem({
+              type: 'product',
+              id: match.id,
+              isDeactivated: Boolean(rawProd && rawProd.isActive === false)
+            });
           }
+          return;
         }
 
-        const targetProdId = productFromQuery || productFromHash;
-        if (targetProdId && visibleProducts.length > 0) {
-          const matchedProduct = visibleProducts.find(p => p.id === targetProdId);
-          if (matchedProduct) {
-            setSelectedProductForModal(matchedProduct);
-          }
-        }
-
-        const targetPkgId = packageFromQuery || packageFromHash;
-        if (targetPkgId && visiblePackages.length > 0) {
-          const matchedPkg = visiblePackages.find(p => p.id === targetPkgId);
-          if (matchedPkg) {
-            setSelectedPackageForModal(matchedPkg);
-          }
+        // Package route
+        const activePkg = visiblePackages.find((pkg) => pkg.id === match.id);
+        if (activePkg) {
+          setUnavailableDirectItem(null);
+          setSelectedProductForModal(null);
+          setSelectedPackageForModal(activePkg);
+        } else {
+          const rawPkg = packages.find((pkg) => pkg.id === match.id);
+          setSelectedProductForModal(null);
+          setSelectedPackageForModal(null);
+          setUnavailableDirectItem({
+            type: 'package',
+            id: match.id,
+            isDeactivated: rawPkg ? !rawPkg.isActive : true
+          });
         }
       } catch (e) {
         console.warn('URL parsing error:', e);
@@ -153,51 +204,110 @@ const MainAppContent: React.FC = () => {
 
     window.addEventListener('popstate', parseItemFromUrl);
     return () => window.removeEventListener('popstate', parseItemFromUrl);
-  }, [loadingData, visibleProducts, visiblePackages]);
+  }, [loadingData, products, packages, visibleProducts, visiblePackages]);
 
-  // Sync URL when a product modal opens or closes
+  // Keep browser tab <title> & dynamic Open Graph metadata synchronized when viewing an item directly
+  React.useEffect(() => {
+    const defaultTitle = 'Flora Faten | فلورا فاتن - بوكيهات ورد ساتان وهدايا فاخرة في مكة المكرمة';
+    const setMeta = (selector: string, content: string) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute('content', content);
+    };
+
+    if (selectedProductForModal && selectedProductForModal.isActive !== false) {
+      const { currentPrice } = resolveCurrentProductPrice(selectedProductForModal);
+      const url = getPermanentProductUrl(selectedProductForModal.id, settings.publicSiteUrl);
+      const desc = truncateDescription(selectedProductForModal.description, 150);
+      const title = `${selectedProductForModal.name} — ${currentPrice} ر.س | Flora Faten`;
+      document.title = title;
+      setMeta('meta[property="og:title"]', title);
+      setMeta('meta[property="og:url"]', url);
+      if (desc) setMeta('meta[property="og:description"]', desc);
+      return;
+    }
+
+    if (selectedPackageForModal && selectedPackageForModal.isActive) {
+      const { currentPrice } = resolveCurrentPackagePrice(selectedPackageForModal);
+      const url = getPermanentPackageUrl(selectedPackageForModal.id, settings.publicSiteUrl);
+      const desc = truncateDescription(selectedPackageForModal.description, 150);
+      const title = `${selectedPackageForModal.name} — ${currentPrice} ر.س | Flora Faten`;
+      document.title = title;
+      setMeta('meta[property="og:title"]', title);
+      setMeta('meta[property="og:url"]', url);
+      if (desc) setMeta('meta[property="og:description"]', desc);
+      return;
+    }
+
+    if (unavailableDirectItem) {
+      const title = unavailableDirectItem.type === 'package'
+        ? 'الباقة غير متاحة حالياً | Flora Faten'
+        : 'المنتج غير متاح حالياً | Flora Faten';
+      document.title = title;
+      setMeta('meta[property="og:title"]', title);
+      return;
+    }
+
+    document.title = defaultTitle;
+  }, [selectedProductForModal, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl]);
+
+  // Sync canonical /product/:id or /package/:id URL when opening or closing item details
   const handleOpenProduct = (product: Product) => {
     if (product.isActive === false) return;
+    setUnavailableDirectItem(null);
+    setSelectedPackageForModal(null);
     setSelectedProductForModal(product);
     try {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('package');
-      url.searchParams.set('product', product.id);
-      window.history.pushState({ productId: product.id }, '', url.toString());
+      const nextUrl = buildUrlPreservingReferral(`/product/${encodeURIComponent(product.id)}`);
+      window.history.pushState({ productId: product.id }, '', nextUrl);
     } catch (e) {}
   };
 
   const handleCloseProductModal = () => {
     setSelectedProductForModal(null);
     try {
-      const url = new URL(window.location.href);
-      if (url.searchParams.has('product')) {
-        url.searchParams.delete('product');
-        window.history.pushState({}, '', url.toString());
+      const match = parseDirectItemRoute(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      if (match?.type === 'product') {
+        window.history.pushState({}, '', buildUrlPreservingReferral('/'));
       }
     } catch (e) {}
   };
 
   const handleOpenPackage = (pkg: GiftPackage) => {
     if (!pkg.isActive) return;
+    setUnavailableDirectItem(null);
+    setSelectedProductForModal(null);
     setSelectedPackageForModal(pkg);
     try {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('product');
-      url.searchParams.set('package', pkg.id);
-      window.history.pushState({ packageId: pkg.id }, '', url.toString());
+      const nextUrl = buildUrlPreservingReferral(`/package/${encodeURIComponent(pkg.id)}`);
+      window.history.pushState({ packageId: pkg.id }, '', nextUrl);
     } catch (e) {}
   };
 
   const handleClosePackageModal = () => {
     setSelectedPackageForModal(null);
     try {
-      const url = new URL(window.location.href);
-      if (url.searchParams.has('package')) {
-        url.searchParams.delete('package');
-        window.history.pushState({}, '', url.toString());
+      const match = parseDirectItemRoute(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      if (match?.type === 'package') {
+        window.history.pushState({}, '', buildUrlPreservingReferral('/'));
       }
     } catch (e) {}
+  };
+
+  const handleExitUnavailableItem = (targetTab: string) => {
+    setUnavailableDirectItem(null);
+    setCurrentTab(targetTab);
+    try {
+      window.history.pushState({}, '', buildUrlPreservingReferral('/'));
+    } catch (e) {}
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectProduct = (productId: string) => {
@@ -220,6 +330,19 @@ const MainAppContent: React.FC = () => {
 
   // Determine current view component
   const renderCurrentView = () => {
+    if (unavailableDirectItem) {
+      return (
+        <UnavailableItemView
+          type={unavailableDirectItem.type}
+          isDeactivated={unavailableDirectItem.isDeactivated}
+          onBackToStore={() => handleExitUnavailableItem('home')}
+          onBrowseCatalog={() =>
+            handleExitUnavailableItem(unavailableDirectItem.type === 'package' ? 'packages' : 'products')
+          }
+        />
+      );
+    }
+
     if (currentTab === 'home') {
       return (
         <HomeView
@@ -304,7 +427,13 @@ const MainAppContent: React.FC = () => {
     }
 
     if (currentTab === 'admin') {
-      if (authLoading || adminCheckLoading) {
+      const isCheckingAdmin =
+        authLoading ||
+        adminCheckLoading ||
+        adminVerifyLoading ||
+        (isStaff && !serverStaffVerified && adminVerifyError === null);
+
+      if (isCheckingAdmin) {
         return (
           <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
             <div className="w-12 h-12 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
@@ -324,7 +453,23 @@ const MainAppContent: React.FC = () => {
             <p className="text-xs text-gray-500">
               هذه الصفحة مخصصة لمسؤولي وموظفي المتجر المصرح لهم فقط. يرجى تسجيل الدخول بحساب إداري معتمد.
             </p>
-            <div className="flex items-center justify-center gap-2">
+            {isStaff && adminVerifyError && (
+              <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-2xl text-[11px] text-amber-800">
+                {adminVerifyError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {isStaff && (
+                <button
+                  onClick={() => {
+                    setAdminCheckLoading(true);
+                    verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
+                  }}
+                  className="py-2.5 px-5 bg-[#C9A46A] text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  إعادة التحقق من الصلاحيات
+                </button>
+              )}
               <button
                 onClick={() => setCurrentTab('account')}
                 className="py-2.5 px-5 bg-[#AD647D] text-white rounded-xl text-xs font-bold cursor-pointer"

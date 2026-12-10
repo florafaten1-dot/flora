@@ -1,7 +1,9 @@
-import React from 'react';
-import { Heart, ShoppingBag, Eye, Star, Sparkles, Flame, Scale } from 'lucide-react';
+import React, { useState } from 'react';
+import { Heart, ShoppingBag, Eye, Star, Sparkles, Flame, Scale, Share2 } from 'lucide-react';
 import { Product } from '../../types';
 import { useStore } from '../../context/StoreContext';
+import { resolveCurrentProductPrice } from '../../lib/shareLinks';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface ProductCardProps {
   product: Product;
@@ -10,14 +12,14 @@ interface ProductCardProps {
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails }) => {
   const { isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare } = useStore();
+  const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
   const inWishlist = isInWishlist(product.id);
   const inCompare = isInCompare(product.id);
 
-  const discountPercent = product.salePrice
-    ? Math.round(((product.price - product.salePrice) / product.price) * 100)
+  const { currentPrice, hasDiscount } = resolveCurrentProductPrice(product);
+  const discountPercent = hasDiscount
+    ? Math.round(((product.price - currentPrice) / product.price) * 100)
     : 0;
-
-  const currentPrice = product.salePrice ?? product.price;
 
   return (
     <div 
@@ -121,6 +123,26 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           >
             <Scale className="w-3.5 h-3.5" />
           </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShareTarget({
+                type: 'product',
+                id: product.id,
+                name: product.name,
+                description: product.description,
+                currentPrice,
+                imageUrl: product.image
+              });
+            }}
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-all shadow-md cursor-pointer bg-white/90 backdrop-blur-xs text-[#AD647D] hover:bg-white hover:text-[#2D141E] hover:scale-110"
+            title="مشاركة المنتج أو تحميل QR"
+            aria-label="مشاركة المنتج"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Desktop Quick Customization Floating Button */}
@@ -212,6 +234,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           </button>
         </div>
       </div>
+
+      <ShareItemModal item={shareTarget} onClose={() => setShareTarget(null)} />
     </div>
   );
 };

@@ -9,6 +9,39 @@ import { useStore } from '../../context/StoreContext';
 import { BottomNavLink } from '../../types';
 import { isSafeNavigationUrl } from '../../lib/urlSafety';
 
+const EXCLUDED_DIRECTORY_CATEGORY_SLUGS = new Set([
+  'natural-flowers',
+  'luxury-boxes',
+  'balloons-party'
+]);
+
+const EXCLUDED_DIRECTORY_LINK_IDS = new Set([
+  'bn_natural',
+  'bn_luxury_boxes',
+  'bn_balloons'
+]);
+
+const EXCLUDED_DIRECTORY_LABELS = new Set([
+  'الورود الطبيعية الهولندية',
+  'بوكسات الفخامة والجلد',
+  'بالونات وتوزيعات هيليوم',
+  'dutch natural flowers',
+  'luxury leather & velvet boxes',
+  'helium balloons & party'
+]);
+
+export function isExcludedBoutiqueDirectoryLink(link: BottomNavLink): boolean {
+  const id = (link.id || '').trim();
+  const target = (link.target || '').trim().toLowerCase();
+  const label = (link.label || '').trim().toLowerCase();
+  const labelEn = (link.labelEn || '').trim().toLowerCase();
+
+  if (EXCLUDED_DIRECTORY_LINK_IDS.has(id)) return true;
+  if (link.linkType === 'category' && EXCLUDED_DIRECTORY_CATEGORY_SLUGS.has(target)) return true;
+  if (EXCLUDED_DIRECTORY_LABELS.has(label) || EXCLUDED_DIRECTORY_LABELS.has(labelEn)) return true;
+  return false;
+}
+
 interface BottomNavSectionProps {
   onNavigate: (tab: string) => void;
   onSelectProduct: (productId: string) => void;
@@ -42,6 +75,7 @@ export const BottomNavSection: React.FC<BottomNavSectionProps> = ({
 
   const isLinkTargetAvailable = (link: BottomNavLink): boolean => {
     if (!link.isActive) return false;
+    if (isExcludedBoutiqueDirectoryLink(link)) return false;
     if (link.linkType === 'category') return visibleCatSlugSet.has(link.target);
     if (link.linkType === 'occasion') return activeOccIdSet.has(link.target);
     if (link.linkType === 'product') return visibleProdIdSet.has(link.target);

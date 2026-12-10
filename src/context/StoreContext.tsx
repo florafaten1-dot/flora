@@ -176,7 +176,9 @@ interface StoreContextType {
   isAdmin: boolean;
   isStaff: boolean;
   serverStaffVerified: boolean;
-  verifyAdminAccess: () => Promise<boolean>;
+  adminVerifyLoading: boolean;
+  adminVerifyError: string | null;
+  verifyAdminAccess: (forceTokenRefresh?: boolean) => Promise<boolean>;
   isAffiliate: boolean;
   authLoading: boolean;
   loginWithGoogle: () => Promise<void>;
@@ -315,7 +317,7 @@ interface StoreContextType {
   // Management (Admin)
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   deleteOrder: (orderId: string) => Promise<void>;
-  saveProduct: (product: Partial<Product> & { name: string; price: number; category: string }) => Promise<void>;
+  saveProduct: (product: Partial<Product> & { name: string; price: number; category: string }) => Promise<string>;
   toggleProductActive: (productId: string, isActive: boolean) => Promise<void>;
   deleteProduct: (productId: string) => Promise<void>;
   savePackage: (pkg: Partial<GiftPackage> & { name: string; price: number; items: PackageContentItem[]; occasionIds: string[] }) => Promise<string>;
@@ -355,6 +357,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [serverStaffVerified, setServerStaffVerified] = useState(false);
+  const [adminVerifyLoading, setAdminVerifyLoading] = useState(false);
+  const [adminVerifyError, setAdminVerifyError] = useState<string | null>(null);
+  const [tokenClaimRole, setTokenClaimRole] = useState<'owner' | 'admin' | 'employee' | null>(null);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
   // Firestore Real-time Collections
@@ -476,88 +481,149 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const buildSanitizedUserProfile = (
+    user: User,
+    base: Partial<UserProfile>,
+    roleOverride?: UserRole,
+    statusOverride?: 'active' | 'suspended'
+  ): UserProfile => {
+    const rawWishlist = Array.isArray(base.wishlist) ? base.wishlist.filter((id) => typeof id === 'string').slice(0, 200) : [];
+    const safeDisplayName = (base.displayName || user.displayName || 'عميل فلورا فاتن').toString().slice(0, 150);
+    const safePhone = (base.phone || user.phoneNumber || '').toString().slice(0, 30);
+    const safeEmail = (user.email || base.email || '').toString().slice(0, 200);
+    const sanitized: UserProfile = {
+      uid: user.uid,
+      email: safeEmail,
+      displayName: safeDisplayName,
+      phone: safePhone,
+      role: roleOverride || base.role || 'customer',
+      status: statusOverride || base.status || 'active',
+      emailVerified: Boolean(user.emailVerified || base.emailVerified),
+      wishlist: rawWishlist,
+      createdAt: typeof base.createdAt === 'string' && base.createdAt ? base.createdAt : new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    if (typeof base.affiliateId === 'string' && base.affiliateId) sanitized.affiliateId = base.affiliateId;
+    if (Array.isArray(base.addresses)) sanitized.addresses = base.addresses;
+    if (typeof base.defaultAddress === 'string') sanitized.defaultAddress = base.defaultAddress;
+    if (typeof base.district === 'string') sanitized.district = base.district;
+    if (typeof (base as any).photoURL === 'string') (sanitized as any).photoURL = (base as any).photoURL;
+    return sanitized;
+  };
+
+  const syncAuthenticatedUserProfile = useCallback(async (user: User): Promise<UserProfile | null> => {
+    const userDocRef = doc(db, 'users', user.uid);
+    const snap = await getDoc(userDocRef);
+    const isSuper = Boolean(
+      user.emailVerified &&
+      user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+    );
+
+    if (snap.exists()) {
+      const existing = snap.data() as UserProfile;
+      // Sync / merge wishlist between guest and user profile
+      if (existing.wishlist && Array.isArray(existing.wishlist)) {
+        setWishlist(prev => {
+          const merged = Array.from(new Set([...existing.wishlist!, ...prev])).slice(0, 200);
+          try {
+            localStorage.setItem('florafaten_wishlist', JSON.stringify(merged));
+          } catch {}
+          if (merged.length !== existing.wishlist!.length) {
+            updateDoc(userDocRef, { wishlist: merged, updatedAt: new Date().toISOString() }).catch(console.warn);
+          }
+          return merged;
+        });
+      } else {
+        setWishlist(prev => {
+          const trimmed = prev.slice(0, 200);
+          if (trimmed.length > 0) {
+            updateDoc(userDocRef, { wishlist: trimmed, updatedAt: new Date().toISOString() }).catch(console.warn);
+          }
+          return prev;
+        });
+      }
+
+      if (
+        isSuper &&
+        (existing.role !== 'owner' || existing.status === 'suspended' || !existing.emailVerified || existing.uid !== user.uid)
+      ) {
+        const sanitizedOwner = buildSanitizedUserProfile(user, existing, 'owner', 'active');
+        await setDoc(userDocRef, sanitizedOwner);
+        setUserProfile(sanitizedOwner);
+        return sanitizedOwner;
+      }
+
+      if (!existing.emailVerified && user.emailVerified) {
+        const nextVerified = { ...existing, emailVerified: true, updatedAt: new Date().toISOString() };
+        updateDoc(userDocRef, { emailVerified: true, updatedAt: nextVerified.updatedAt }).catch(console.warn);
+        setUserProfile(nextVerified);
+        return nextVerified;
+      }
+
+      const normalizedExisting: UserProfile = { ...existing, uid: existing.uid || user.uid };
+      setUserProfile(normalizedExisting);
+      return normalizedExisting;
+    }
+
+    const currentGuestWishlist = (() => {
+      try {
+        const s = localStorage.getItem('florafaten_wishlist');
+        const parsed = s ? JSON.parse(s) : [];
+        return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    const newProfile = buildSanitizedUserProfile(
+      user,
+      { wishlist: currentGuestWishlist },
+      isSuper ? 'owner' : 'customer',
+      'active'
+    );
+    await setDoc(userDocRef, newProfile);
+    setUserProfile(newProfile);
+    return newProfile;
+  }, []);
+
   // Firebase Auth listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
       if (user) {
         try {
-          const userDocRef = doc(db, 'users', user.uid);
-          const snap = await getDoc(userDocRef);
-          const isSuper = Boolean(
-            user.emailVerified &&
-            user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
-          );
-
-          if (snap.exists()) {
-            const existing = snap.data() as UserProfile;
-            // Sync / merge wishlist between guest and user profile
-            if (existing.wishlist && Array.isArray(existing.wishlist)) {
-              setWishlist(prev => {
-                const merged = Array.from(new Set([...existing.wishlist!, ...prev]));
-                try {
-                  localStorage.setItem('florafaten_wishlist', JSON.stringify(merged));
-                } catch (e) {}
-                if (merged.length !== existing.wishlist!.length) {
-                  updateDoc(userDocRef, { wishlist: merged }).catch(console.warn);
-                }
-                return merged;
-              });
-            } else {
-              // If user has no saved wishlist but guest has items, save them to profile
-              setWishlist(prev => {
-                if (prev.length > 0) {
-                  updateDoc(userDocRef, { wishlist: prev }).catch(console.warn);
-                }
-                return prev;
-              });
-            }
-
-            // Ensure super admin with verified email retains owner role; ordinary Google accounts NEVER gain admin rights
-            if (isSuper && existing.role !== 'owner') {
-              const updated: UserProfile = { ...existing, role: 'owner', emailVerified: true };
-              await setDoc(userDocRef, updated, { merge: true });
-              setUserProfile(updated);
-            } else {
-              setUserProfile(existing);
-            }
-          } else {
-            // Create user profile (ordinary Google sign-in strictly receives role: 'customer')
-            const currentGuestWishlist = (() => {
-              try {
-                const s = localStorage.getItem('florafaten_wishlist');
-                return s ? JSON.parse(s) : [];
-              } catch {
-                return [];
-              }
-            })();
-
-            const newProfile: UserProfile = {
-              uid: user.uid,
-              email: user.email || '',
-              displayName: user.displayName || 'عميل فلورا فاتن',
-              phone: user.phoneNumber || '',
-              role: isSuper ? 'owner' : 'customer',
-              status: 'active',
-              emailVerified: user.emailVerified,
-              wishlist: currentGuestWishlist,
-              createdAt: new Date().toISOString()
-            };
-            await setDoc(userDocRef, newProfile);
-            setUserProfile(newProfile);
+          try {
+            const tokenRes = await user.getIdTokenResult();
+            const claims = tokenRes?.claims || {};
+            const cRole =
+              typeof claims.role === 'string' && ['owner', 'admin', 'employee'].includes(claims.role)
+                ? (claims.role as 'owner' | 'admin' | 'employee')
+                : claims.owner === true
+                ? 'owner'
+                : claims.admin === true
+                ? 'admin'
+                : null;
+            setTokenClaimRole(cRole);
+          } catch {
+            setTokenClaimRole(null);
           }
+
+          await syncAuthenticatedUserProfile(user);
         } catch (error) {
           console.warn('Error loading user profile:', error);
         }
       } else {
         setUserProfile(null);
+        setTokenClaimRole(null);
         setServerStaffVerified(false);
+        setAdminVerifyLoading(false);
+        setAdminVerifyError(null);
       }
       setAuthLoading(false);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [syncAuthenticatedUserProfile]);
 
   // Real-time Firestore Listeners
   useEffect(() => {
@@ -746,44 +812,80 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     currentUser?.emailVerified &&
     currentUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
   );
-  const isSuspendedUser = userProfile?.status === 'suspended';
-  const isOwner = !isSuspendedUser && (isEmailSuperAdmin || userProfile?.role === 'owner');
-  const isAdmin = !isSuspendedUser && (isOwner || userProfile?.role === 'admin');
-  const isStaff = !isSuspendedUser && (isOwner || isAdmin || userProfile?.role === 'employee');
+  const isSuspendedUser = !isEmailSuperAdmin && userProfile?.status === 'suspended';
+  const effectiveProfileRole = userProfile?.role || tokenClaimRole;
+  const isOwner = !isSuspendedUser && (isEmailSuperAdmin || effectiveProfileRole === 'owner');
+  const isAdmin = !isSuspendedUser && (isOwner || effectiveProfileRole === 'admin');
+  const isStaff = !isSuspendedUser && (isOwner || isAdmin || effectiveProfileRole === 'employee');
 
-  const verifyAdminAccess = useCallback(async (): Promise<boolean> => {
+  const verifyAdminAccess = useCallback(async (forceTokenRefresh = false): Promise<boolean> => {
     if (!currentUser) {
       setServerStaffVerified(false);
+      setAdminVerifyLoading(false);
+      setAdminVerifyError(null);
       return false;
     }
+
+    setAdminVerifyLoading(true);
+    setAdminVerifyError(null);
+
     try {
-      const idToken = await currentUser.getIdToken();
-      const res = await fetch('/api/admin/verify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`
-        }
-      });
+      const requestVerify = async (idToken: string) =>
+        fetch('/api/admin/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          }
+        });
+
+      let idToken = await currentUser.getIdToken(forceTokenRefresh);
+      let res = await requestVerify(idToken);
+
+      // If token was rejected as stale/unverified (401), force-refresh Firebase ID token once and retry
+      if (res.status === 401 && !forceTokenRefresh) {
+        idToken = await currentUser.getIdToken(true);
+        res = await requestVerify(idToken);
+      }
+
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setServerStaffVerified(false);
+        setAdminVerifyError(
+          typeof data?.error === 'string' && data.error
+            ? data.error
+            : 'تعذر التحقق من صلاحيات الإدارة على الخادم.'
+        );
         return false;
       }
-      const data = await res.json();
+
       const verified = Boolean(data.success && data.authorized);
       setServerStaffVerified(verified);
+      if (!verified) {
+        setAdminVerifyError(
+          typeof data?.error === 'string' && data.error
+            ? data.error
+            : 'هذا الحساب غير مصرح له بالدخول إلى لوحة الإدارة.'
+        );
+      }
       return verified;
     } catch {
-      // Fall back to verified Firebase claim + profile state only on transient network failure if already staff
+      setServerStaffVerified(false);
+      setAdminVerifyError('تعذر الاتصال بخادم التحقق من الصلاحيات، يرجى إعادة المحاولة.');
       return false;
+    } finally {
+      setAdminVerifyLoading(false);
     }
   }, [currentUser]);
 
   useEffect(() => {
     if (isStaff && currentUser) {
+      setAdminVerifyLoading(true);
       verifyAdminAccess();
     } else {
       setServerStaffVerified(false);
+      setAdminVerifyLoading(false);
+      setAdminVerifyError(null);
     }
   }, [isStaff, currentUser, verifyAdminAccess]);
 
@@ -999,32 +1101,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isAffiliate = userProfile?.role === 'affiliate' || currentAffiliateProfile?.status === 'approved';
 
-  // Google Login (Strictly customer for regular users)
+  // Google Login (Strictly customer for regular users; verified SuperAdmin/existing staff preserved)
   const loginWithGoogle = async () => {
     try {
       const res = await signInWithPopup(auth, googleProvider);
-      const user = res.user;
-      const userDocRef = doc(db, 'users', user.uid);
-      const snap = await getDoc(userDocRef);
-      const isSuper = Boolean(
-        user.emailVerified &&
-        user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
-      );
-      
-      if (!snap.exists()) {
-        const newProf: UserProfile = {
-          uid: user.uid,
-          email: user.email || '',
-          displayName: user.displayName || 'عميل فلورا فاتن',
-          phone: user.phoneNumber || '',
-          role: isSuper ? 'owner' : 'customer',
-          status: 'active',
-          emailVerified: user.emailVerified,
-          createdAt: new Date().toISOString()
-        };
-        await setDoc(userDocRef, newProf);
-        setUserProfile(newProf);
-      }
+      await syncAuthenticatedUserProfile(res.user);
     } catch (error: any) {
       console.error('Google Sign In error:', error);
       throw error;
@@ -1035,12 +1116,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const loginWithEmail = async (email: string, pass: string, rememberMe = true) => {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
-      const user = cred.user;
-      const userDocRef = doc(db, 'users', user.uid);
-      const snap = await getDoc(userDocRef);
-      if (snap.exists()) {
-        setUserProfile(snap.data() as UserProfile);
-      }
+      await syncAuthenticatedUserProfile(cred.user);
     } catch (error: any) {
       console.error('Email sign in error:', error);
       throw error;
@@ -1712,12 +1788,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       await updateDoc(affRef, updates);
 
-      // Find user and update their role to affiliate
+      // Find user and update role to affiliate only if not already privileged staff
       const aff = affiliates.find(a => a.id === affiliateId);
       if (aff && aff.userId) {
-        await updateDoc(doc(db, 'users', aff.userId), {
-          role: 'affiliate'
-        }).catch(() => {});
+        const targetUserRef = doc(db, 'users', aff.userId);
+        const targetUserSnap = await getDoc(targetUserRef).catch(() => null);
+        const existingRole = targetUserSnap?.exists() ? (targetUserSnap.data() as UserProfile).role : undefined;
+        if (!existingRole || !['owner', 'admin', 'employee'].includes(existingRole)) {
+          await updateDoc(targetUserRef, {
+            role: 'affiliate'
+          }).catch(() => {});
+        }
       }
     } catch (err) {
       console.error('Approve affiliate error:', err);
@@ -1844,9 +1925,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const saveProduct = async (productData: Partial<Product> & { name: string; price: number; category: string }) => {
+  const saveProduct = async (productData: Partial<Product> & { name: string; price: number; category: string }): Promise<string> => {
     const isNew = !productData.id;
-    const prodId = productData.id || `prod_${Date.now()}`;
+    const prodId = productData.id || `prod_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const timestamp = new Date().toISOString();
 
     const cleanImg = (productData.image && !productData.image.includes('unsplash.com')) ? productData.image : '';
@@ -1907,6 +1988,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       await setDoc(doc(db, 'products', prodId), fullProduct);
+      return prodId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `products/${prodId}`);
       throw error;
@@ -2729,6 +2811,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isAdmin,
       isStaff,
       serverStaffVerified,
+      adminVerifyLoading,
+      adminVerifyError,
       verifyAdminAccess,
       isAffiliate,
       authLoading,

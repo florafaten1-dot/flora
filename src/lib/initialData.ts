@@ -662,6 +662,7 @@ export const INITIAL_SETTINGS: StoreSettings = {
   deliveryFeeDefault: 20,
   freeDeliveryThreshold: 300,
   minOrderAmount: 20,
+  publicSiteUrl: 'https://www.florafaten.store',
   announcementText: '🌸 متجر Flora Faten | التوصيل لجميع أحياء مكة المكرمة خلال من 2 إلى 5 أيام عمل | الدفع عند الاستلام فقط 💐',
   announcementActive: true,
   announcementSettings: DEFAULT_ANNOUNCEMENT_SETTINGS,

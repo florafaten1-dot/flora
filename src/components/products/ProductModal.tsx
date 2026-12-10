@@ -19,11 +19,17 @@ import {
   CheckCircle2,
   AlertCircle,
   Share2,
-  Copy,
+  QrCode,
   MessageCircle
 } from 'lucide-react';
 import { Product, ProductSize, ProductAddon, ProductColor } from '../../types';
 import { useStore } from '../../context/StoreContext';
+import {
+  buildShareMessage,
+  getPermanentProductUrl,
+  resolveCurrentProductPrice
+} from '../../lib/shareLinks';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface ProductModalProps {
   product: Product | null;
@@ -44,7 +50,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     getProductReviews,
     addProductReview,
     currentUser,
-    userProfile
+    userProfile,
+    settings,
+    language
   } = useStore();
 
   if (!product) return null;
@@ -82,7 +90,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const [giftCardMessage, setGiftCardMessage] = useState('');
   const [recipientName, setRecipientName] = useState('');
   const [addedSuccess, setAddedSuccess] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
 
   const availableStock = selectedColor
     ? selectedColor.stock
@@ -90,61 +98,26 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     ? 0
     : liveProduct.stock;
 
-  // Generate clean persistent product URL
-  const getProductShareUrl = () => {
-    try {
-      const baseUrl = window.location.origin + window.location.pathname;
-      return `${baseUrl}?product=${encodeURIComponent(liveProduct.id)}`;
-    } catch (e) {
-      return `https://www.florafaten.store/?product=${encodeURIComponent(liveProduct.id)}`;
-    }
-  };
+  const { currentPrice: liveSharePrice } = resolveCurrentProductPrice(liveProduct);
+  const permanentProductUrl = getPermanentProductUrl(liveProduct.id, settings.publicSiteUrl);
+  const productSharePayload = buildShareMessage({
+    type: 'product',
+    name: liveProduct.name,
+    shortDescription: liveProduct.description,
+    currentPrice: liveSharePrice,
+    url: permanentProductUrl,
+    language
+  });
 
-  const handleShareProduct = async () => {
-    const shareUrl = getProductShareUrl();
-    const currentPrice = liveProduct.salePrice || liveProduct.price;
-    const shareTitle = `${liveProduct.name} | متجر Flora Faten`;
-    const shareText = `شاهد باقة "${liveProduct.name}" بسعر ${currentPrice} ر.س من بوتيك فلورا فاتن بمكة المكرمة 🌸✨`;
-
-    // 1. Try Native Web Share API (Mobile / Modern Browsers)
-    if (navigator.share && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: shareTitle,
-          text: shareText,
-          url: shareUrl
-        });
-        return;
-      } catch (err: any) {
-        // User cancelled or aborted sharing dialog
-        if (err?.name === 'AbortError') return;
-      }
-    }
-
-    // 2. Fallback to Clipboard copy
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-      } else {
-        const tempInput = document.createElement('textarea');
-        tempInput.value = shareUrl;
-        document.body.appendChild(tempInput);
-        tempInput.select();
-        document.execCommand('copy');
-        document.body.removeChild(tempInput);
-      }
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 3000);
-    } catch (err) {
-      console.warn('Failed to copy share link:', err);
-    }
-  };
-
-  const handleShareWhatsApp = () => {
-    const shareUrl = getProductShareUrl();
-    const currentPrice = liveProduct.salePrice || liveProduct.price;
-    const text = `🌸 مرحباً، شاهدت باقة "${liveProduct.name}" بسعر ${currentPrice} ر.س في متجر فلورا فاتن:\n${shareUrl}`;
-    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  const handleOpenShareModal = () => {
+    setShareTarget({
+      type: 'product',
+      id: liveProduct.id,
+      name: liveProduct.name,
+      description: liveProduct.description,
+      currentPrice: liveSharePrice,
+      imageUrl: liveProduct.image
+    });
   };
 
   // Reset variation state when product changes
@@ -156,7 +129,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     setSelectedSize(liveProduct.sizes && liveProduct.sizes.length > 0 ? liveProduct.sizes[0] : undefined);
     setSelectedAddons([]);
     setQuantity(1);
-    setCopiedLink(false);
+    setShareTarget(null);
     setGiftCardMessage('');
     setRecipientName('');
     setActiveTab('details');
@@ -310,28 +283,15 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         {/* Action Buttons: Close & Share */}
         <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
           {/* Share Product Button */}
-          <div className="relative">
-            <button
-              onClick={() => handleShareProduct()}
-              className="w-10 h-10 rounded-full bg-white/95 text-[#AD647D] hover:bg-[#FFF0F4] border border-[#F8DDE6] transition flex items-center justify-center shadow-md cursor-pointer group"
-              title="مشاركة رابط الباقة"
-              aria-label="مشاركة المنتج"
-            >
-              {copiedLink ? (
-                <Check className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <Share2 className="w-4 h-4 group-hover:scale-110 transition-transform" />
-              )}
-            </button>
-
-            {/* Quick Share Notification Popup */}
-            {copiedLink && (
-              <div className="absolute top-12 left-0 bg-[#2D141E] text-white text-[11px] font-bold px-3 py-1.5 rounded-xl shadow-xl whitespace-nowrap animate-fadeIn z-30 flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span>تم نسخ رابط المنتج بنجاح!</span>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={handleOpenShareModal}
+            className="w-10 h-10 rounded-full bg-white/95 text-[#AD647D] hover:bg-[#FFF0F4] border border-[#F8DDE6] transition flex items-center justify-center shadow-md cursor-pointer group"
+            title="مشاركة المنتج أو تحميل رمز QR"
+            aria-label="مشاركة المنتج"
+          >
+            <Share2 className="w-4 h-4 group-hover:scale-110 transition-transform" />
+          </button>
 
           {/* Close Button */}
           <button
@@ -480,24 +440,26 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
               {/* Share Actions Strip */}
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleShareWhatsApp}
-                  className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                <a
+                  href={productSharePayload.whatsAppHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold flex items-center gap-1 transition"
                   title="مشاركة عبر الواتساب"
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
                   <span>واتساب</span>
-                </button>
+                </a>
 
                 <button
                   type="button"
-                  onClick={handleShareProduct}
+                  onClick={handleOpenShareModal}
                   className="px-2.5 py-1 rounded-full bg-[#FFF0F4] text-[#AD647D] hover:bg-[#F8DDE6] border border-[#F8DDE6] text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                  title="مشاركة أو نسخ الرابط"
+                  title="مشاركة الرابط أو عرض رمز QR"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5" />}
-                  <span>{copiedLink ? 'تم النسخ!' : 'مشاركة'}</span>
+                  <Share2 className="w-3.5 h-3.5" />
+                  <QrCode className="w-3 h-3 text-[#C9A46A]" />
+                  <span>مشاركة و QR</span>
                 </button>
               </div>
             </div>
@@ -1262,6 +1224,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         </div>
 
       </div>
+
+      <ShareItemModal item={shareTarget} onClose={() => setShareTarget(null)} />
     </div>
   );
 };

@@ -16,10 +16,14 @@ import {
   Check,
   AlertTriangle,
   Sparkles,
-  Image as ImageIcon
+  Image as ImageIcon,
+  QrCode
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { GiftPackage, OccasionInfo, PackageContentItem } from '../../types';
+import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
+import { AdminShareQrSection } from './AdminShareQrSection';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 export const PackagesManager: React.FC = () => {
   const {
@@ -42,6 +46,7 @@ export const PackagesManager: React.FC = () => {
   // Package Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPkg, setEditingPkg] = useState<Partial<GiftPackage> | null>(null);
+  const [pkgShareTarget, setPkgShareTarget] = useState<ShareItemTarget | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [newImageUrl, setNewImageUrl] = useState('');
@@ -245,7 +250,7 @@ export const PackagesManager: React.FC = () => {
     }
   };
 
-  const handleSavePackageSubmit = async (e: React.FormEvent) => {
+  const handleSavePackageSubmit = async (e: React.FormEvent, keepOpenForQr = false) => {
     e.preventDefault();
     if (!editingPkg) return;
     if (!editingPkg.name?.trim()) {
@@ -267,13 +272,17 @@ export const PackagesManager: React.FC = () => {
 
     try {
       setIsSaving(true);
-      await savePackage({
+      const savedPkgId = await savePackage({
         ...editingPkg,
         name: editingPkg.name.trim(),
         price: Number(editingPkg.price),
         items: editingPkg.items,
         occasionIds: editingPkg.occasionIds || []
       });
+      if (keepOpenForQr) {
+        setEditingPkg((prev) => (prev ? { ...prev, id: savedPkgId } : prev));
+        return;
+      }
       setIsModalOpen(false);
       setEditingPkg(null);
     } catch (err: any) {
@@ -540,14 +549,36 @@ export const PackagesManager: React.FC = () => {
 
                 {/* Card Actions */}
                 <div className="pt-3 border-t border-pink-100 flex items-center justify-between gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(pkg)}
-                    className="py-1.5 px-3 rounded-xl bg-[#FFF0F4] hover:bg-[#F8DDE6] text-[#AD647D] font-bold flex items-center gap-1 transition cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>تعديل</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(pkg)}
+                      className="py-1.5 px-3 rounded-xl bg-[#FFF0F4] hover:bg-[#F8DDE6] text-[#AD647D] font-bold flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>تعديل</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const { currentPrice } = resolveCurrentPackagePrice(pkg);
+                        setPkgShareTarget({
+                          type: 'package',
+                          id: pkg.id,
+                          name: pkg.name,
+                          description: pkg.description,
+                          currentPrice,
+                          imageUrl: pkg.image
+                        });
+                      }}
+                      className="py-1.5 px-2.5 rounded-xl bg-[#FFF8E7] hover:bg-[#FCEFC7] text-[#9A7432] border border-[#C9A46A]/50 font-bold flex items-center gap-1 transition cursor-pointer"
+                      title="رابط المشاركة ورمز QR"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>QR ورابط</span>
+                    </button>
+                  </div>
 
                   <div className="flex items-center gap-1.5">
                     <button
@@ -954,8 +985,20 @@ export const PackagesManager: React.FC = () => {
                 </label>
               </div>
 
+              {/* Share & QR Code Section */}
+              <div className="pt-2 border-t border-pink-100">
+                <AdminShareQrSection
+                  type="package"
+                  itemId={editingPkg.id}
+                  itemName={editingPkg.name}
+                  description={editingPkg.description}
+                  currentPrice={Number(editingPkg.price || 0)}
+                  isActive={editingPkg.isActive ?? true}
+                />
+              </div>
+
               {/* Actions */}
-              <div className="pt-3 border-t border-pink-100 flex justify-end gap-2">
+              <div className="pt-3 border-t border-pink-100 flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
@@ -963,6 +1006,17 @@ export const PackagesManager: React.FC = () => {
                 >
                   إلغاء
                 </button>
+                {!editingPkg.id && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={(e) => handleSavePackageSubmit(e as any, true)}
+                    className="px-4 py-2.5 bg-[#FFF8E7] hover:bg-[#FCEFC7] text-[#9A7432] border border-[#C9A46A] rounded-xl font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>حفظ وعرض الرابط وQR</span>
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={isSaving}
@@ -976,6 +1030,8 @@ export const PackagesManager: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ShareItemModal item={pkgShareTarget} onClose={() => setPkgShareTarget(null)} />
 
       {/* OCCASIONS MANAGER MODAL */}
       {isOccasionsModalOpen && (

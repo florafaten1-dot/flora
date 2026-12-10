@@ -4,6 +4,15 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData';
 import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate';
 import {
+  DirectItemRouteMatch,
+  getPermanentPackageUrl,
+  getPermanentProductUrl,
+  resolveCurrentPackagePrice,
+  resolveCurrentProductPrice,
+  resolvePublicStoreBaseUrl,
+  truncateDescription
+} from './shareLinks';
+import {
   Category,
   GiftPackage,
   OccasionInfo,
@@ -16,6 +25,172 @@ import {
   SupportTicket,
   SupportTicketStatus
 } from '../types';
+
+export interface ItemOpenGraphMeta {
+  title: string;
+  description: string;
+  url: string;
+  image?: string;
+  ogType: 'product' | 'website';
+  priceAmount?: number;
+}
+
+function isSafeHttpImageUrl(url?: string | null): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export async function resolveItemOpenGraphMeta(params: {
+  db: Firestore;
+  match: DirectItemRouteMatch;
+  requestOrigin?: string | null;
+}): Promise<ItemOpenGraphMeta> {
+  const { db, match, requestOrigin } = params;
+  const { settings } = await loadStoreSettingsAndSupport(db);
+  const storeBase = resolvePublicStoreBaseUrl(settings.publicSiteUrl, requestOrigin);
+  const fallbackLogo = isSafeHttpImageUrl(settings.logoUrl);
+
+  if (match.type === 'product') {
+    const canonicalUrl = getPermanentProductUrl(match.id, settings.publicSiteUrl, requestOrigin);
+    try {
+      const snap = await getDoc(doc(db, 'products', match.id));
+      if (snap.exists()) {
+        const product = { ...(snap.data() as Product), id: snap.id };
+        if (product.isActive !== false) {
+          const { currentPrice } = resolveCurrentProductPrice(product);
+          const shortDesc = truncateDescription(
+            product.description || `باقة مميزة من ${settings.storeName} — توصيل داخل مكة المكرمة`,
+            155
+          );
+          const candidateImg =
+            isSafeHttpImageUrl(product.image) ||
+            (Array.isArray(product.images) ? product.images.map(isSafeHttpImageUrl).find(Boolean) : undefined) ||
+            fallbackLogo;
+
+          return {
+            title: `${product.name} — ${currentPrice} ر.س | Flora Faten`,
+            description: `${shortDesc} | السعر الحالي: ${currentPrice} ر.س`,
+            url: canonicalUrl,
+            image: candidateImg,
+            ogType: 'product',
+            priceAmount: currentPrice
+          };
+        }
+      }
+    } catch {
+      // fall through to neutral unavailable meta without leaking internals
+    }
+
+    return {
+      title: `المنتج غير متاح حالياً | ${settings.storeName}`,
+      description: 'عذراً، هذا المنتج غير متاح حالياً في متجر Flora Faten. تصفحي أحدث تشكيلات الزهور والهدايا في المتجر.',
+      url: canonicalUrl || storeBase,
+      image: fallbackLogo,
+      ogType: 'website'
+    };
+  }
+
+  // Package
+  const canonicalUrl = getPermanentPackageUrl(match.id, settings.publicSiteUrl, requestOrigin);
+  try {
+    const snap = await getDoc(doc(db, 'packages', match.id));
+    if (snap.exists()) {
+      const pkg = { ...(snap.data() as GiftPackage), id: snap.id };
+      if (pkg.isActive === true) {
+        const { currentPrice } = resolveCurrentPackagePrice(pkg);
+        const shortDesc = truncateDescription(
+          pkg.description || `باقة منسقة متكاملة من ${settings.storeName} — توصيل داخل مكة المكرمة`,
+          155
+        );
+        const candidateImg =
+          isSafeHttpImageUrl(pkg.image) ||
+          (Array.isArray(pkg.images) ? pkg.images.map(isSafeHttpImageUrl).find(Boolean) : undefined) ||
+          fallbackLogo;
+
+        return {
+          title: `${pkg.name} — ${currentPrice} ر.س | Flora Faten`,
+          description: `${shortDesc} | السعر الحالي: ${currentPrice} ر.س`,
+          url: canonicalUrl,
+          image: candidateImg,
+          ogType: 'product',
+          priceAmount: currentPrice
+        };
+      }
+    }
+  } catch {
+    // Inactive packages are denied by Firestore rules to guests -> cleanly show neutral unavailable state
+  }
+
+  return {
+    title: `الباقة غير متاحة حالياً | ${settings.storeName}`,
+    description: 'عذراً، هذه الباقة غير متاحة حالياً في متجر Flora Faten. اكتشفي أحدث الباقات والهدايا الفاخرة.',
+    url: canonicalUrl || storeBase,
+    image: fallbackLogo,
+    ogType: 'website'
+  };
+}
+
+export function injectOpenGraphIntoHtml(html: string, meta: ItemOpenGraphMeta): string {
+  const safeTitle = escapeHtml(meta.title);
+  const safeDesc = escapeHtml(meta.description);
+  const safeUrl = escapeHtml(meta.url);
+  const safeImage = meta.image ? escapeHtml(meta.image) : '';
+
+  let out = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+      `<link rel="canonical" href="${safeUrl}" />`
+    )
+    .replace(
+      /<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:type" content="${meta.ogType}" />`
+    )
+    .replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${safeUrl}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${safeDesc}" />`
+    );
+
+  const extraTags: string[] = [];
+  if (safeImage) {
+    extraTags.push(`<meta property="og:image" content="${safeImage}" />`);
+    extraTags.push(`<meta name="twitter:image" content="${safeImage}" />`);
+  }
+  if (typeof meta.priceAmount === 'number' && meta.priceAmount > 0) {
+    extraTags.push(`<meta property="product:price:amount" content="${meta.priceAmount}" />`);
+    extraTags.push(`<meta property="product:price:currency" content="SAR" />`);
+  }
+
+  if (extraTags.length > 0) {
+    out = out.replace(/<\/head>/i, `    ${extraTags.join('\n    ')}\n  </head>`);
+  }
+
+  return out;
+}
 
 export function escapeHtml(input: string): string {
   return String(input || '')

@@ -8,12 +8,19 @@ import {
   CheckCircle2,
   Sparkles,
   Share2,
-  Check,
+  QrCode,
+  MessageCircle,
   AlertCircle,
   MessageSquareHeart
 } from 'lucide-react';
 import { GiftPackage } from '../../types';
 import { useStore } from '../../context/StoreContext';
+import {
+  buildShareMessage,
+  getPermanentPackageUrl,
+  resolveCurrentPackagePrice
+} from '../../lib/shareLinks';
+import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface PackageModalProps {
   pkg: GiftPackage;
@@ -22,11 +29,11 @@ interface PackageModalProps {
 }
 
 export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpenCart }) => {
-  const { addPackageToCart, visibleProducts, occasions, language } = useStore();
+  const { addPackageToCart, visibleProducts, occasions, language, settings } = useStore();
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [giftCardMessage, setGiftCardMessage] = useState('');
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
 
   const gallery = React.useMemo(() => {
     const imgs = (pkg.images || []).filter(Boolean);
@@ -96,15 +103,26 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
   const displayName = language === 'en' && pkg.nameEn ? pkg.nameEn : pkg.name;
   const displayDesc = language === 'en' && pkg.descriptionEn ? pkg.descriptionEn : pkg.description;
 
-  const handleCopyShareLink = async () => {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('package', pkg.id);
-      url.searchParams.delete('product');
-      await navigator.clipboard.writeText(url.toString());
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {}
+  const { currentPrice: liveSharePrice } = resolveCurrentPackagePrice(pkg);
+  const permanentPackageUrl = getPermanentPackageUrl(pkg.id, settings.publicSiteUrl);
+  const pkgSharePayload = buildShareMessage({
+    type: 'package',
+    name: displayName,
+    shortDescription: displayDesc,
+    currentPrice: liveSharePrice,
+    url: permanentPackageUrl,
+    language
+  });
+
+  const handleOpenShareModal = () => {
+    setShareTarget({
+      type: 'package',
+      id: pkg.id,
+      name: displayName,
+      description: displayDesc,
+      currentPrice: liveSharePrice,
+      imageUrl: pkg.image
+    });
   };
 
   const handleAddToCart = () => {
@@ -133,13 +151,23 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
           </div>
 
           <div className="flex items-center gap-2">
+            <a
+              href={pkgSharePayload.whatsAppHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+              <span>واتساب</span>
+            </a>
             <button
               type="button"
-              onClick={handleCopyShareLink}
-              className="px-3 py-1.5 rounded-full bg-[#FFF4F7] text-[#AD647D] hover:bg-[#F8DDE6] text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+              onClick={handleOpenShareModal}
+              className="px-3 py-1.5 rounded-full bg-[#FFF4F7] text-[#AD647D] hover:bg-[#F8DDE6] border border-[#F8DDE6] text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5" />}
-              <span>{copiedLink ? 'تم النسخ' : 'مشاركة'}</span>
+              <Share2 className="w-3.5 h-3.5" />
+              <QrCode className="w-3.5 h-3.5 text-[#C9A46A]" />
+              <span>مشاركة و QR</span>
             </button>
             <button
               type="button"
@@ -350,6 +378,8 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
           </div>
         </div>
       </div>
+
+      <ShareItemModal item={shareTarget} onClose={() => setShareTarget(null)} />
     </div>
   );
 };

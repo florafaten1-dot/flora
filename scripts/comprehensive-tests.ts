@@ -527,6 +527,269 @@ assert(
   '11.11 Firestore rules isolate supportTickets and lock internalNotes strictly to staff'
 );
 
+// --- 12. Permanent Item Links, Share Messaging, Optical QR Scanning & Open Graph SSR ---
+console.log('\n--- 12. Permanent Links, Multi-Channel Share, Optical QR Scan & Open Graph ---');
+import jsQR from 'jsqr';
+import { PNG } from 'pngjs';
+import {
+  buildShareMessage,
+  DEFAULT_PUBLIC_STORE_URL,
+  getPermanentPackageUrl,
+  getPermanentProductUrl,
+  parseDirectItemRoute,
+  resolveCurrentPackagePrice,
+  resolveCurrentProductPrice,
+  resolvePublicStoreBaseUrl
+} from '../src/lib/shareLinks';
+import { generateCleanQrPngBuffer } from '../src/lib/qrCardGenerator';
+import { injectOpenGraphIntoHtml } from '../src/lib/serverSupport';
+
+// 12.1 Never emit localhost or dev origins in public links
+assert(
+  resolvePublicStoreBaseUrl('', 'http://localhost:3000') === DEFAULT_PUBLIC_STORE_URL,
+  '12.1 Rejects localhost:3000 and falls back to official public store URL'
+);
+assert(
+  resolvePublicStoreBaseUrl('http://127.0.0.1:3000', 'https://ais-dev-abc.example') === DEFAULT_PUBLIC_STORE_URL,
+  '12.2 Rejects 127.0.0.1 and ais-dev tunnel domains'
+);
+assert(
+  resolvePublicStoreBaseUrl('https://florafaten.com/', 'http://localhost:3000') === 'https://florafaten.com',
+  '12.3 Uses admin-configured official domain https://florafaten.com without trailing slash'
+);
+
+// 12.2 Immutable ID-based permanent URLs
+const prodUrl1 = getPermanentProductUrl('prod-faten-royal', 'https://florafaten.com');
+const pkgUrl1 = getPermanentPackageUrl('pkg_royal_1', 'https://florafaten.com');
+assert(prodUrl1 === 'https://florafaten.com/product/prod-faten-royal', '12.4 Generates permanent /product/:id URL', prodUrl1);
+assert(pkgUrl1 === 'https://florafaten.com/package/pkg_royal_1', '12.5 Generates permanent /package/:id URL', pkgUrl1);
+
+// 12.3 Route parsing across clean path, query string, and hash
+assert(
+  parseDirectItemRoute('/product/prod-faten-royal')?.id === 'prod-faten-royal' &&
+  parseDirectItemRoute('/product/prod-faten-royal')?.type === 'product',
+  '12.6 Parses canonical /product/:id path cleanly'
+);
+assert(
+  parseDirectItemRoute('/package/pkg_royal_1')?.id === 'pkg_royal_1' &&
+  parseDirectItemRoute('/package/pkg_royal_1')?.type === 'package',
+  '12.7 Parses canonical /package/:id path cleanly'
+);
+assert(
+  parseDirectItemRoute('/', '?package=pkg_123', '')?.id === 'pkg_123' &&
+  parseDirectItemRoute('/', '', '#/product/prod_456')?.id === 'prod_456',
+  '12.8 Preserves backward compatibility with ?package= and #/product/ deep links'
+);
+assert(
+  parseDirectItemRoute('/product/<script>alert(1)</script>') === null,
+  '12.9 Rejects unsafe XSS characters in direct route IDs'
+);
+
+// 12.4 Share message uses strictly CURRENT active price (no leaked old/crossed-out price)
+const discountedProdPrice = resolveCurrentProductPrice({ price: 320, salePrice: 265 });
+assert(discountedProdPrice.currentPrice === 265 && discountedProdPrice.hasDiscount === true, '12.10 Active salePrice selected when lower than base price');
+const expiredDiscountPrice = resolveCurrentProductPrice({ price: 320, salePrice: 0 });
+assert(expiredDiscountPrice.currentPrice === 320 && expiredDiscountPrice.hasDiscount === false, '12.11 Base price selected cleanly when salePrice is cleared');
+
+const sharePayload = buildShareMessage({
+  type: 'product',
+  name: 'بوكيه الفخامة الملكية',
+  shortDescription: 'باقة ورد ساتان فاخر بتغليف ملكي وتوصيل داخل مكة المكرمة',
+  currentPrice: discountedProdPrice.currentPrice,
+  url: prodUrl1,
+  language: 'ar'
+});
+assert(
+  sharePayload.whatsAppText.includes('265 ر.س') &&
+  !sharePayload.whatsAppText.includes('320') &&
+  sharePayload.whatsAppText.includes(prodUrl1) &&
+  sharePayload.whatsAppHref.startsWith('https://api.whatsapp.com/send?text='),
+  '12.12 Share message contains name, short description, strictly current active price, and permanent WhatsApp-safe URL'
+);
+
+// 12.5 Real Optical QR Code Pixel Decoding Verification (pngjs + jsQR)
+const qrProductPngBuffer = await generateCleanQrPngBuffer(prodUrl1, { width: 420, margin: 4 });
+const parsedProdPng = PNG.sync.read(qrProductPngBuffer);
+const decodedProdQr = jsQR(new Uint8ClampedArray(parsedProdPng.data), parsedProdPng.width, parsedProdPng.height);
+assert(
+  decodedProdQr?.data === prodUrl1,
+  '12.13 Generated Product QR PNG optically scans & decodes back to exact permanent /product/:id URL',
+  decodedProdQr?.data
+);
+
+const qrPackagePngBuffer = await generateCleanQrPngBuffer(pkgUrl1, { width: 420, margin: 4 });
+const parsedPkgPng = PNG.sync.read(qrPackagePngBuffer);
+const decodedPkgQr = jsQR(new Uint8ClampedArray(parsedPkgPng.data), parsedPkgPng.width, parsedPkgPng.height);
+assert(
+  decodedPkgQr?.data === pkgUrl1,
+  '12.14 Generated Package QR PNG optically scans & decodes back to exact permanent /package/:id URL',
+  decodedPkgQr?.data
+);
+
+// 12.6 Open Graph SSR Injection & XSS Escaping Check
+const ogHtmlResult = injectOpenGraphIntoHtml(indexHtmlContent, {
+  title: 'بوكيه اختبار <script> — 199 ر.س | Flora Faten',
+  description: 'وصف قصير فاخر',
+  url: prodUrl1,
+  image: 'https://cdn.example.com/flower.jpg',
+  ogType: 'product',
+  priceAmount: 199
+});
+assert(
+  ogHtmlResult.includes('property="og:url" content="https://florafaten.com/product/prod-faten-royal"') &&
+  ogHtmlResult.includes('property="og:image" content="https://cdn.example.com/flower.jpg"') &&
+  ogHtmlResult.includes('property="product:price:amount" content="199"') &&
+  !ogHtmlResult.includes('<script> — 199'),
+  '12.15 Open Graph HTML injector sets dynamic og:url, og:image, price meta and safely escapes HTML tags'
+);
+
+assert(
+  serverTsContent.includes('shouldRenderItemOpenGraph') &&
+  serverTsContent.includes('resolveItemOpenGraphMeta'),
+  '12.16 server.ts serves dynamic Open Graph metadata on /product/:id and /package/:id routes'
+);
+
+// --- 13. Admin RBAC & Google Auth Verification Pipeline ---
+console.log('\n--- 13. Admin RBAC & Google Auth Verification Pipeline ---');
+const appTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+const navbarTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/Navbar.tsx'), 'utf-8');
+const userAccountContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/account/UserAccountView.tsx'), 'utf-8');
+const storeContextContent = fs.readFileSync(path.resolve(process.cwd(), 'src/context/StoreContext.tsx'), 'utf-8');
+const firestoreRulesContent = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+const storageRulesContent = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf-8');
+const constantsContent = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/constants.ts'), 'utf-8');
+
+assert(
+  constantsContent.includes('export const SUPER_ADMIN_EMAIL = "floraf.aten1@gmail.com";'),
+  '13.1 Primary super admin email remains strictly floraf.aten1@gmail.com'
+);
+
+assert(
+  !storeContextContent.includes('isDemoAdmin') &&
+  !storeContextContent.includes('setDemoAdminMode') &&
+  !appTsxContent.includes('isDemoAdmin'),
+  '13.2 Zero demo-admin or client-side privilege bypass exists'
+);
+
+assert(
+  storeContextContent.includes("isSuper ? 'owner' : 'customer'") &&
+  storeContextContent.includes('syncAuthenticatedUserProfile') &&
+  storeContextContent.includes('buildSanitizedUserProfile'),
+  '13.3 Google sign-in strictly defaults ordinary users to customer while repairing/preserving verified SuperAdmin as active owner'
+);
+
+assert(
+  storeContextContent.includes('getIdToken(true)') &&
+  storeContextContent.includes('adminVerifyLoading') &&
+  storeContextContent.includes('adminVerifyError'),
+  '13.4 StoreContext exposes adminVerifyLoading/Error and force-refreshes Firebase ID token on 401 retry'
+);
+
+assert(
+  navbarTsxContent.includes('{!authLoading && isStaff ?') &&
+  navbarTsxContent.includes('{!authLoading && isStaff &&') &&
+  userAccountContent.includes('{isStaff &&'),
+  '13.5 Admin Dashboard buttons in Navbar & UserAccountView are strictly gated behind isStaff (hidden for ordinary customers)'
+);
+
+assert(
+  appTsxContent.includes('adminVerifyLoading') &&
+  appTsxContent.includes('(isStaff && !serverStaffVerified && adminVerifyError === null)') &&
+  appTsxContent.includes('if (!isStaff || !serverStaffVerified)') &&
+  appTsxContent.includes("tabParam === 'admin' || pathIsAdmin || hashIsAdmin"),
+  '13.6 App.tsx eliminates premature access-denied flash for staff while strictly blocking /admin and ?tab=admin for non-staff'
+);
+
+assert(
+  serverTsContent.includes('getFirebasePublicCerts(true)') &&
+  serverTsContent.includes('getTrustedNowSec') &&
+  serverTsContent.includes('fetchUserProfileWithToken') &&
+  serverTsContent.includes("if (profileStatus === 'suspended')") &&
+  serverTsxCheck(serverTsContent),
+  '13.7 server.ts handles key rotation, bounded HTTPS Date offset, suspended staff blocking, and Firestore REST status checks'
+);
+
+function serverTsxCheck(content: string): boolean {
+  return (
+    content.includes("app.post('/api/admin/verify'") &&
+    content.includes("['owner', 'admin', 'employee'].includes(role)") &&
+    content.includes('decoded.emailVerified')
+  );
+}
+
+assert(
+  firestoreRulesContent.includes("request.auth.token.email.lower() == 'floraf.aten1@gmail.com'") &&
+  firestoreRulesContent.includes("role in ['owner', 'admin', 'employee']") &&
+  storageRulesContent.includes("request.auth.token.email.lower() == 'floraf.aten1@gmail.com'") &&
+  storageRulesContent.includes("role in ['owner', 'admin', 'employee']"),
+  '13.8 Firestore & Storage security rules maintain strict verified SuperAdmin and active staff RBAC parity'
+);
+
+// --- 14. Boutique Directory (BottomNavSection) Category Exclusion ---
+console.log('\n--- 14. Boutique Directory (BottomNavSection) Category Exclusion ---');
+import { isExcludedBoutiqueDirectoryLink } from '../src/components/layout/BottomNavSection';
+
+const filteredDirectoryLinks = DEFAULT_BOTTOM_NAV_SETTINGS.links.filter(
+  (l) => l.isActive && !isExcludedBoutiqueDirectoryLink(l)
+);
+const filteredDirectoryLabels = filteredDirectoryLinks.map((l) => l.label);
+
+assert(
+  !filteredDirectoryLabels.includes('الورود الطبيعية الهولندية') &&
+  !filteredDirectoryLabels.includes('بوكسات الفخامة والجلد') &&
+  !filteredDirectoryLabels.includes('بالونات وتوزيعات هيليوم'),
+  '14.1 BottomNavSection excludes the 3 specified categories from display',
+  filteredDirectoryLabels
+);
+
+const expectedRemainingLabels = [
+  'ورد وشوكولاتة فاخرة',
+  'الورود الصناعية الفاخرة',
+  'جميع الباقات والمنتجات',
+  'هدايا حسب المناسبة',
+  'التسويق بالعمولة',
+  'من نحن',
+  'اتصل بنا'
+];
+const missingRemaining = expectedRemainingLabels.filter((lbl) => !filteredDirectoryLabels.includes(lbl));
+assert(
+  missingRemaining.length === 0 && filteredDirectoryLinks.length === 7,
+  '14.2 All remaining 7 Boutique Directory links stay intact and visible',
+  { missingRemaining, filteredDirectoryLabels }
+);
+
+assert(
+  isExcludedBoutiqueDirectoryLink({
+    id: 'custom_1',
+    groupId: 'grp_collections',
+    label: 'ورود هولندية',
+    labelEn: 'Dutch Flowers',
+    linkType: 'category',
+    target: 'natural-flowers',
+    isActive: true,
+    order: 99
+  }) &&
+  isExcludedBoutiqueDirectoryLink({
+    id: 'custom_2',
+    groupId: 'grp_collections',
+    label: 'بوكسات الفخامة والجلد',
+    labelEn: 'Luxury Boxes',
+    linkType: 'custom',
+    target: '/products',
+    isActive: true,
+    order: 99
+  }),
+  '14.3 Dynamic Firestore links matching excluded slugs or labels are also excluded from BottomNavSection'
+);
+
+const initialCategoryNames = INITIAL_CATEGORIES.map((c) => c.name);
+assert(
+  initialCategoryNames.includes('الورود الطبيعية الهولندية') &&
+  initialCategoryNames.includes('بوكسات الفخامة والجلد') &&
+  initialCategoryNames.includes('بالونات وتوزيعات هيليوم'),
+  '14.4 Store catalog categories & products remain untouched in initialData / DB layer'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);
