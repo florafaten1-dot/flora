@@ -18,7 +18,8 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
-  const { settings } = useStore();
+  const { settings, language } = useStore();
+  const isEn = language === 'en';
 
   return (
     <footer className="bg-gradient-to-b from-[#FFF9FA] to-[#FFF0F4] border-t border-[#F8DDE6] text-[#4A2030] pt-10 sm:pt-14 pb-28 md:pb-24 w-full max-w-full overflow-hidden">
@@ -30,8 +31,12 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <Truck className="w-5 h-5 sm:w-6 sm:h-6 text-[#AD647D]" />
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-xs font-bold text-[#2D141E] truncate">توصيل واستلام خلال 2 - 5 أيام</h4>
-              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">تجهيز فاخر ودقيق داخل مكة وضواحيها</p>
+              <h4 className="text-xs font-bold text-[#2D141E] truncate">
+                {isEn ? 'Delivery in 2–5 Days' : 'توصيل واستلام خلال 2 - 5 أيام'}
+              </h4>
+              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
+                {isEn ? 'Careful hand-delivery across Makkah' : 'تجهيز فاخر ودقيق داخل مكة وضواحيها'}
+              </p>
             </div>
           </div>
 
@@ -40,8 +45,12 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <Flower2 className="w-5 h-5 sm:w-6 sm:h-6 text-[#AD647D]" />
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-xs font-bold text-[#2D141E] truncate">ورود طبيعية قطف يومي</h4>
-              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">أجود أنواع الزهور الهولندية الفاخرة</p>
+              <h4 className="text-xs font-bold text-[#2D141E] truncate">
+                {isEn ? 'Daily Fresh Blooms' : 'ورود طبيعية قطف يومي'}
+              </h4>
+              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
+                {isEn ? 'Finest Dutch & luxury satin roses' : 'أجود أنواع الزهور الهولندية الفاخرة'}
+              </p>
             </div>
           </div>
 
@@ -50,8 +59,12 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <Heart className="w-5 h-5 sm:w-6 sm:h-6 text-[#AD647D]" />
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-xs font-bold text-[#2D141E] truncate">كرت إهداء مجاني</h4>
-              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">مع طباعة فاخرة بختم شمعي مميز</p>
+              <h4 className="text-xs font-bold text-[#2D141E] truncate">
+                {isEn ? 'Free Greeting Card' : 'كرت إهداء مجاني'}
+              </h4>
+              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
+                {isEn ? 'Printed with bespoke wax-seal finish' : 'مع طباعة فاخرة بختم شمعي مميز'}
+              </p>
             </div>
           </div>
 
@@ -60,13 +73,17 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6 text-[#C9A46A]" />
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-xs font-bold text-[#2D141E] truncate">الدفع عند الاستلام فقط</h4>
-              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">نقدًا أو شبكة (مدى) مع المندوب</p>
+              <h4 className="text-xs font-bold text-[#2D141E] truncate">
+                {isEn ? 'Pay on Delivery Only' : 'الدفع عند الاستلام فقط'}
+              </h4>
+              <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
+                {isEn ? 'Cash or Mada POS with courier' : 'نقدًا أو شبكة (مدى) مع المندوب'}
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Clean 3-column Footer Grid without duplicating BottomNavSection links */}
+        {/* Clean 3-column Footer Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 sm:gap-10 py-8 sm:py-10">
           {/* Brand Info */}
           <div className="space-y-4">
@@ -78,48 +95,56 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </div>
 
             <p className="text-xs text-[#5D2B3D] leading-relaxed max-w-sm">
-              {settings.tagline || 'حيث تتفتح مشاعرك بأرقى باقات الورد والهدايا الفاخرة وتنسيقات المناسبات السعيدة في المملكة العربية السعودية.'}
+              {isEn
+                ? 'Where your emotions bloom through curated floral bouquets, luxury gift boxes, and bespoke celebration styling in Saudi Arabia.'
+                : settings.tagline || 'حيث تتفتح مشاعرك بأرقى باقات الورد والهدايا الفاخرة وتنسيقات المناسبات السعيدة في المملكة العربية السعودية.'}
             </p>
 
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-50 border border-rose-200 text-[#AD647D] text-xs font-medium">
               <Sparkles className="w-3.5 h-3.5 text-[#C9A46A]" />
-              <span>صناعة يدوية فاخرة | توصيل حصري بمكة المكرمة</span>
+              <span>
+                {isEn ? 'Handcrafted Luxury | Makkah Delivery' : 'صناعة يدوية فاخرة | توصيل حصري بمكة المكرمة'}
+              </span>
             </div>
 
             <div className="pt-1 text-xs text-gray-500">
-              <span>الرقم الضريبي: {settings.taxNumber}</span>
+              <span>{isEn ? 'Tax Number:' : 'الرقم الضريبي:'} {settings.taxNumber}</span>
             </div>
           </div>
 
           {/* Legal & Support Policies */}
           <div className="space-y-3">
-            <h5 className="text-xs font-bold uppercase tracking-wider text-[#AD647D] border-r-2 border-[#C9A46A] pr-2">
-              السياسات والدعم
+            <h5
+              className={`text-xs font-bold uppercase tracking-wider text-[#AD647D] border-[#C9A46A] ${
+                isEn ? 'border-l-2 pl-2' : 'border-r-2 pr-2'
+              }`}
+            >
+              {isEn ? 'Policies & Support' : 'السياسات والدعم'}
             </h5>
             <ul className="space-y-2.5 text-xs">
               <li>
-                <button onClick={() => onNavigate('tracking')} className="hover:text-[#AD647D] transition cursor-pointer">
-                  تتبع حالة الطلب
+                <button type="button" onClick={() => onNavigate('tracking')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Track Your Order' : 'تتبع حالة الطلب'}
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('faq')} className="hover:text-[#AD647D] transition cursor-pointer">
-                  الأسئلة الشائعة
+                <button type="button" onClick={() => onNavigate('faq')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Frequently Asked Questions' : 'الأسئلة الشائعة'}
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('delivery-policy')} className="hover:text-[#AD647D] transition cursor-pointer">
-                  سياسة التوصيل والاسترجاع
+                <button type="button" onClick={() => onNavigate('delivery-policy')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Delivery & Return Policy' : 'سياسة التوصيل والاسترجاع'}
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('privacy')} className="hover:text-[#AD647D] transition cursor-pointer">
-                  سياسة الخصوصية
+                <button type="button" onClick={() => onNavigate('privacy')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Privacy Policy' : 'سياسة الخصوصية'}
                 </button>
               </li>
               <li>
-                <button onClick={() => onNavigate('terms')} className="hover:text-[#AD647D] transition cursor-pointer">
-                  الشروط والأحكام
+                <button type="button" onClick={() => onNavigate('terms')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Terms & Conditions' : 'الشروط والأحكام'}
                 </button>
               </li>
             </ul>
@@ -127,19 +152,23 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
 
           {/* Direct Contact Details */}
           <div className="space-y-3">
-            <h5 className="text-xs font-bold uppercase tracking-wider text-[#AD647D] border-r-2 border-[#C9A46A] pr-2">
-              خدمة العملاء والتواصل المباشر
+            <h5
+              className={`text-xs font-bold uppercase tracking-wider text-[#AD647D] border-[#C9A46A] ${
+                isEn ? 'border-l-2 pl-2' : 'border-r-2 pr-2'
+              }`}
+            >
+              {isEn ? 'Customer Care & Contact' : 'خدمة العملاء والتواصل المباشر'}
             </h5>
             <ul className="space-y-2.5 text-xs">
               <li>
                 <a
-                  href={`https://wa.me/${(settings.whatsapp || '0545672435').replace(/[^0-9]/g, '').replace(/^0/, '966')}?text=${encodeURIComponent('مرحباً فلورا فاتن')}`}
+                  href={`https://wa.me/${(settings.whatsapp || '0545672435').replace(/[^0-9]/g, '').replace(/^0/, '966')}?text=${encodeURIComponent(isEn ? 'Hello Flora Faten' : 'مرحباً فلورا فاتن')}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-2 hover:text-emerald-700 font-bold transition text-emerald-800"
                 >
                   <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>واتساب وخدمة العملاء:</span>
+                  <span>{isEn ? 'WhatsApp & Support:' : 'واتساب وخدمة العملاء:'}</span>
                   <span dir="ltr" className="font-mono">{settings.phone || '0545672435'}</span>
                 </a>
               </li>
@@ -153,26 +182,34 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               </li>
               <li className="flex items-center gap-2 text-emerald-700 font-semibold pt-1">
                 <Clock className="w-3.5 h-3.5" />
-                <span>يوميًا من 9:00 ص حتى 11:30 م</span>
+                <span>{isEn ? 'Daily: 9:00 AM – 11:30 PM' : 'يوميًا من 9:00 ص حتى 11:30 م'}</span>
               </li>
             </ul>
           </div>
         </div>
 
-        {/* Bottom Bar & Payment Icons */}
-        <div className="pt-6 border-t border-[#F8DDE6] flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#AD647D] text-center md:text-right">
+        {/* Bottom Bar */}
+        <div
+          className={`pt-6 border-t border-[#F8DDE6] flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#AD647D] text-center ${
+            isEn ? 'md:text-left' : 'md:text-right'
+          }`}
+        >
           <div>
-            جميع الحقوق محفوظة © {new Date().getFullYear()} متجر Flora Faten | فلورا فاتن — مكة المكرمة
+            {isEn
+              ? `All rights reserved © ${new Date().getFullYear()} Flora Faten Boutique — Makkah`
+              : `جميع الحقوق محفوظة © ${new Date().getFullYear()} متجر Flora Faten | فلورا فاتن — مكة المكرمة`}
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-            <span className="text-[11px] font-medium text-gray-500">طريقة الدفع عند الاستلام:</span>
+            <span className="text-[11px] font-medium text-gray-500">
+              {isEn ? 'Payment on Delivery:' : 'طريقة الدفع عند الاستلام:'}
+            </span>
             <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
               <span className="px-2.5 py-1 bg-white rounded-md border border-[#F8DDE6] text-[10px] font-bold text-blue-900 shadow-2xs">
-                مدى Mada (جهاز نقاط البيع)
+                {isEn ? 'Mada POS' : 'مدى Mada (جهاز نقاط البيع)'}
               </span>
               <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md text-[10px] font-bold shadow-2xs">
-                نقداً مع المندوب
+                {isEn ? 'Cash on Delivery' : 'نقداً مع المندوب'}
               </span>
             </div>
           </div>

@@ -1,25 +1,28 @@
 import React, { useState, useRef } from 'react';
-import { 
-  Plus, 
-  Trash2, 
-  Edit3, 
-  Check, 
-  MoveUp, 
-  MoveDown, 
-  Upload, 
-  Image as ImageIcon, 
-  Smartphone, 
-  Monitor, 
-  Link2, 
-  Sliders, 
-  Clock, 
-  Eye, 
-  X, 
-  CheckCircle2, 
+import {
+  Plus,
+  Trash2,
+  Edit3,
+  Check,
+  MoveUp,
+  MoveDown,
+  Upload,
+  Image as ImageIcon,
+  Smartphone,
+  Monitor,
+  Link2,
+  Sliders,
+  Clock,
+  Eye,
+  EyeOff,
+  X,
+  CheckCircle2,
   AlertCircle,
   ExternalLink,
   RefreshCw,
-  Sparkles
+  ShoppingBag,
+  Sparkles,
+  Search
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { Banner, BannerLinkType } from '../../types';
@@ -33,14 +36,22 @@ import {
   validateBannerScheduleRange
 } from '../../lib/bannerUtils';
 import { formatCurrencyAmount, resolveProductDiscount } from '../../lib/discountUtils';
+import { isSafeNavigationUrl } from '../../lib/urlSafety';
+
+const CTA_PRESETS = [
+  'تسوق الآن',
+  'اكتشف المنتج',
+  'اكتشف المجموعة',
+  'تسوق المجموعة'
+] as const;
 
 export const BannerManager: React.FC = () => {
-  const { 
-    banners, 
-    addBanner, 
-    updateBanner, 
-    deleteBanner, 
-    reorderBanners, 
+  const {
+    banners,
+    addBanner,
+    updateBanner,
+    deleteBanner,
+    reorderBanners,
     uploadBannerImage,
     bannerSliderSettings,
     updateBannerSliderSettings,
@@ -60,9 +71,9 @@ export const BannerManager: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [bannerUploadNotice, setBannerUploadNotice] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
+  const [productPickerFilter, setProductPickerFilter] = useState('');
   const lastFailedUploadRef = useRef<{ target: 'desktop' | 'mobile'; file: File } | null>(null);
 
-  // Form State for Adding / Editing
   const [formData, setFormData] = useState<{
     title: string;
     subtitle: string;
@@ -71,6 +82,7 @@ export const BannerManager: React.FC = () => {
     altText: string;
     linkType: BannerLinkType;
     linkValue: string;
+    showCtaButton: boolean;
     buttonText: string;
     isActive: boolean;
     startDate: string;
@@ -82,8 +94,9 @@ export const BannerManager: React.FC = () => {
     imageUrl: '',
     mobileImageUrl: '',
     altText: '',
-    linkType: 'category',
-    linkValue: categories[0]?.slug || 'pink-white-bouquets',
+    linkType: 'product',
+    linkValue: products[0]?.id || '',
+    showCtaButton: true,
     buttonText: 'تسوق الآن',
     isActive: true,
     startDate: '',
@@ -94,10 +107,26 @@ export const BannerManager: React.FC = () => {
   const desktopFileInputRef = useRef<HTMLInputElement>(null);
   const mobileFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Open Modal to Add
+  const filteredProductsForPicker = React.useMemo(() => {
+    const q = productPickerFilter.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.nameEn || '').toLowerCase().includes(q) ||
+        (p.categoryName || '').toLowerCase().includes(q)
+    );
+  }, [products, productPickerFilter]);
+
+  const selectedProductObj = React.useMemo(
+    () => (formData.linkType === 'product' ? products.find((p) => p.id === formData.linkValue) || null : null),
+    [formData.linkType, formData.linkValue, products]
+  );
+
   const handleOpenAddModal = () => {
     setEditingBanner(null);
     setBannerUploadNotice(null);
+    setProductPickerFilter('');
     lastFailedUploadRef.current = null;
     setFormData({
       title: '',
@@ -105,8 +134,9 @@ export const BannerManager: React.FC = () => {
       imageUrl: '',
       mobileImageUrl: '',
       altText: '',
-      linkType: 'category',
-      linkValue: categories[0]?.slug || 'pink-white-bouquets',
+      linkType: products.length > 0 ? 'product' : 'custom',
+      linkValue: products[0]?.id || '',
+      showCtaButton: true,
       buttonText: 'تسوق الآن',
       isActive: true,
       startDate: '',
@@ -117,11 +147,12 @@ export const BannerManager: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  // Open Modal to Edit
   const handleOpenEditModal = (banner: Banner) => {
     setEditingBanner(banner);
     setBannerUploadNotice(null);
+    setProductPickerFilter('');
     lastFailedUploadRef.current = null;
+    const hasButtonText = Boolean(banner.buttonText && banner.buttonText.trim().length > 0);
     setFormData({
       title: banner.title || '',
       subtitle: banner.subtitle || '',
@@ -130,7 +161,8 @@ export const BannerManager: React.FC = () => {
       altText: banner.altText || '',
       linkType: banner.linkType || 'none',
       linkValue: banner.linkValue || '',
-      buttonText: banner.buttonText || '',
+      showCtaButton: hasButtonText,
+      buttonText: banner.buttonText || 'تسوق الآن',
       isActive: banner.isActive !== false,
       startDate: banner.startDate ? banner.startDate.slice(0, 10) : '',
       endDate: banner.endDate ? banner.endDate.slice(0, 10) : '',
@@ -166,7 +198,7 @@ export const BannerManager: React.FC = () => {
         }
       });
       lastFailedUploadRef.current = null;
-      setFormData(prev =>
+      setFormData((prev) =>
         target === 'desktop' ? { ...prev, imageUrl: url } : { ...prev, mobileImageUrl: url }
       );
       if (outcomeBox.current?.warningAr) {
@@ -186,21 +218,39 @@ export const BannerManager: React.FC = () => {
     }
   };
 
-  // Handle Desktop Image File Upload
   const handleDesktopFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     await runBannerUpload(file, 'desktop');
   };
 
-  // Handle Mobile Image File Upload
   const handleMobileFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     await runBannerUpload(file, 'mobile');
   };
 
-  // Handle Submit Banner Form
+  const handleLinkTypeSelect = (nextType: BannerLinkType) => {
+    let nextValue = '';
+    if (nextType === 'product') {
+      nextValue = products[0]?.id || '';
+    } else if (nextType === 'category') {
+      nextValue = categories[0]?.slug || '';
+    } else if (nextType === 'page') {
+      nextValue = 'products';
+    } else if (nextType === 'custom') {
+      nextValue = formData.linkType === 'custom' ? formData.linkValue : '';
+    }
+
+    setFormData((prev) => ({
+      ...prev,
+      linkType: nextType,
+      linkValue: nextValue,
+      // When switching to 'none', hide CTA button by default (user can still keep image clean)
+      showCtaButton: nextType === 'none' ? false : prev.showCtaButton
+    }));
+  };
+
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving || isUploading || isUploadingMobile) return;
@@ -220,12 +270,30 @@ export const BannerManager: React.FC = () => {
       return;
     }
 
+    const cleanLinkValue = formData.linkType === 'none' ? '' : formData.linkValue.trim();
+
+    if (formData.linkType === 'product' && !cleanLinkValue) {
+      setErrorMessage('يرجى اختيار منتج من القائمة، أو تغيير الوجهة إلى "رابط يدوي" أو "بدون وجهة".');
+      return;
+    }
+
+    if (formData.linkType === 'custom') {
+      if (!cleanLinkValue) {
+        setErrorMessage('يرجى إدخال رابط URL صالح، أو اختيار "بدون وجهة".');
+        return;
+      }
+      if (!isSafeNavigationUrl(cleanLinkValue)) {
+        setErrorMessage('الرابط المدخل غير آمن أو غير صالح. يرجى البدء بـ https:// أو /');
+        return;
+      }
+    }
+
     const cleanTitle = formData.title.trim();
     const cleanSubtitle = formData.subtitle.trim();
     const cleanMobileUrl = formData.mobileImageUrl.trim();
     const cleanAltText = formData.altText.trim() || cleanTitle || 'بنر فلورا فاتن';
-    const cleanLinkValue = formData.linkType === 'none' ? '' : formData.linkValue.trim();
-    const cleanButtonText = formData.buttonText.trim();
+    const cleanButtonText =
+      formData.showCtaButton && formData.linkType !== 'none' ? formData.buttonText.trim() : '';
 
     try {
       setIsSaving(true);
@@ -275,7 +343,6 @@ export const BannerManager: React.FC = () => {
     }
   };
 
-  // Handle Delete Banner
   const handleDeleteBanner = async (bannerId: string) => {
     setErrorMessage(null);
     try {
@@ -287,7 +354,6 @@ export const BannerManager: React.FC = () => {
     }
   };
 
-  // Handle Toggle Active
   const handleToggleActive = async (banner: Banner) => {
     setErrorMessage(null);
     try {
@@ -298,7 +364,6 @@ export const BannerManager: React.FC = () => {
     }
   };
 
-  // Handle Move Up / Down
   const handleMove = async (index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= banners.length) return;
@@ -321,9 +386,26 @@ export const BannerManager: React.FC = () => {
     setTimeout(() => setSaveSuccessMessage(null), 3500);
   };
 
+  const describeBannerDestination = (banner: Banner) => {
+    if (!banner.linkType || banner.linkType === 'none' || !banner.linkValue) {
+      return 'بدون وجهة (صورة عرض فقط)';
+    }
+    if (banner.linkType === 'product') {
+      const prod = products.find((p) => p.id === banner.linkValue);
+      return prod ? `منتج: ${prod.name}` : `منتج: ${banner.linkValue}`;
+    }
+    if (banner.linkType === 'category') {
+      const cat = categories.find((c) => c.slug === banner.linkValue);
+      return cat ? `قسم: ${cat.name}` : `قسم: ${banner.linkValue}`;
+    }
+    if (banner.linkType === 'custom') {
+      return `رابط يدوي: ${banner.linkValue}`;
+    }
+    return `صفحة: ${banner.linkValue}`;
+  };
+
   return (
     <div className="space-y-8 animate-fadeIn">
-      {/* Toast Alert */}
       {saveSuccessMessage && (
         <div className="fixed bottom-6 left-6 z-50 bg-emerald-700 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2 text-xs font-bold animate-fadeIn border border-emerald-500">
           <CheckCircle2 className="w-4 h-4 text-emerald-200" />
@@ -331,7 +413,6 @@ export const BannerManager: React.FC = () => {
         </div>
       )}
 
-      {/* Non-Modal Error Alert */}
       {!isModalOpen && errorMessage && (
         <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-2xl text-xs flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -361,12 +442,13 @@ export const BannerManager: React.FC = () => {
             </h3>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            إضافة وتعديل البنرات التسويقية الكبيرة أسفل الهيدر، مع دعم صور خاصة للجوال وصور للكمبيوتر، وتخصيص الروابط ومدة العرض.
+            تحكم كامل بكل بنر بشكل مستقل: رفع الصور، العنوان والوصف، تخصيص زر الإجراء أو إخفاؤه، وربط الزر بمنتج مباشر أو برابط URL مخصص.
           </p>
         </div>
 
         <button
           type="button"
+          data-testid="add-banner-button"
           onClick={handleOpenAddModal}
           className="py-3 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-2xl shadow-md hover:shadow-lg transition flex items-center justify-center gap-2 cursor-pointer shrink-0"
         >
@@ -383,7 +465,6 @@ export const BannerManager: React.FC = () => {
         </h4>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Auto-Play Toggle */}
           <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-[#2D141E] block">التبديل التلقائي</span>
@@ -397,7 +478,6 @@ export const BannerManager: React.FC = () => {
             />
           </div>
 
-          {/* Interval Seconds */}
           <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-1">
             <div className="flex justify-between items-center text-xs">
               <span className="font-bold text-[#2D141E]">مدة الانتقال التلقائي</span>
@@ -414,7 +494,6 @@ export const BannerManager: React.FC = () => {
             />
           </div>
 
-          {/* Pause on hover */}
           <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-[#2D141E] block">إيقاف عند اللمس/المرور</span>
@@ -428,7 +507,6 @@ export const BannerManager: React.FC = () => {
             />
           </div>
 
-          {/* Show Arrows & Dots */}
           <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-[#2D141E] block">أسهم ومؤشرات السلايدر</span>
@@ -462,10 +540,10 @@ export const BannerManager: React.FC = () => {
       <div className="bg-white rounded-3xl border border-[#F8DDE6] p-6 space-y-4 shadow-xs">
         <div className="flex items-center justify-between border-b border-pink-100 pb-3">
           <h4 className="text-xs font-bold text-[#2D141E]">
-            قائمة البنرات النشطة والمعروضة ({banners.length})
+            قائمة البنرات ({banners.length})
           </h4>
           <span className="text-[11px] text-[#AD647D]">
-            يمكنك تغيير الترتيب باستخدام أسهم الصعود والنزول
+            يمكنك ترتيب البنرات باستخدام أسهم الصعود والنزول
           </span>
         </div>
 
@@ -474,6 +552,7 @@ export const BannerManager: React.FC = () => {
             <ImageIcon className="w-12 h-12 text-pink-200 mx-auto" />
             <p className="text-xs font-bold">لا توجد بنرات مضافة حتى الآن.</p>
             <button
+              type="button"
               onClick={handleOpenAddModal}
               className="text-xs text-[#AD647D] font-bold hover:underline"
             >
@@ -486,28 +565,28 @@ export const BannerManager: React.FC = () => {
               <div
                 key={banner.id}
                 className={`p-4 rounded-2xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                  banner.isActive 
-                    ? 'bg-white border-[#F8DDE6] hover:border-[#AD647D]/50' 
-                    : 'bg-gray-50 border-gray-200 opacity-60'
+                  banner.isActive
+                    ? 'bg-white border-[#F8DDE6] hover:border-[#AD647D]/50'
+                    : 'bg-gray-50 border-gray-200 opacity-65'
                 }`}
               >
-                {/* Banner Thumbnail & Info */}
                 <div className="flex items-center gap-4 min-w-0 flex-1">
-                  {/* Thumbnail */}
                   <div className="w-28 sm:w-36 h-16 sm:h-20 rounded-xl overflow-hidden bg-gray-100 border border-[#F8DDE6] shrink-0 relative">
-                    <img 
-                      src={banner.imageUrl} 
-                      alt={banner.altText} 
+                    <img
+                      src={banner.imageUrl}
+                      alt={banner.altText}
                       className="w-full h-full object-cover"
                     />
                     {banner.mobileImageUrl && (
-                      <span className="absolute bottom-1 left-1 bg-black/60 text-white text-[9px] px-1 py-0.2 rounded-sm font-mono" title="يتضمن نسخة مخصصة للجوال">
+                      <span
+                        className="absolute bottom-1 left-1 bg-black/60 text-white text-[9px] px-1 py-0.2 rounded-sm font-mono"
+                        title="يتضمن نسخة مخصصة للجوال"
+                      >
                         +جوال
                       </span>
                     )}
                   </div>
 
-                  {/* Text details */}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="w-5 h-5 rounded-full bg-[#FFF0F4] text-[#AD647D] text-[11px] font-bold flex items-center justify-center shrink-0">
@@ -516,38 +595,38 @@ export const BannerManager: React.FC = () => {
                       <h5 className="text-xs font-bold text-[#2D141E] truncate">
                         {banner.title || 'بنر بدون عنوان'}
                       </h5>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                        banner.isActive 
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
-                          : 'bg-gray-200 text-gray-700 border-gray-300'
-                      }`}>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          banner.isActive
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-gray-200 text-gray-700 border-gray-300'
+                        }`}
+                      >
                         {banner.isActive ? 'مفعّل بالمتجر' : 'معطّل مؤقتاً'}
                       </span>
                     </div>
 
                     {banner.subtitle && (
-                      <p className="text-[11px] text-gray-500 line-clamp-1">
-                        {banner.subtitle}
-                      </p>
+                      <p className="text-[11px] text-gray-500 line-clamp-1">{banner.subtitle}</p>
                     )}
 
-                    <div className="flex items-center gap-3 text-[10px] text-gray-400 flex-wrap">
-                      {banner.linkType && banner.linkType !== 'none' && (
-                        <span className="flex items-center gap-1 text-[#AD647D]">
-                          <Link2 className="w-3 h-3" />
-                          <span>رابط ({banner.linkType}): {banner.linkValue}</span>
+                    <div className="flex items-center gap-3 text-[10px] text-gray-500 flex-wrap">
+                      <span className="flex items-center gap-1 text-[#AD647D] font-semibold">
+                        <Link2 className="w-3 h-3" />
+                        <span>{describeBannerDestination(banner)}</span>
+                      </span>
+                      {banner.buttonText?.trim() ? (
+                        <span className="px-2 py-0.5 rounded-full bg-[#FFF0F4] text-[#AD647D] font-bold border border-[#F8DDE6]">
+                          زر: {banner.buttonText}
                         </span>
-                      )}
-                      {banner.buttonText && (
-                        <span>زر: "{banner.buttonText}"</span>
+                      ) : (
+                        <span className="text-gray-400">الزر مخفي</span>
                       )}
                     </div>
                   </div>
                 </div>
 
-                {/* Actions & Reordering Buttons */}
                 <div className="flex items-center gap-2 self-end md:self-center shrink-0">
-                  {/* Move Up */}
                   <button
                     type="button"
                     disabled={index === 0}
@@ -558,7 +637,6 @@ export const BannerManager: React.FC = () => {
                     <MoveUp className="w-3.5 h-3.5" />
                   </button>
 
-                  {/* Move Down */}
                   <button
                     type="button"
                     disabled={index === banners.length - 1}
@@ -569,7 +647,6 @@ export const BannerManager: React.FC = () => {
                     <MoveDown className="w-3.5 h-3.5" />
                   </button>
 
-                  {/* Toggle Active */}
                   <button
                     type="button"
                     onClick={() => handleToggleActive(banner)}
@@ -582,7 +659,6 @@ export const BannerManager: React.FC = () => {
                     {banner.isActive ? 'تعطيل' : 'تفعيل'}
                   </button>
 
-                  {/* Edit */}
                   <button
                     type="button"
                     onClick={() => handleOpenEditModal(banner)}
@@ -592,7 +668,6 @@ export const BannerManager: React.FC = () => {
                     <Edit3 className="w-4 h-4" />
                   </button>
 
-                  {/* Delete (inline safe confirmation) */}
                   {confirmDeleteId === banner.id ? (
                     <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-xl px-2 py-1">
                       <button
@@ -631,8 +706,6 @@ export const BannerManager: React.FC = () => {
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-xs overflow-y-auto animate-fadeIn">
           <div className="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl border border-[#F8DDE6] overflow-hidden my-6 max-h-[92vh] flex flex-col justify-between">
-            
-            {/* Header */}
             <div className="p-4 sm:p-5 border-b border-[#F8DDE6] bg-[#FFF9FA] flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ImageIcon className="w-5 h-5 text-[#AD647D]" />
@@ -649,7 +722,6 @@ export const BannerManager: React.FC = () => {
               </button>
             </div>
 
-            {/* Body Form */}
             <form onSubmit={handleSaveBanner} className="p-4 sm:p-6 overflow-y-auto space-y-5">
               {errorMessage && (
                 <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -680,11 +752,109 @@ export const BannerManager: React.FC = () => {
                 </div>
               )}
 
-              {/* Title & Subtitle */}
+              {/* 1. Banner Image Uploads */}
+              <div className="p-4 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                      <Monitor className="w-4 h-4 text-[#AD647D]" />
+                      <span>1. صورة البنر للكمبيوتر (مطلوبة - المقاس المثالي 1920×820 أو 21:9)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => desktopFileInputRef.current?.click()}
+                      disabled={isUploading}
+                      className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>
+                        {isUploading && desktopUploadProgress !== null
+                          ? `جاري الرفع ${desktopUploadProgress}%`
+                          : 'رفع صورة من جهازك'}
+                      </span>
+                    </button>
+                    <input
+                      type="file"
+                      ref={desktopFileInputRef}
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleDesktopFileChange}
+                      className="hidden"
+                    />
+                  </div>
+
+                  {isUploading && desktopUploadProgress !== null && (
+                    <div className="w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
+                      <div
+                        className="h-full bg-[#AD647D] transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, desktopUploadProgress))}%` }}
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://example.com/banner.jpg أو اضغط رفع صورة من جهازك"
+                    value={formData.imageUrl}
+                    onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
+                    className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2.5 text-xs text-left font-mono focus:border-[#AD647D] focus:outline-hidden"
+                    dir="ltr"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-pink-100/70">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-[#C9A46A]" />
+                      <span>صورة خاصة للجوال (اختيارية - نسبة 16:9)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => mobileFileInputRef.current?.click()}
+                      disabled={isUploadingMobile}
+                      className="text-xs font-bold text-[#C9A46A] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingMobile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>
+                        {isUploadingMobile && mobileUploadProgress !== null
+                          ? `جاري الرفع ${mobileUploadProgress}%`
+                          : 'رفع صورة للجوال'}
+                      </span>
+                    </button>
+                    <input
+                      type="file"
+                      ref={mobileFileInputRef}
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleMobileFileChange}
+                      className="hidden"
+                    />
+                  </div>
+
+                  {isUploadingMobile && mobileUploadProgress !== null && (
+                    <div className="w-full h-1.5 rounded-full bg-amber-100 overflow-hidden">
+                      <div
+                        className="h-full bg-[#C9A46A] transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, mobileUploadProgress))}%` }}
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    placeholder="رابط صورة مخصصة لشاشات الجوال (اختياري)"
+                    value={formData.mobileImageUrl}
+                    onChange={(e) => setFormData({ ...formData, mobileImageUrl: e.target.value })}
+                    className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2.5 text-xs text-left font-mono focus:border-[#AD647D] focus:outline-hidden"
+                    dir="ltr"
+                  />
+                </div>
+              </div>
+
+              {/* 2. Title & Optional Short Description */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">
-                    عنوان البنر الرئيسي (اختياري)
+                    2. عنوان البنر
                   </label>
                   <input
                     type="text"
@@ -697,7 +867,7 @@ export const BannerManager: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">
-                    الوصف الترويجي القصير (اختياري)
+                    3. وصف مختصر (اختياري)
                   </label>
                   <input
                     type="text"
@@ -709,165 +879,108 @@ export const BannerManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* Desktop Image Input & Upload */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
-                    <Monitor className="w-4 h-4 text-[#AD647D]" />
-                    <span>صورة البنر للكمبيوتر (مطلوبة - نسبة 21:9 أو 16:9)</span>
+              {/* 3. Destination Mode Selector (2 primary options + category/page/none) */}
+              <div className="p-4 rounded-2xl bg-[#FFFDFD] border border-[#F8DDE6] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <label className="text-xs font-bold text-[#2D141E] flex items-center gap-1.5">
+                    <Link2 className="w-4 h-4 text-[#AD647D]" />
+                    <span>4. وجهة البنر عند الضغط (اختياري)</span>
                   </label>
+                  <span className="text-[10px] text-gray-400">
+                    اختر ربط البنر بمنتج مباشرة أو إدخال رابط URL يدوي
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
-                    onClick={() => desktopFileInputRef.current?.click()}
-                    disabled={isUploading}
-                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    data-testid="banner-dest-product"
+                    onClick={() => handleLinkTypeSelect('product')}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      formData.linkType === 'product'
+                        ? 'bg-[#AD647D] text-white border-[#AD647D] shadow-xs'
+                        : 'bg-[#FFF9FA] text-[#4A2030] border-[#F8DDE6] hover:bg-pink-50'
+                    }`}
                   >
-                    {isUploading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>
-                      {isUploading && desktopUploadProgress !== null
-                        ? `جاري الرفع ${desktopUploadProgress}%`
-                        : 'رفع من جهازك'}
-                    </span>
+                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                    <span>منتج من المتجر</span>
                   </button>
-                  <input
-                    type="file"
-                    ref={desktopFileInputRef}
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={handleDesktopFileChange}
-                    className="hidden"
-                  />
-                </div>
 
-                {isUploading && desktopUploadProgress !== null && (
-                  <div className="w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
-                    <div
-                      className="h-full bg-[#AD647D] transition-all duration-200"
-                      style={{ width: `${Math.max(4, Math.min(100, desktopUploadProgress))}%` }}
-                    />
-                  </div>
-                )}
-
-                <input
-                  type="url"
-                  required
-                  placeholder="https://example.com/banner.jpg أو اضغط رفع من جهازك"
-                  value={formData.imageUrl}
-                  onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
-                  className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs text-left font-mono focus:border-[#AD647D] focus:outline-hidden"
-                  dir="ltr"
-                />
-              </div>
-
-              {/* Mobile Image Input & Upload (Optional) */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
-                    <Smartphone className="w-4 h-4 text-[#C9A46A]" />
-                    <span>صورة خاصة للجوال (اختيارية - نسبة 16:9 أو 4:3)</span>
-                  </label>
                   <button
                     type="button"
-                    onClick={() => mobileFileInputRef.current?.click()}
-                    disabled={isUploadingMobile}
-                    className="text-xs font-bold text-[#C9A46A] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    data-testid="banner-dest-custom"
+                    onClick={() => handleLinkTypeSelect('custom')}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      formData.linkType === 'custom'
+                        ? 'bg-[#AD647D] text-white border-[#AD647D] shadow-xs'
+                        : 'bg-[#FFF9FA] text-[#4A2030] border-[#F8DDE6] hover:bg-pink-50'
+                    }`}
                   >
-                    {isUploadingMobile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>
-                      {isUploadingMobile && mobileUploadProgress !== null
-                        ? `جاري الرفع ${mobileUploadProgress}%`
-                        : 'رفع صورة للجوال'}
-                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>رابط URL يدوي</span>
                   </button>
-                  <input
-                    type="file"
-                    ref={mobileFileInputRef}
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={handleMobileFileChange}
-                    className="hidden"
-                  />
-                </div>
 
-                {isUploadingMobile && mobileUploadProgress !== null && (
-                  <div className="w-full h-1.5 rounded-full bg-amber-100 overflow-hidden">
-                    <div
-                      className="h-full bg-[#C9A46A] transition-all duration-200"
-                      style={{ width: `${Math.max(4, Math.min(100, mobileUploadProgress))}%` }}
-                    />
-                  </div>
-                )}
-
-                <input
-                  type="url"
-                  placeholder="رابط صورة مخصصة لشاشات الجوال (اختياري، إن لم تحدد ستُستخدم صورة الكمبيوتر)"
-                  value={formData.mobileImageUrl}
-                  onChange={(e) => setFormData({ ...formData, mobileImageUrl: e.target.value })}
-                  className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs text-left font-mono focus:border-[#AD647D] focus:outline-hidden"
-                  dir="ltr"
-                />
-              </div>
-
-              {/* Alt Text for Accessibility */}
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  النص البديل للصورة (Alt Text - لمحركات البحث وإمكانية الوصول)
-                </label>
-                <input
-                  type="text"
-                  placeholder="مثال: باقة جوري هولندية فاخرة بتغليف وردي"
-                  value={formData.altText}
-                  onChange={(e) => setFormData({ ...formData, altText: e.target.value })}
-                  className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
-                />
-              </div>
-
-              {/* Link Type & Target Value */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">نوع الرابط</label>
-                  <select
-                    value={formData.linkType}
-                    onChange={(e) => setFormData({ 
-                      ...formData, 
-                      linkType: e.target.value as BannerLinkType,
-                      linkValue: e.target.value === 'category' ? (categories[0]?.slug || '') : ''
-                    })}
-                    className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                  <button
+                    type="button"
+                    data-testid="banner-dest-category"
+                    onClick={() => handleLinkTypeSelect('category')}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                      formData.linkType === 'category'
+                        ? 'bg-[#AD647D] text-white border-[#AD647D] shadow-xs'
+                        : 'bg-[#FFF9FA] text-[#4A2030] border-[#F8DDE6] hover:bg-pink-50'
+                    }`}
                   >
-                    <option value="none">بدون رابط (صورة فقط)</option>
-                    <option value="category">قسم / تصنيف بالمتجر</option>
-                    <option value="product">منتج محدد</option>
-                    <option value="page">صفحة بالمتجر</option>
-                    <option value="custom">رابط مخصص أو خارجي</option>
-                  </select>
-                </div>
+                    قسم / مجموعة
+                  </button>
 
-                {formData.linkType === 'category' && (
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">اختر التصنيف</label>
-                    <select
-                      value={formData.linkValue}
-                      onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
-                      className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
-                    >
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.slug}>{c.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                  <button
+                    type="button"
+                    data-testid="banner-dest-page"
+                    onClick={() => handleLinkTypeSelect('page')}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                      formData.linkType === 'page'
+                        ? 'bg-[#AD647D] text-white border-[#AD647D] shadow-xs'
+                        : 'bg-[#FFF9FA] text-[#4A2030] border-[#F8DDE6] hover:bg-pink-50'
+                    }`}
+                  >
+                    صفحة بالمتجر
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="banner-dest-none"
+                    onClick={() => handleLinkTypeSelect('none')}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition cursor-pointer col-span-2 sm:col-span-1 ${
+                      formData.linkType === 'none'
+                        ? 'bg-[#2D141E] text-white border-[#2D141E] shadow-xs'
+                        : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    بدون وجهة
+                  </button>
+                </div>
 
                 {formData.linkType === 'product' && (
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">
-                      اختر الباقة أو المنتج المرتبط بالصورة
-                    </label>
+                  <div className="space-y-2.5 pt-2">
+                    <div className="relative">
+                      <input
+                        type="text"
+                        placeholder="ابحث داخل المنتجات لاختيار منتج بسرعة..."
+                        value={productPickerFilter}
+                        onChange={(e) => setProductPickerFilter(e.target.value)}
+                        className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 pr-8 pl-3 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                      />
+                      <Search className="w-3.5 h-3.5 text-[#AD647D] absolute right-2.5 top-2.5 pointer-events-none" />
+                    </div>
+
                     <select
+                      data-testid="banner-product-select"
                       value={formData.linkValue}
                       onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
                       className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
                     >
-                      <option value="">-- اختر الباقة أو الهدية من المتجر --</option>
-                      {products.map((p) => {
+                      <option value="">-- اختر المنتج المرتبط بالبنر --</option>
+                      {filteredProductsForPicker.map((p) => {
                         const disc = resolveProductDiscount(p);
                         return (
                           <option key={p.id} value={p.id}>
@@ -879,61 +992,178 @@ export const BannerManager: React.FC = () => {
                         );
                       })}
                     </select>
-                    {products.length === 0 && (
-                      <span className="text-[10px] text-amber-600 block mt-1">
-                        لا توجد منتجات مسجلة حالياً بالمتجر، يرجى إضافة باقات أولاً.
-                      </span>
+
+                    {selectedProductObj && (
+                      <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#FFF9FA] border border-[#F8DDE6]">
+                        {selectedProductObj.image && (
+                          <img
+                            src={selectedProductObj.image}
+                            alt={selectedProductObj.name}
+                            className="w-10 h-10 rounded-lg object-cover border border-[#F8DDE6] shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[#2D141E] truncate">
+                            {selectedProductObj.name}
+                          </div>
+                          <div className="text-[10px] text-[#AD647D]">
+                            سيتم فتح صفحة تفاصيل هذا المنتج مباشرة عند ضغط العميل على البنر
+                          </div>
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
 
+                {formData.linkType === 'custom' && (
+                  <div className="space-y-1.5 pt-2">
+                    <label className="block text-[11px] font-bold text-gray-700">
+                      أدخل رابط URL يدوي (داخلي أو خارجي)
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="banner-custom-url-input"
+                      placeholder="https://example.com/offer أو /products"
+                      value={formData.linkValue}
+                      onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
+                      className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden font-mono"
+                      dir="ltr"
+                    />
+                    <span className="text-[10px] text-gray-400 block">
+                      يقبل الروابط الخارجية الكاملة (https://...) أو روابط أقسام المتجر (/products أو /packages).
+                    </span>
+                  </div>
+                )}
+
+                {formData.linkType === 'category' && (
+                  <div className="pt-2">
+                    <select
+                      value={formData.linkValue}
+                      onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
+                      className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.slug}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 {formData.linkType === 'page' && (
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">اختر الصفحة</label>
+                  <div className="pt-2">
                     <select
                       value={formData.linkValue}
                       onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
                       className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
                     >
                       <option value="products">كافة الباقات والمنتجات</option>
+                      <option value="packages">البكجات والمجموعات</option>
+                      <option value="categories">تصفح الأقسام</option>
                       <option value="tracking">تتبع الطلبات والشحنات</option>
                       <option value="affiliate">بوابة التسويق بالعمولة</option>
                       <option value="about">من نحن - قصة فلورا فاتن</option>
                       <option value="contact">اتصل بنا</option>
-                      <option value="policy">الشروط وسياسة الاسترجاع</option>
                     </select>
-                  </div>
-                )}
-
-                {formData.linkType === 'custom' && (
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">الرابط المخصص</label>
-                    <input
-                      type="text"
-                      placeholder="https://wa.me/... أو رابط الحملة"
-                      value={formData.linkValue}
-                      onChange={(e) => setFormData({ ...formData, linkValue: e.target.value })}
-                      className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
-                      dir="ltr"
-                    />
                   </div>
                 )}
               </div>
 
-              {/* Button text & Active toggle */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* 4. CTA Button Text, Presets & Hide Toggle */}
+              <div className="p-4 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#C9A46A]" />
+                    <div>
+                      <span className="text-xs font-bold text-[#2D141E] block">
+                        5. زر الإجراء داخل البنر (CTA)
+                      </span>
+                      <span className="text-[10px] text-gray-500">
+                        يمكنك إظهار الزر مع نص مخصص أو إخفاؤه لعرض صورة البنر فقط
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="banner-toggle-cta-button"
+                    disabled={formData.linkType === 'none'}
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        showCtaButton: !prev.showCtaButton,
+                        buttonText: !prev.showCtaButton && !prev.buttonText.trim() ? 'تسوق الآن' : prev.buttonText
+                      }))
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 ${
+                      formData.showCtaButton && formData.linkType !== 'none'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-gray-100 border-gray-300 text-gray-600'
+                    }`}
+                  >
+                    {formData.showCtaButton && formData.linkType !== 'none' ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>الزر ظاهر</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>الزر مخفي</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {formData.showCtaButton && formData.linkType !== 'none' && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      data-testid="banner-cta-text-input"
+                      placeholder="اكتب نص الزر أو اختر من الخيارات السريعة أدناه"
+                      value={formData.buttonText}
+                      onChange={(e) => setFormData({ ...formData, buttonText: e.target.value })}
+                      className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                    />
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-gray-500 ml-1">اختيارات سريعة:</span>
+                      {CTA_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setFormData({ ...formData, buttonText: preset })}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                            formData.buttonText.trim() === preset
+                              ? 'bg-[#AD647D] text-white border-[#AD647D]'
+                              : 'bg-white text-[#AD647D] border-[#F8DDE6] hover:bg-pink-50'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Alt Text & Active Switch */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">نص زر الإجراء</label>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    النص البديل للصورة (Alt Text)
+                  </label>
                   <input
                     type="text"
-                    placeholder="مثال: تسوق الآن، اكتشف الباقة"
-                    value={formData.buttonText}
-                    onChange={(e) => setFormData({ ...formData, buttonText: e.target.value })}
+                    placeholder="مثال: باقة جوري هولندية فاخرة بتغليف وردي"
+                    value={formData.altText}
+                    onChange={(e) => setFormData({ ...formData, altText: e.target.value })}
                     className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
                   />
                 </div>
 
-                <div className="flex items-center gap-3 pt-6">
+                <div className="flex items-center gap-3 pt-4">
                   <input
                     type="checkbox"
                     id="bannerActiveCheckbox"
@@ -942,7 +1172,7 @@ export const BannerManager: React.FC = () => {
                     className="w-4 h-4 accent-[#AD647D] cursor-pointer"
                   />
                   <label htmlFor="bannerActiveCheckbox" className="text-xs font-bold text-gray-700 cursor-pointer">
-                    تفعيل البنر فوراً وإظهاره في المتجر
+                    تفعيل البنر وإظهاره في المتجر فوراً
                   </label>
                 </div>
               </div>
@@ -977,23 +1207,37 @@ export const BannerManager: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className={`mx-auto rounded-2xl overflow-hidden border border-[#F8DDE6] shadow-md relative bg-black/10 transition-all ${
-                    previewMode === 'mobile' ? 'max-w-xs aspect-[16/9]' : 'w-full aspect-[21/9]'
-                  }`}>
+                  <div
+                    className={`mx-auto rounded-2xl overflow-hidden border border-[#F8DDE6] shadow-md relative bg-black/10 transition-all ${
+                      previewMode === 'mobile' ? 'max-w-xs aspect-[16/9]' : 'w-full aspect-[21/9]'
+                    }`}
+                  >
                     <img
-                      src={(previewMode === 'mobile' && formData.mobileImageUrl) ? formData.mobileImageUrl : formData.imageUrl}
+                      src={
+                        previewMode === 'mobile' && formData.mobileImageUrl
+                          ? formData.mobileImageUrl
+                          : formData.imageUrl
+                      }
                       alt="معاينة"
                       className="w-full h-full object-cover"
                     />
-                    {(formData.title || formData.subtitle) && (
+                    {(formData.title ||
+                      formData.subtitle ||
+                      (formData.showCtaButton && formData.linkType !== 'none' && formData.buttonText.trim())) && (
                       <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/20 to-transparent flex flex-col justify-end p-4 text-white text-right">
-                        {formData.title && <h4 className="text-sm sm:text-base font-bold font-serif-lux">{formData.title}</h4>}
-                        {formData.subtitle && <p className="text-[10px] sm:text-xs text-pink-100 line-clamp-1">{formData.subtitle}</p>}
-                        {formData.buttonText && (
-                          <span className="mt-1 text-[9px] font-bold px-2 py-0.5 bg-[#AD647D] rounded-full self-start">
-                            {formData.buttonText}
-                          </span>
+                        {formData.title && (
+                          <h4 className="text-sm sm:text-base font-bold font-serif-lux">{formData.title}</h4>
                         )}
+                        {formData.subtitle && (
+                          <p className="text-[10px] sm:text-xs text-pink-100 line-clamp-1">{formData.subtitle}</p>
+                        )}
+                        {formData.showCtaButton &&
+                          formData.linkType !== 'none' &&
+                          formData.buttonText.trim() && (
+                            <span className="mt-1.5 text-[10px] font-bold px-3 py-1 bg-gradient-to-r from-[#AD647D] to-[#E7A0B4] rounded-full self-start">
+                              {formData.buttonText.trim()}
+                            </span>
+                          )}
                       </div>
                     )}
                   </div>
@@ -1048,6 +1292,7 @@ export const BannerManager: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  data-testid="banner-save-button"
                   disabled={isSaving || isUploading || isUploadingMobile}
                   className="py-2.5 px-6 rounded-xl bg-[#AD647D] hover:bg-[#8C465F] text-xs font-bold text-white transition flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
                 >

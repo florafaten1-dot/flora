@@ -336,6 +336,7 @@ interface StoreContextType {
 
   // Language
   language: 'ar' | 'en';
+  setLanguage: (lang: 'ar' | 'en') => void;
   toggleLanguage: () => void;
   coupons: Coupon[];
   orders: Order[];
@@ -507,7 +508,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [customOccasions, setCustomOccasions] = useState<OccasionInfo[]>([]);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [banners, setBanners] = useState<Banner[]>(INITIAL_BANNERS);
-  const [language, setLanguage] = useState<'ar' | 'en'>(() => {
+  const [language, setLanguageState] = useState<'ar' | 'en'>(() => {
     try {
       return (localStorage.getItem('flora_lang') as 'ar' | 'en') || 'ar';
     } catch {
@@ -522,12 +523,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {}
   }, [language]);
 
-  const toggleLanguage = () => {
-    const next = language === 'ar' ? 'en' : 'ar';
-    setLanguage(next);
+  const setLanguage = useCallback((next: 'ar' | 'en') => {
+    setLanguageState(next);
     try {
       localStorage.setItem('flora_lang', next);
     } catch {}
+  }, []);
+
+  const toggleLanguage = () => {
+    const next = language === 'ar' ? 'en' : 'ar';
+    setLanguage(next);
   };
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_SETTINGS);
   const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
@@ -3585,6 +3590,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       reorderCategories,
       reassignProductsCategory,
       language,
+      setLanguage,
       toggleLanguage,
       coupons,
       orders,

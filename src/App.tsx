@@ -6,8 +6,8 @@
 import React, { useState } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Navbar } from './components/layout/Navbar';
+import { HeaderSearchBar } from './components/layout/HeaderSearchBar';
 import { FixedBottomNav } from './components/layout/FixedBottomNav';
-import { SearchModal } from './components/layout/SearchModal';
 import { BottomNavSection } from './components/layout/BottomNavSection';
 import { Footer } from './components/layout/Footer';
 import { HomeView } from './components/home/HomeView';
@@ -70,7 +70,6 @@ const MainAppContent: React.FC = () => {
   // Active navigation tab
   const [currentTab, setCurrentTab] = useState<string>('home');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   // Modals & Direct route state
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
@@ -514,6 +513,21 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialViewMode="all"
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
+          onOpenProductDetails={handleOpenProduct}
+          onOpenPackageDetails={handleOpenPackage}
+        />
+      );
+    }
+
+    if (currentTab === 'categories') {
+      return (
+        <ProductsCatalogView
+          initialViewMode="all"
+          showCategoriesShowcase={true}
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -524,6 +538,8 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialViewMode="packages"
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -534,6 +550,8 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialViewMode="all"
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -545,6 +563,8 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialCategory={slug}
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -555,6 +575,8 @@ const MainAppContent: React.FC = () => {
       return (
         <ProductsCatalogView
           initialCategory={currentTab}
+          externalSearchQuery={searchQuery}
+          onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -758,7 +780,7 @@ const MainAppContent: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col justify-between bg-[#FFFDFD] text-[#2D141E] w-full max-w-full overflow-x-hidden">
       
-      {/* Top Navbar (Strictly 3 controls + SideDrawer) */}
+      {/* Top Header (Logo, Language Dropdown, Account, Cart, SideDrawer Trigger) */}
       <Navbar
         currentTab={currentTab}
         setCurrentTab={handleNavigate}
@@ -767,6 +789,17 @@ const MainAppContent: React.FC = () => {
         onSelectProduct={handleSelectProduct}
       />
 
+      {/* Prominent Storefront Search Bar Directly Below Top Header */}
+      {currentTab !== 'admin' && (
+        <HeaderSearchBar
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          onSelectProduct={handleSelectProduct}
+          onSelectPackage={handleSelectPackage}
+          onNavigate={handleNavigate}
+        />
+      )}
+
       {/* Floating Referral Welcome Banner */}
       {activeReferralCode && showReferralBanner && (
         <div className="bg-gradient-to-r from-[#FFF0F4] via-[#FFE6ED] to-[#FFF0F4] border-b border-[#F8DDE6] px-3 sm:px-4 py-2 sm:py-2.5 text-xs text-[#AD647D] flex items-center justify-between shadow-2xs animate-fadeIn w-full max-w-full">
@@ -774,13 +807,22 @@ const MainAppContent: React.FC = () => {
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles className="w-4 h-4 text-[#C9A46A] animate-pulse shrink-0" />
               <span className="text-[11px] sm:text-xs leading-relaxed truncate sm:whitespace-normal">
-                أهلاً بك في Flora Faten! أنت تتسوق عبر ترشيح شريكنا (<strong className="font-mono text-[#2D141E]">{activeReferralCode}</strong>) — يتم احتساب الخصم والعمولة تلقائياً 🌸
+                {language === 'en' ? (
+                  <>
+                    Welcome to Flora Faten! Shopping via partner referral (<strong className="font-mono text-[#2D141E]">{activeReferralCode}</strong>) — discount applied automatically 🌸
+                  </>
+                ) : (
+                  <>
+                    أهلاً بك في Flora Faten! أنت تتسوق عبر ترشيح شريكنا (<strong className="font-mono text-[#2D141E]">{activeReferralCode}</strong>) — يتم احتساب الخصم والعمولة تلقائياً 🌸
+                  </>
+                )}
               </span>
             </div>
             <button
+              type="button"
               onClick={() => setShowReferralBanner(false)}
               className="text-gray-400 hover:text-gray-600 p-1 shrink-0"
-              aria-label="إغلاق"
+              aria-label={language === 'en' ? 'Close' : 'إغلاق'}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -796,7 +838,9 @@ const MainAppContent: React.FC = () => {
               <Flower2 className="w-8 h-8 text-[#AD647D]" />
             </div>
             <span className="text-xs font-bold text-[#AD647D] animate-pulse">
-              جاري الاتصال بقاعدة بيانات Flora Faten السحابية...
+              {language === 'en'
+                ? 'Loading Flora Faten Boutique...'
+                : 'جاري الاتصال بقاعدة بيانات Flora Faten السحابية...'}
             </span>
           </div>
         ) : (
@@ -863,23 +907,10 @@ const MainAppContent: React.FC = () => {
         onOpenCart={() => setIsCartOpen(true)}
       />
 
-      {/* Global Search Modal (Triggered from Fixed Bottom Nav) */}
-      <SearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
-        onSelectProduct={handleSelectProduct}
-        onSelectPackage={handleSelectPackage}
-        onNavigate={handleNavigate}
-      />
-
-      {/* Fixed Bottom Navigation Bar (6 items: Home, Search, Wishlist, Account, Contact, Language) */}
+      {/* Fixed Bottom Navigation Bar (Strictly 4 items: Home, Categories, Wishlist, Account) */}
       <FixedBottomNav
         currentTab={currentTab}
         onNavigate={handleNavigate}
-        onOpenSearch={() => setIsSearchOpen(true)}
-        isSearchOpen={isSearchOpen}
         hidden={isCartOpen || isCheckoutOpen}
       />
 
@@ -889,10 +920,12 @@ const MainAppContent: React.FC = () => {
           type="button"
           onClick={() => setIsCompareOpen(true)}
           className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 lg:bottom-6 lg:left-6 z-40 bg-gradient-to-r from-[#2D141E] via-[#4A2030] to-[#2D141E] text-white px-4 py-3 rounded-full shadow-2xl border border-[#C9A46A]/50 hover:border-[#C9A46A] flex items-center gap-2.5 transition transform hover:scale-105 active:scale-95 animate-fadeIn cursor-pointer"
-          title="عرض جدول مقارنة الباقات"
+          title={language === 'en' ? 'View package comparison table' : 'عرض جدول مقارنة الباقات'}
         >
           <Scale className="w-4 h-4 text-[#C9A46A]" />
-          <span className="text-xs font-bold">مقارنة الباقات</span>
+          <span className="text-xs font-bold">
+            {language === 'en' ? 'Compare' : 'مقارنة الباقات'}
+          </span>
           <span className="bg-[#C9A46A] text-white text-[10px] font-black w-5 h-5 rounded-full flex items-center justify-center">
             {compareList.length}
           </span>

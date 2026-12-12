@@ -833,23 +833,27 @@ assert(
 assert(
   navbarTsxContent.includes('header-menu-button') &&
   navbarTsxContent.includes('header-logo-button') &&
+  navbarTsxContent.includes('header-language-button') &&
+  navbarTsxContent.includes('header-account-button') &&
   navbarTsxContent.includes('header-cart-button') &&
   !navbarTsxContent.includes('wa.me') &&
   !navbarTsxContent.includes('bottom-nav-search') &&
   !navbarTsxContent.includes('تتبع الطلب') &&
   !navbarTsxContent.includes('المفضلة'),
-  '15.3 Top Header strictly retains ONLY 3 controls (Menu button, Brand Logo, Cart button)'
+  '15.3 Top Header contains Menu, Brand Logo, Language AR/EN dropdown, Account icon, and Cart without secondary clutter'
 );
 
 assert(
   fixedBottomNavTsxContent.includes('bottom-nav-home') &&
-  fixedBottomNavTsxContent.includes('bottom-nav-search') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-categories') &&
   fixedBottomNavTsxContent.includes('bottom-nav-wishlist') &&
   fixedBottomNavTsxContent.includes('bottom-nav-account') &&
-  fixedBottomNavTsxContent.includes('bottom-nav-contact') &&
-  fixedBottomNavTsxContent.includes('bottom-nav-language') &&
+  !fixedBottomNavTsxContent.includes('bottom-nav-search') &&
+  !fixedBottomNavTsxContent.includes('bottom-nav-contact') &&
+  !fixedBottomNavTsxContent.includes('bottom-nav-language') &&
+  fixedBottomNavTsxContent.includes('grid-cols-4') &&
   fixedBottomNavTsxContent.includes('env(safe-area-inset-bottom)'),
-  '15.4 FixedBottomNav renders all 6 required navigation buttons with Safe Area inset padding'
+  '15.4 FixedBottomNav strictly renders ONLY 4 items (Home, Categories, Wishlist, Account) with Safe Area inset padding'
 );
 
 assert(
@@ -2400,6 +2404,125 @@ assert(
   proposedRulesContent.includes("'discountEnabled'") &&
   proposedRulesContent.includes("'discountNoEndDate'"),
   '22.8 Admin UI, all storefront surfaces, StoreContext, server.ts, serverSupport.ts, and proposed rules integrate the unified discount engine'
+);
+
+// --- 23. Storefront Header Redesign, Top Search Bar, 4-Item Bottom Nav & Banner CTA Customization ---
+console.log('\n--- 23. Storefront Navigation Redesign, Top Search Bar & Banner CTA Customization ---');
+
+const headerSearchBarContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/layout/HeaderSearchBar.tsx'),
+  'utf-8'
+);
+const heroBannerSliderContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/home/HeroBannerSlider.tsx'),
+  'utf-8'
+);
+
+// 23.1 Banner create & update payload cleanly omits/deletes buttonText when CTA is hidden
+const bannerProductPayload = buildBannerCreatePayload(
+  {
+    title: 'باقة الوردي الملكي',
+    subtitle: 'خصم خاص لفترة محدودة',
+    imageUrl: 'https://example.com/banner1.jpg',
+    altText: 'باقة الوردي الملكي',
+    linkType: 'product',
+    linkValue: 'prod_123',
+    buttonText: 'اكتشف المنتج',
+    isActive: true,
+    order: 1,
+    objectFit: 'cover'
+  },
+  { id: 'banner_prod_1', defaultOrder: 1 }
+);
+const bannerHiddenCtaPayload = buildBannerCreatePayload(
+  {
+    title: 'إعلان بدون زر',
+    imageUrl: 'https://example.com/banner2.jpg',
+    altText: 'إعلان بدون زر',
+    linkType: 'custom',
+    linkValue: 'https://florafaten.com/offers',
+    buttonText: '',
+    isActive: true,
+    order: 2,
+    objectFit: 'cover'
+  },
+  { id: 'banner_hidden_cta', defaultOrder: 2 }
+);
+const sentinelMarker = () => '__DELETE_FIELD__';
+const bannerHideCtaUpdate = buildBannerUpdatePayload(
+  { buttonText: '' },
+  { deleteFieldSentinel: sentinelMarker, existingBanner: bannerProductPayload.bannerState }
+);
+const updatedHiddenBanner = bannerHideCtaUpdate.applyToBannerState(bannerProductPayload.bannerState);
+
+assert(
+  bannerProductPayload.firestoreData.linkType === 'product' &&
+  bannerProductPayload.firestoreData.linkValue === 'prod_123' &&
+  bannerProductPayload.firestoreData.buttonText === 'اكتشف المنتج' &&
+  bannerHiddenCtaPayload.firestoreData.linkType === 'custom' &&
+  bannerHiddenCtaPayload.firestoreData.linkValue === 'https://florafaten.com/offers' &&
+  !('buttonText' in bannerHiddenCtaPayload.firestoreData) &&
+  bannerHideCtaUpdate.firestoreUpdate.buttonText === '__DELETE_FIELD__' &&
+  updatedHiddenBanner.buttonText === undefined,
+  '23.1 Banner payload supports product/custom URL destinations and cleanly hides CTA button via omitted/deleted buttonText'
+);
+
+// 23.2 BannerManager UI exposes CTA presets, hide toggle, product picker, and manual URL input
+assert(
+  bannerMgrContent.includes('تسوق الآن') &&
+  bannerMgrContent.includes('اكتشف المنتج') &&
+  bannerMgrContent.includes('اكتشف المجموعة') &&
+  bannerMgrContent.includes('تسوق المجموعة') &&
+  bannerMgrContent.includes('banner-toggle-cta-button') &&
+  bannerMgrContent.includes('banner-dest-product') &&
+  bannerMgrContent.includes('banner-dest-custom') &&
+  bannerMgrContent.includes('banner-product-select') &&
+  bannerMgrContent.includes('banner-custom-url-input'),
+  '23.2 BannerManager exposes CTA presets, CTA hide/show toggle, Store Product picker, and Manual URL destination inputs'
+);
+
+// 23.3 HeroBannerSlider respects hidden CTA button, safe external anchors (no window.open), and fast responsive loading
+assert(
+  heroBannerSliderContent.includes('const showCtaButton = hasClickAction && Boolean(trimmedButtonText)') &&
+  !heroBannerSliderContent.includes('window.open') &&
+  heroBannerSliderContent.includes('isSafeNavigationUrl') &&
+  heroBannerSliderContent.includes('target="_blank"') &&
+  heroBannerSliderContent.includes('rel="noopener noreferrer"') &&
+  heroBannerSliderContent.includes("loading={index === 0 ? 'eager' : 'lazy'}") &&
+  heroBannerSliderContent.includes('decoding="async"'),
+  '23.3 HeroBannerSlider hides CTA when buttonText is empty, avoids window.open via safe external <a>, and optimizes image loading'
+);
+
+// 23.4 Prominent Search Bar directly below Top Header with live product/package search and Arabic placeholder
+const searchBarIdx = appTsxContent.indexOf('<HeaderSearchBar');
+const navbarIdx = appTsxContent.indexOf('<Navbar');
+const mainIdx = appTsxContent.indexOf('<main');
+assert(
+  navbarIdx > 0 &&
+  searchBarIdx > navbarIdx &&
+  mainIdx > searchBarIdx &&
+  !appTsxContent.includes('<SearchModal') &&
+  headerSearchBarContent.includes('ابحث عن المنتجات التي تحبها…') &&
+  headerSearchBarContent.includes('Search for products you love…') &&
+  headerSearchBarContent.includes('resolveProductDiscount') &&
+  headerSearchBarContent.includes('header-search-suggestions') &&
+  headerSearchBarContent.includes('onSelectProduct') &&
+  headerSearchBarContent.includes('onSelectPackage'),
+  '23.4 HeaderSearchBar sits directly below Navbar with exact placeholder, live product/package autocomplete, and no duplicate modal trigger'
+);
+
+// 23.5 Top Header language switcher dropdown (AR / EN), Account icon, Cart button, and Categories tab route
+assert(
+  storeContextContent.includes('setLanguage') &&
+  navbarTsxContent.includes('header-language-button') &&
+  navbarTsxContent.includes('header-language-menu') &&
+  navbarTsxContent.includes('lang-option-ar') &&
+  navbarTsxContent.includes('lang-option-en') &&
+  navbarTsxContent.includes('header-account-button') &&
+  navbarTsxContent.includes('header-cart-button') &&
+  appTsxContent.includes("currentTab === 'categories'") &&
+  appTsxContent.includes('showCategoriesShowcase={true}'),
+  '23.5 Top Header includes AR/EN language dropdown + Account + Cart, and App renders Categories showcase view cleanly'
 );
 
 // --- SUMMARY ---
