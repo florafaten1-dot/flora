@@ -33,6 +33,7 @@ import {
   getStorage,
   ref as storageRef,
   uploadBytes,
+  uploadBytesResumable,
   getDownloadURL,
   deleteObject
 } from 'firebase/storage';
@@ -81,6 +82,7 @@ export {
   updateProfile,
   storageRef,
   uploadBytes,
+  uploadBytesResumable,
   getDownloadURL,
   deleteObject
 };

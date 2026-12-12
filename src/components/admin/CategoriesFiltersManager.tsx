@@ -28,6 +28,11 @@ import {
   FilterGroupConfig
 } from '../../types';
 import { sanitizeSlugId } from '../../lib/urlSafety';
+import {
+  DEFAULT_MAX_IMAGE_BYTES,
+  StoreMediaUploadResult,
+  validateAdminImageFile
+} from '../../lib/mediaUpload';
 
 type SubTab = 'categories' | 'occasions' | 'flowerTypes' | 'sortAndGroups';
 
@@ -57,7 +62,11 @@ export const CategoriesFiltersManager: React.FC = () => {
   const [editingCategory, setEditingCategory] = useState<Partial<Category> | null>(null);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isUploadingCategoryImage, setIsUploadingCategoryImage] = useState(false);
+  const [categoryImageProgress, setCategoryImageProgress] = useState<number | null>(null);
+  const [categoryImageError, setCategoryImageError] = useState<string | null>(null);
+  const [categoryImageNotice, setCategoryImageNotice] = useState<string | null>(null);
   const categoryFileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFailedCategoryFileRef = useRef<File | null>(null);
 
   // Safe category delete / reassign modal state
   const [categoryDeleteGuard, setCategoryDeleteGuard] = useState<{
@@ -89,18 +98,51 @@ export const CategoriesFiltersManager: React.FC = () => {
   // =====================================
   // 1. CATEGORIES HANDLERS
   // =====================================
+  const runCategoryImageUpload = async (file: File) => {
+    if (!editingCategory) return;
+    setCategoryImageError(null);
+    setCategoryImageNotice(null);
+
+    const validation = await validateAdminImageFile(file, DEFAULT_MAX_IMAGE_BYTES);
+    if (!validation.valid) {
+      lastFailedCategoryFileRef.current = null;
+      setCategoryImageError(validation.error || 'يرجى اختيار ملف صورة صالح (PNG, JPG, JPEG, WebP).');
+      return;
+    }
+
+    lastFailedCategoryFileRef.current = file;
+    setIsUploadingCategoryImage(true);
+    setCategoryImageProgress(0);
+    try {
+      const outcomeBox: { current: StoreMediaUploadResult | null } = { current: null };
+      const url = await uploadCategoryImage(file, {
+        onProgress: (info) => setCategoryImageProgress(info.percent),
+        onResult: (res) => {
+          outcomeBox.current = res;
+        }
+      });
+      lastFailedCategoryFileRef.current = null;
+      setEditingCategory(prev => (prev ? { ...prev, image: url } : prev));
+      if (outcomeBox.current?.warningAr) {
+        setCategoryImageNotice(outcomeBox.current.warningAr);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'فشل رفع صورة التصنيف';
+      setCategoryImageError(msg);
+      showStatus('error', msg);
+    } finally {
+      setIsUploadingCategoryImage(false);
+      setCategoryImageProgress(null);
+      if (categoryFileInputRef.current) {
+        categoryFileInputRef.current.value = '';
+      }
+    }
+  };
+
   const handleCategoryImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !editingCategory) return;
-    setIsUploadingCategoryImage(true);
-    try {
-      const url = await uploadCategoryImage(file);
-      setEditingCategory({ ...editingCategory, image: url });
-    } catch (err: any) {
-      showStatus('error', err?.message || 'فشل رفع صورة التصنيف');
-    } finally {
-      setIsUploadingCategoryImage(false);
-    }
+    await runCategoryImageUpload(file);
   };
 
   const handleSaveCategorySubmit = async (e: React.FormEvent) => {
@@ -1190,24 +1232,56 @@ export const CategoriesFiltersManager: React.FC = () => {
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block font-bold">صورة التصنيف</label>
+                  <label className="block font-bold">صورة التصنيف (PNG, JPG, JPEG, WebP)</label>
                   <button
                     type="button"
                     onClick={() => categoryFileInputRef.current?.click()}
                     disabled={isUploadingCategoryImage}
-                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {isUploadingCategoryImage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع صورة</span>
+                    <span>
+                      {isUploadingCategoryImage && categoryImageProgress !== null
+                        ? `جاري الرفع ${categoryImageProgress}%`
+                        : 'رفع صورة'}
+                    </span>
                   </button>
                   <input
                     type="file"
                     ref={categoryFileInputRef}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={handleCategoryImageUpload}
                   />
                 </div>
+                {isUploadingCategoryImage && categoryImageProgress !== null && (
+                  <div className="mb-2 w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
+                    <div
+                      className="h-full bg-[#AD647D] transition-all duration-200"
+                      style={{ width: `${Math.max(4, Math.min(100, categoryImageProgress))}%` }}
+                    />
+                  </div>
+                )}
+                {categoryImageError && (
+                  <div className="mb-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
+                    <span>{categoryImageError}</span>
+                    {lastFailedCategoryFileRef.current && (
+                      <button
+                        type="button"
+                        disabled={isUploadingCategoryImage}
+                        onClick={() => lastFailedCategoryFileRef.current && runCategoryImageUpload(lastFailedCategoryFileRef.current)}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                )}
+                {categoryImageNotice && (
+                  <div className="mb-2 p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+                    {categoryImageNotice}
+                  </div>
+                )}
                 <input
                   type="url"
                   dir="ltr"

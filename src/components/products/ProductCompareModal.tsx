@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { Product } from '../../types';
+import { resolveProductDiscount } from '../../lib/discountUtils';
 
 interface ProductCompareModalProps {
   isOpen: boolean;
@@ -120,8 +121,9 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
             <div className="overflow-x-auto pb-4">
               <div className="min-w-[580px] grid grid-cols-3 gap-4 sm:gap-6">
                 {compareProducts.map((prod) => {
-                  const effectivePrice = prod.salePrice ?? prod.price;
-                  const hasDiscount = Boolean(prod.salePrice && prod.salePrice < prod.price);
+                  const disc = resolveProductDiscount(prod);
+                  const effectivePrice = disc.currentPrice;
+                  const hasDiscount = disc.hasDiscount;
 
                   return (
                     <div 
@@ -162,8 +164,8 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                             </div>
                           )}
                           {hasDiscount && (
-                            <span className="absolute bottom-2 right-2 bg-gradient-to-r from-rose-500 to-pink-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-xs">
-                              خصم خاص
+                            <span className="absolute bottom-2 right-2 bg-[#A63A50] text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-xs">
+                              خصم {disc.discountPercent}%
                             </span>
                           )}
                         </div>
@@ -185,13 +187,18 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                         </h4>
 
                         {/* Price Badge */}
-                        <div className="flex items-baseline gap-2 mt-2">
+                        <div className="flex items-baseline gap-2 mt-2 flex-wrap">
                           <span className="text-lg font-black text-[#AD647D]">
                             {effectivePrice} ر.س
                           </span>
-                          {hasDiscount && (
+                          {hasDiscount && disc.originalPrice !== null && (
                             <span className="text-xs text-gray-400 line-through">
-                              {prod.price} ر.س
+                              {disc.originalPrice} ر.س
+                            </span>
+                          )}
+                          {hasDiscount && (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                              وفّري {disc.savingsAmount} ر.س
                             </span>
                           )}
                         </div>
@@ -202,9 +209,9 @@ export const ProductCompareModal: React.FC<ProductCompareModalProps> = ({
                         {/* 1. Rating */}
                         <div className="flex items-center justify-between">
                           <span className="text-gray-500 text-[11px]">التقييم:</span>
-                          <span className="font-bold text-[#2D141E] flex items-center gap-1">
-                            <Star className="w-3.5 h-3.5 fill-[#C9A46A] text-[#C9A46A]" />
-                            <span>{(prod.rating || 5).toFixed(1)}</span>
+                          <span className="font-bold text-[#2D141E] flex items-center gap-1 tabular-nums">
+                            <Star className={`w-3.5 h-3.5 ${prod.reviewsCount > 0 ? 'fill-[#C9A46A] text-[#C9A46A]' : 'text-gray-300'}`} />
+                            <span>{prod.reviewsCount > 0 ? Number(prod.rating || 0).toFixed(1) : '0.0'}</span>
                             <span className="text-[10px] text-gray-400 font-normal">({prod.reviewsCount || 0})</span>
                           </span>
                         </div>

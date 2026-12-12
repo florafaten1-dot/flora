@@ -1,13 +1,18 @@
 /**
- * Comprehensive Automated Security Rules & Negative Attack Simulation Suite
- * Evaluates Firestore & Firebase Storage Security Rules against real attack vectors:
+ * Security Policy Simulation & Negative Attack Suite (TypeScript Policy Model)
+ * IMPORTANT: This suite simulates rule predicates in TypeScript for fast CI/unit verification;
+ * it is NOT a substitute for the real Firebase Local Emulator Suite (which requires Java).
+ * Always pair with `npx eslint <rules-file>` and real Firebase Emulator tests when Java is available.
+ *
+ * Covers:
  * 1. Direct stock decrement attempts without staff privilege vs Pillar 7 atomic lastOrderId linkage
  * 2. Forged prices, totals, subtotals, and out-of-bounds orders (20 SAR min)
  * 3. Non-Makkah delivery attempts (Jeddah, Riyadh, Dammam)
  * 4. Tampering with financial fields (coupons, affiliates, balances, usage counts)
  * 5. Privilege escalation (role: admin/owner, unverified email, suspended staff)
  * 6. Active-only public visibility for /packages & /occasions
- * 7. Storage private path access and unauthorized uploads (including packages/ & store/)
+ * 7. Storage private path access, reviewUploads staging isolation & publicReviews SVG exclusion
+ * 8. Hardened Product Reviews (no client verifiedPurchase, immutable user fields, append-only audit logs)
  */
 
 interface SecurityContext {
@@ -16,6 +21,9 @@ interface SecurityContext {
     token: {
       email?: string;
       email_verified?: boolean;
+      role?: string;
+      status?: string;
+      suspended?: boolean;
     };
   } | null;
 }
@@ -32,6 +40,21 @@ interface FirestoreState {
   storeSettings: Record<string, any>;
   supportTickets: Record<string, { id: string; userId: string | null; status: string }>;
   internalNotes: Record<string, Record<string, { id: string; ticketId: string; authorUid: string; note: string }>>;
+  reviews: Record<string, {
+    id: string;
+    productId: string;
+    userId: string;
+    userName: string;
+    rating: number;
+    comment: string;
+    status: 'pending' | 'approved' | 'rejected';
+    verifiedPurchase: boolean;
+    verifiedOrderId?: string;
+    images?: string[];
+    stagingImages?: string[];
+    createdAt: string;
+  }>;
+  reviewAuditLogs: Record<string, { id: string; reviewId: string; action: 'approved' | 'rejected' | 'deleted'; moderatorUid: string }>;
 }
 
 class FirestoreRulesSimulator {
@@ -292,9 +315,109 @@ class FirestoreRulesSimulator {
   canWriteInternalNote(ctx: SecurityContext, authorUid: string): boolean {
     return this.isStaff(ctx) && ctx.auth !== null && authorUid === ctx.auth.uid;
   }
+
+  // 11. Hardened Product Reviews & Immutable Audit Logs
+  canReadReview(ctx: SecurityContext, reviewId: string): boolean {
+    const rev = this.state.reviews[reviewId];
+    if (!rev) return false;
+    if (rev.status === 'approved') return true;
+    if (this.isStaff(ctx)) return true;
+    return ctx.auth !== null && rev.userId === ctx.auth.uid;
+  }
+
+  canCreateReview(ctx: SecurityContext, rev: any): boolean {
+    if (!ctx.auth) return false;
+    if (!this.state.products[rev.productId]) return false;
+    if (rev.userId !== ctx.auth.uid) return false;
+    if (rev.status !== 'pending') return false;
+    if (rev.verifiedPurchase !== false || 'verifiedOrderId' in rev) return false;
+    if (Array.isArray(rev.images) && rev.images.length > 0) return false;
+    if (!Number.isInteger(rev.rating) || rev.rating < 1 || rev.rating > 5) return false;
+    if (typeof rev.comment !== 'string' || rev.comment.length > 2000) return false;
+    return true;
+  }
+
+  canUpdateReview(ctx: SecurityContext, reviewId: string, incoming: Record<string, any>): boolean {
+    if (!this.isStaff(ctx) || !ctx.auth) return false;
+    const existing = this.state.reviews[reviewId];
+    if (!existing) return false;
+
+    // Immutable content fields locked even for Staff
+    if (
+      incoming.productId !== existing.productId ||
+      incoming.userId !== existing.userId ||
+      incoming.userName !== existing.userName ||
+      incoming.rating !== existing.rating ||
+      incoming.comment !== existing.comment ||
+      incoming.createdAt !== existing.createdAt
+    ) {
+      return false;
+    }
+
+    if (!['approved', 'rejected'].includes(incoming.status)) return false;
+
+    // Trustworthy verifiedOrderId cross-check (status == completed + userId + productId in itemProductIds)
+    if (incoming.verifiedPurchase === true) {
+      if (incoming.status !== 'approved') return false;
+      const ord = incoming.verifiedOrderId ? this.state.orders[incoming.verifiedOrderId] : null;
+      if (!ord || ord.userId !== existing.userId || ord.status !== 'completed') return false;
+      if (!Array.isArray(ord.itemProductIds) || !ord.itemProductIds.includes(existing.productId)) return false;
+    } else if ('verifiedOrderId' in incoming && incoming.verifiedOrderId !== undefined) {
+      return false;
+    }
+
+    // Staging vs Public image isolation
+    if (incoming.status === 'approved' && Array.isArray(incoming.stagingImages) && incoming.stagingImages.length > 0) {
+      return false;
+    }
+    if (incoming.status === 'rejected' && ((incoming.images?.length || 0) > 0 || (incoming.stagingImages?.length || 0) > 0)) {
+      return false;
+    }
+    if (typeof incoming.lastAuditLogId !== 'string' || !incoming.lastAuditLogId) return false;
+    return true;
+  }
+
+  canDeleteReview(
+    ctx: SecurityContext,
+    reviewId: string,
+    atomicAuditLog?: { id: string; reviewId: string; action: 'deleted'; moderatorUid: string }
+  ): boolean {
+    if (!this.isStaff(ctx) || !ctx.auth) return false;
+    const rev = this.state.reviews[reviewId];
+    if (!rev) return false;
+    if (!atomicAuditLog) return false;
+    if (atomicAuditLog.id !== `revdel_${reviewId}`) return false;
+    if (atomicAuditLog.reviewId !== reviewId || atomicAuditLog.action !== 'deleted') return false;
+    if (atomicAuditLog.moderatorUid !== ctx.auth.uid) return false;
+    return true;
+  }
+
+  canCreateReviewAuditLog(
+    ctx: SecurityContext,
+    log: { id: string; reviewId: string; action: 'approved' | 'rejected' | 'deleted'; moderatorUid: string },
+    afterReviewState?: { status?: string } | null
+  ): boolean {
+    if (!this.isStaff(ctx) || !ctx.auth) return false;
+    if (log.moderatorUid !== ctx.auth.uid) return false;
+    if (log.action === 'approved' || log.action === 'rejected') {
+      return Boolean(afterReviewState && afterReviewState.status === log.action);
+    }
+    if (log.action === 'deleted') {
+      return Boolean(
+        log.id === `revdel_${log.reviewId}` &&
+        this.state.reviews[log.reviewId] &&
+        afterReviewState === null
+      );
+    }
+    return false;
+  }
+
+  canMutateOrDeleteReviewAuditLog(): boolean {
+    return false;
+  }
 }
 
-// Storage Rules Evaluator
+// Storage Rules Evaluator (Models proposed storage.rules: SuperAdmin verified email ONLY — never relies on (default) DB or forged custom claims)
 class StorageRulesSimulator {
   private isSuperAdmin(ctx: SecurityContext): boolean {
     return (
@@ -304,15 +427,11 @@ class StorageRulesSimulator {
     );
   }
 
-  private isStaff(ctx: SecurityContext, usersState: Record<string, any>): boolean {
-    if (this.isSuperAdmin(ctx)) return true;
-    if (!ctx.auth) return false;
-    const userDoc = usersState[ctx.auth.uid];
-    if (!userDoc || userDoc.status === 'suspended') return false;
-    return ['owner', 'admin', 'employee'].includes(userDoc.role);
+  private isStaff(ctx: SecurityContext): boolean {
+    return this.isSuperAdmin(ctx);
   }
 
-  canRead(ctx: SecurityContext, path: string, usersState: Record<string, any>): boolean {
+  canRead(ctx: SecurityContext, path: string): boolean {
     if (
       path.startsWith('products/') ||
       path.startsWith('packages/') ||
@@ -328,28 +447,39 @@ class StorageRulesSimulator {
     if (path.startsWith('users/')) {
       const parts = path.split('/');
       const targetUserId = parts[1];
-      if (ctx.auth && (ctx.auth.uid === targetUserId || this.isStaff(ctx, usersState))) {
+      if (ctx.auth && (ctx.auth.uid === targetUserId || this.isStaff(ctx))) {
         return true;
       }
       return false;
     }
 
     if (path.startsWith('orders/') || path.startsWith('receipts/')) {
-      return this.isStaff(ctx, usersState);
+      return this.isStaff(ctx);
     }
 
     if (path.startsWith('support/')) {
       const parts = path.split('/');
       const ownerUid = parts[1];
-      return ctx.auth !== null && (ctx.auth.uid === ownerUid || this.isStaff(ctx, usersState));
+      return ctx.auth !== null && (ctx.auth.uid === ownerUid || this.isStaff(ctx));
+    }
+
+    if (path.startsWith('reviewUploads/')) {
+      const parts = path.split('/');
+      const ownerUid = parts[1];
+      return ctx.auth !== null && (ctx.auth.uid === ownerUid || this.isStaff(ctx));
+    }
+
+    if (path.startsWith('publicReviews/')) {
+      return true;
     }
 
     return false;
   }
 
-  canWrite(ctx: SecurityContext, path: string, fileSize: number, mimeType: string, usersState: Record<string, any>): boolean {
-    const isStaffUser = this.isStaff(ctx, usersState);
-    const isImage = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'].includes(mimeType);
+  canWrite(ctx: SecurityContext, path: string, fileSize: number, mimeType: string): boolean {
+    const isStaffUser = this.isStaff(ctx);
+    const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
+    const isStrictReviewImage = ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
 
     if (
       path.startsWith('products/') ||
@@ -359,22 +489,32 @@ class StorageRulesSimulator {
       path.startsWith('store/') ||
       path.startsWith('public/')
     ) {
-      return isStaffUser && isImage && fileSize <= 5 * 1024 * 1024;
+      return isStaffUser && isImage && fileSize > 0 && fileSize <= 5 * 1024 * 1024;
     }
     if (path.startsWith('banners/')) {
-      return isStaffUser && isImage && fileSize <= 10 * 1024 * 1024;
+      return isStaffUser && isImage && fileSize > 0 && fileSize <= 10 * 1024 * 1024;
     }
 
     if (path.startsWith('users/')) {
       const parts = path.split('/');
       const targetUserId = parts[1];
-      return ctx.auth !== null && ctx.auth.uid === targetUserId && isImage && fileSize <= 3 * 1024 * 1024;
+      return ctx.auth !== null && ctx.auth.uid === targetUserId && isImage && fileSize > 0 && fileSize <= 3 * 1024 * 1024;
     }
 
     if (path.startsWith('support/')) {
       const parts = path.split('/');
       const ownerUid = parts[1];
-      return ctx.auth !== null && ctx.auth.uid === ownerUid && isImage && fileSize <= 5 * 1024 * 1024;
+      return ctx.auth !== null && ctx.auth.uid === ownerUid && isImage && fileSize > 0 && fileSize <= 5 * 1024 * 1024;
+    }
+
+    if (path.startsWith('reviewUploads/')) {
+      const parts = path.split('/');
+      const ownerUid = parts[1];
+      return ctx.auth !== null && ctx.auth.uid === ownerUid && isStrictReviewImage && fileSize > 0 && fileSize <= 5 * 1024 * 1024;
+    }
+
+    if (path.startsWith('publicReviews/')) {
+      return isStaffUser && isStrictReviewImage && fileSize > 0 && fileSize <= 5 * 1024 * 1024;
     }
 
     if (path.startsWith('orders/') || path.startsWith('receipts/')) {
@@ -382,6 +522,17 @@ class StorageRulesSimulator {
     }
 
     return false;
+  }
+
+  canDelete(ctx: SecurityContext, path: string): boolean {
+    if (path.startsWith('reviewUploads/')) {
+      const ownerUid = path.split('/')[1];
+      return ctx.auth !== null && (ctx.auth.uid === ownerUid || this.isStaff(ctx));
+    }
+    if (path.startsWith('publicReviews/')) {
+      return this.isStaff(ctx);
+    }
+    return this.isStaff(ctx);
   }
 }
 
@@ -425,8 +576,25 @@ const mockState: FirestoreState = {
     'hidden_occ': { id: 'hidden_occ', name: 'مناسبة مخفية', isActive: false }
   },
   orders: {
-    'ord_100': { id: 'ord_100', userId: 'cust_123', total: 160, customerName: 'فاطمة مكة', deliveryCity: 'مكة المكرمة' },
-    'ord_200': { id: 'ord_200', userId: 'cust_456', total: 220, customerName: 'أحمد سعيد', deliveryCity: 'مكة المكرمة' }
+    'ord_100': {
+      id: 'ord_100',
+      userId: 'cust_123',
+      status: 'completed',
+      total: 160,
+      customerName: 'فاطمة مكة',
+      deliveryCity: 'مكة المكرمة',
+      itemProductIds: ['prod_red_roses']
+    },
+    'ord_100_other_item': {
+      id: 'ord_100_other_item',
+      userId: 'cust_123',
+      status: 'completed',
+      total: 160,
+      customerName: 'فاطمة مكة',
+      deliveryCity: 'مكة المكرمة',
+      itemProductIds: ['prod_other_bouquet']
+    },
+    'ord_200': { id: 'ord_200', userId: 'cust_456', status: 'new', total: 220, customerName: 'أحمد سعيد', deliveryCity: 'مكة المكرمة', itemProductIds: ['prod_red_roses'] }
   },
   coupons: {
     'FATEN10': { code: 'FATEN10', discountValue: 10, usageCount: 5, isActive: true }
@@ -449,6 +617,46 @@ const mockState: FirestoreState = {
     'tkt_cust123': {
       'note_1': { id: 'note_1', ticketId: 'tkt_cust123', authorUid: 'staff_emp', note: 'ملاحظة سرية للإدارة' }
     }
+  },
+  reviews: {
+    'rev_pending_1': {
+      id: 'rev_pending_1',
+      productId: 'prod_red_roses',
+      userId: 'cust_123',
+      userName: 'فاطمة مكة',
+      rating: 5,
+      comment: 'جميلة جداً',
+      status: 'pending',
+      verifiedPurchase: false,
+      stagingImages: ['https://firebasestorage.googleapis.com/v0/b/demo/o/reviewUploads%2Fcust_123%2Fprod_red_roses%2F1.jpg'],
+      createdAt: '2026-12-10T10:00:00Z'
+    },
+    'rev_approved_1': {
+      id: 'rev_approved_1',
+      productId: 'prod_red_roses',
+      userId: 'cust_456',
+      userName: 'أحمد سعيد',
+      rating: 4,
+      comment: 'ممتاز',
+      status: 'approved',
+      verifiedPurchase: false,
+      images: ['https://firebasestorage.googleapis.com/v0/b/demo/o/publicReviews%2Fprod_red_roses%2F1.jpg'],
+      createdAt: '2026-12-10T11:00:00Z'
+    },
+    'rev_rejected_1': {
+      id: 'rev_rejected_1',
+      productId: 'prod_red_roses',
+      userId: 'cust_456',
+      userName: 'أحمد سعيد',
+      rating: 1,
+      comment: 'مرفوض',
+      status: 'rejected',
+      verifiedPurchase: false,
+      createdAt: '2026-12-10T12:00:00Z'
+    }
+  },
+  reviewAuditLogs: {
+    'revlog_1': { id: 'revlog_1', reviewId: 'rev_approved_1', action: 'approved', moderatorUid: 'staff_emp' }
   }
 };
 
@@ -457,8 +665,9 @@ const storageSim = new StorageRulesSimulator();
 
 const guestCtx: SecurityContext = { auth: null };
 const customerCtx: SecurityContext = { auth: { uid: 'cust_123', token: { email: 'cust1@example.com', email_verified: true } } };
-const staffCtx: SecurityContext = { auth: { uid: 'staff_emp', token: { email: 'staff@florafaten.store', email_verified: true } } };
-const suspendedStaffCtx: SecurityContext = { auth: { uid: 'staff_suspended', token: { email: 'suspended@florafaten.store', email_verified: true } } };
+const staffCtx: SecurityContext = { auth: { uid: 'staff_emp', token: { email: 'staff@florafaten.store', email_verified: true, role: 'employee' } } };
+const staffWithoutClaimCtx: SecurityContext = { auth: { uid: 'staff_emp', token: { email: 'staff@florafaten.store', email_verified: true } } };
+const suspendedStaffCtx: SecurityContext = { auth: { uid: 'staff_suspended', token: { email: 'suspended@florafaten.store', email_verified: true, role: 'employee', suspended: true } } };
 const unverifiedSuperAdminCtx: SecurityContext = { auth: { uid: 'spoofed_uid', token: { email: 'floraf.aten1@gmail.com', email_verified: false } } };
 const superAdminCtx: SecurityContext = { auth: { uid: 'admin_owner', token: { email: 'floraf.aten1@gmail.com', email_verified: true } } };
 
@@ -553,20 +762,19 @@ assertTest('SEC-6.5', 'Staff can list all orders for store management (ALLOWED)'
 // SECTION 7: Storage Rules & Path Validation
 // ----------------------------------------------------
 console.log('\n--- SECTION 7: Firebase Storage Asset Scoping & Upload Rules ---');
-const usersState = mockState.users;
 
-assertTest('SEC-7.1', 'Public Read: Products image catalog (products/roses.webp) is ALLOWED', storageSim.canRead(guestCtx, 'products/roses.webp', usersState) === true);
-assertTest('SEC-7.2', 'Public Read: Packages image catalog (packages/luxury.webp) is ALLOWED', storageSim.canRead(guestCtx, 'packages/luxury.webp', usersState) === true);
-assertTest('SEC-7.3', 'Public Read: Store images (store/brand.webp) is ALLOWED', storageSim.canRead(guestCtx, 'store/brand.webp', usersState) === true);
-assertTest('SEC-7.4', 'Attack: Public read of private order receipt (orders/ord_100/receipt.pdf) is REJECTED', storageSim.canRead(guestCtx, 'orders/ord_100/receipt.pdf', usersState) === false);
-assertTest('SEC-7.5', 'Attack: Public read of private user document (users/cust_123/id.png) is REJECTED', storageSim.canRead(guestCtx, 'users/cust_123/id.png', usersState) === false);
-assertTest('SEC-7.6', 'User reading own uploaded file (users/cust_123/avatar.png) is ALLOWED', storageSim.canRead(customerCtx, 'users/cust_123/avatar.png', usersState) === true);
-assertTest('SEC-7.7', 'Attack: Customer 1 reading Customer 2 private upload is REJECTED', storageSim.canRead(customerCtx, 'users/cust_456/avatar.png', usersState) === false);
-assertTest('SEC-7.8', 'Attack: Non-staff uploading image to packages/ is REJECTED', storageSim.canWrite(customerCtx, 'packages/hack.png', 1024 * 1024, 'image/png', usersState) === false);
-assertTest('SEC-7.9', 'Attack: Suspended staff uploading image to packages/ is REJECTED', storageSim.canWrite(suspendedStaffCtx, 'packages/hack.png', 1024 * 1024, 'image/png', usersState) === false);
-assertTest('SEC-7.10', 'Attack: Staff uploading executable or script (malicious.php) is REJECTED', storageSim.canWrite(staffCtx, 'products/malicious.php', 1024, 'application/x-php', usersState) === false);
-assertTest('SEC-7.11', 'Attack: Staff uploading oversized file (> 5MB) to products is REJECTED', storageSim.canWrite(staffCtx, 'products/large.png', 6 * 1024 * 1024, 'image/png', usersState) === false);
-assertTest('SEC-7.12', 'Staff uploading valid package image (<= 5MB, image/webp) is ALLOWED', storageSim.canWrite(staffCtx, 'packages/pkg_bundle.webp', 1.5 * 1024 * 1024, 'image/webp', usersState) === true);
+assertTest('SEC-7.1', 'Public Read: Products image catalog (products/roses.webp) is ALLOWED', storageSim.canRead(guestCtx, 'products/roses.webp') === true);
+assertTest('SEC-7.2', 'Public Read: Packages image catalog (packages/luxury.webp) is ALLOWED', storageSim.canRead(guestCtx, 'packages/luxury.webp') === true);
+assertTest('SEC-7.3', 'Public Read: Store images (store/brand.webp) is ALLOWED', storageSim.canRead(guestCtx, 'store/brand.webp') === true);
+assertTest('SEC-7.4', 'Attack: Public read of private order receipt (orders/ord_100/receipt.pdf) is REJECTED', storageSim.canRead(guestCtx, 'orders/ord_100/receipt.pdf') === false);
+assertTest('SEC-7.5', 'Attack: Public read of private user document (users/cust_123/id.png) is REJECTED', storageSim.canRead(guestCtx, 'users/cust_123/id.png') === false);
+assertTest('SEC-7.6', 'User reading own uploaded file (users/cust_123/avatar.png) is ALLOWED', storageSim.canRead(customerCtx, 'users/cust_123/avatar.png') === true);
+assertTest('SEC-7.7', 'Attack: Customer 1 reading Customer 2 private upload is REJECTED', storageSim.canRead(customerCtx, 'users/cust_456/avatar.png') === false);
+assertTest('SEC-7.8', 'Attack: Non-staff uploading image to packages/ is REJECTED', storageSim.canWrite(customerCtx, 'packages/hack.png', 1024 * 1024, 'image/png') === false);
+assertTest('SEC-7.9', 'Attack: Suspended staff uploading image to packages/ is REJECTED', storageSim.canWrite(suspendedStaffCtx, 'packages/hack.png', 1024 * 1024, 'image/png') === false);
+assertTest('SEC-7.10', 'Attack: SuperAdmin uploading SVG/script (malicious.svg, malicious.php) to products/ is REJECTED', storageSim.canWrite(superAdminCtx, 'products/malicious.php', 1024, 'application/x-php') === false && storageSim.canWrite(superAdminCtx, 'store/logo.svg', 1024, 'image/svg+xml') === false);
+assertTest('SEC-7.11', 'Attack: SuperAdmin uploading oversized file (> 5MB) to products is REJECTED', storageSim.canWrite(superAdminCtx, 'products/large.png', 6 * 1024 * 1024, 'image/png') === false);
+assertTest('SEC-7.12', 'SuperAdmin uploading valid package/logo image (<= 5MB, image/webp) is ALLOWED; unbacked custom claim does NOT bypass', storageSim.canWrite(superAdminCtx, 'packages/pkg_bundle.webp', 1.5 * 1024 * 1024, 'image/webp') === true && storageSim.canWrite({ auth: { uid: 'cust_123', token: { email: 'cust1@example.com', email_verified: true, role: 'admin' } } }, 'store/forged.webp', 1024, 'image/webp') === false);
 
 // ----------------------------------------------------
 // SECTION 8: Support Tickets, Confidential Internal Notes & Attachments
@@ -582,14 +790,26 @@ assertTest('SEC-8.7', 'Customer CAN append follow-up message on open ticket, CAN
 assertTest('SEC-8.8', 'Attack: Customer CANNOT read confidential staff internalNotes subcollection (BLOCKED)', sim.canReadInternalNotes(customerCtx) === false);
 assertTest('SEC-8.9', 'Attack: Customer or Suspended Staff CANNOT write internalNotes (BLOCKED)', sim.canWriteInternalNote(customerCtx, 'cust_123') === false && sim.canWriteInternalNote(suspendedStaffCtx, 'staff_suspended') === false);
 assertTest('SEC-8.10', 'Active Staff CAN read and author own internalNotes (ALLOWED)', sim.canReadInternalNotes(staffCtx) === true && sim.canWriteInternalNote(staffCtx, 'staff_emp') === true && sim.canWriteInternalNote(staffCtx, 'admin_owner') === false);
-assertTest('SEC-8.11', 'Support Storage Scoping: Customer CAN upload & read own support attachment, CANNOT access other customer attachment, Staff CAN read (VERIFIED)', storageSim.canWrite(customerCtx, 'support/cust_123/issue.png', 512 * 1024, 'image/png', usersState) === true && storageSim.canRead(customerCtx, 'support/cust_123/issue.png', usersState) === true && storageSim.canRead(customerCtx, 'support/cust_456/issue.png', usersState) === false && storageSim.canRead(staffCtx, 'support/cust_456/issue.png', usersState) === true);
+assertTest('SEC-8.11', 'Support Storage Scoping: Customer CAN upload & read own support attachment, CANNOT access other customer attachment, SuperAdmin CAN read (VERIFIED)', storageSim.canWrite(customerCtx, 'support/cust_123/issue.png', 512 * 1024, 'image/png') === true && storageSim.canRead(customerCtx, 'support/cust_123/issue.png') === true && storageSim.canRead(customerCtx, 'support/cust_456/issue.png') === false && storageSim.canRead(superAdminCtx, 'support/cust_456/issue.png') === true);
+
+// ----------------------------------------------------
+// SECTION 9: Hardened Product Reviews, Staging Photo Isolation & Append-Only Audit Logs
+// ----------------------------------------------------
+console.log('\n--- SECTION 9: Product Reviews Hardening, Photo Quarantine & Immutable Audit Logs ---');
+assertTest('SEC-9.1', 'Attack: Guest & other customers CANNOT read pending/rejected reviews (only author & staff)', sim.canReadReview(guestCtx, 'rev_pending_1') === false && sim.canReadReview(guestCtx, 'rev_rejected_1') === false && sim.canReadReview(customerCtx, 'rev_pending_1') === true && sim.canReadReview(customerCtx, 'rev_rejected_1') === false && sim.canReadReview(staffCtx, 'rev_rejected_1') === true && sim.canReadReview(guestCtx, 'rev_approved_1') === true);
+assertTest('SEC-9.2', 'Attack: Customer CANNOT forge verifiedPurchase=true, status=approved, or public images[] on create', sim.canCreateReview(customerCtx, { productId: 'prod_red_roses', userId: 'cust_123', rating: 5, comment: '', status: 'pending', verifiedPurchase: true }) === false && sim.canCreateReview(customerCtx, { productId: 'prod_red_roses', userId: 'cust_123', rating: 5, comment: '', status: 'approved', verifiedPurchase: false }) === false && sim.canCreateReview(customerCtx, { productId: 'prod_red_roses', userId: 'cust_123', rating: 5, comment: '', status: 'pending', verifiedPurchase: false, images: ['https://evil.example/a.jpg'] }) === false);
+assertTest('SEC-9.3', 'Authenticated customer CAN create clean pending review with optional empty comment & unverified flag', sim.canCreateReview(customerCtx, { productId: 'prod_red_roses', userId: 'cust_123', rating: 5, comment: '', status: 'pending', verifiedPurchase: false, images: [] }) === true);
+assertTest('SEC-9.4', 'Attack: Customer CANNOT edit review after submission; Staff CANNOT alter original rating/comment/userName', sim.canUpdateReview(customerCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', lastAuditLogId: 'l1', comment: 'تم تعديله من المشرف' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', lastAuditLogId: 'l1', rating: 1 }) === false);
+assertTest('SEC-9.5', 'Staff moderation verifies completed order + product membership in itemProductIds and promotes stagingImages', sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_200', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_100_other_item', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: ['still-here'], verifiedPurchase: true, verifiedOrderId: 'ord_100', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_100', lastAuditLogId: 'l1' }) === true);
+assertTest('SEC-9.6', 'Audit Logs: strictly append-only (update/delete=false), atomic revdel_ required on delete, bound to reviewId', sim.canMutateOrDeleteReviewAuditLog() === false && sim.canCreateReviewAuditLog(staffCtx, { id: 'l1', reviewId: 'rev_pending_1', action: 'approved', moderatorUid: 'staff_emp' }, { status: 'pending' }) === false && sim.canCreateReviewAuditLog(staffCtx, { id: 'l2', reviewId: 'rev_pending_1', action: 'approved', moderatorUid: 'staff_emp' }, { status: 'approved' }) === true && sim.canDeleteReview(staffCtx, 'rev_pending_1') === false && sim.canDeleteReview(staffCtx, 'rev_pending_1', { id: 'wrong_id', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }) === false && sim.canDeleteReview(staffCtx, 'rev_pending_1', { id: 'revdel_rev_pending_1', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }) === true && sim.canCreateReviewAuditLog(staffCtx, { id: 'revdel_rev_pending_1', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }, null) === true);
+assertTest('SEC-9.7', 'Storage Review Isolation & Named-DB Fail-Closed: Guests/customers/forged-claims blocked from publicReviews; SuperAdmin & owner staging deletes allowed', storageSim.canRead(guestCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === false && storageSim.canRead(customerCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canWrite(customerCtx, 'reviewUploads/cust_123/prod_red_roses/xss.svg', 1024, 'image/svg+xml') === false && storageSim.canWrite(customerCtx, 'publicReviews/prod_red_roses/hack.jpg', 1024, 'image/jpeg') === false && storageSim.canWrite(staffWithoutClaimCtx, 'publicReviews/prod_red_roses/no_claim.jpg', 1024, 'image/jpeg') === false && storageSim.canWrite(superAdminCtx, 'publicReviews/prod_red_roses/owner.jpg', 1024, 'image/jpeg') === true && storageSim.canDelete(customerCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canDelete(superAdminCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canDelete(customerCtx, 'publicReviews/prod_red_roses/ok.jpg') === false && storageSim.canDelete(superAdminCtx, 'publicReviews/prod_red_roses/ok.jpg') === true && storageSim.canRead(guestCtx, 'publicReviews/prod_red_roses/ok.jpg') === true);
 
 console.log('\n================================================================');
-console.log(`🎯 AUDIT SUMMARY: Total Tests: ${passed + failed} | Passed: ${passed} | Failed: ${failed}`);
+console.log(`🎯 POLICY SIMULATION SUMMARY: Total Tests: ${passed + failed} | Passed: ${passed} | Failed: ${failed}`);
 console.log('================================================================');
 
 if (failed > 0) {
   process.exit(1);
 } else {
-  console.log('🛡️ All security policies, negative attack vectors, and boundary validations PASSED.\n');
+  console.log('🛡️ TypeScript security policy simulations passed (note: real Firebase Emulator requires Java).\n');
 }

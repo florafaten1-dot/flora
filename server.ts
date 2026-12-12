@@ -10,6 +10,11 @@ import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
 import { parseDirectItemRoute } from './src/lib/shareLinks.js';
 import {
+  mergeProductDiscountSchedule,
+  resolveProductDiscount,
+  roundCurrency
+} from './src/lib/discountUtils.js';
+import {
   buildCustomerReplyEmail,
   buildNewTicketAdminEmail,
   createSupportTicketInFirestore,
@@ -20,8 +25,13 @@ import {
   resolveItemOpenGraphMeta,
   sendTransactionalEmail,
   updateSupportTicketAsStaff,
-  verifyCustomerOrderOwnership
+  verifyCustomerOrderOwnership,
+  verifyReviewerCompletedProductPurchase
 } from './src/lib/serverSupport.js';
+import {
+  MAX_SERVER_REVIEW_IMAGE_BYTES,
+  validateReviewImageBuffer
+} from './src/lib/serverImageValidation.js';
 import type { SupportIssueType, SupportMessage, SupportTicket, SupportTicketStatus } from './src/types/index.js';
 import { firebaseServerConfig as firebaseConfig } from './src/lib/firebaseServerConfig.js';
 
@@ -46,7 +56,14 @@ const __dirname = path.dirname(__filename);
 export const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: '1mb' }));
+const jsonBody1mb = express.json({ limit: '1mb' });
+const jsonBody8mb = express.json({ limit: '8mb' });
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/reviews/')) {
+    return jsonBody8mb(req, res, next);
+  }
+  return jsonBody1mb(req, res, next);
+});
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   next();
@@ -162,8 +179,6 @@ interface VerifiedFirebaseToken {
   uid: string;
   email?: string;
   emailVerified: boolean;
-  claimRole?: string;
-  isAdminClaim?: boolean;
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
@@ -245,21 +260,10 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     throw new TokenVerificationError('Firebase ID token subject (uid) is missing.');
   }
 
-  const claimRole =
-    typeof payload.role === 'string' && ['owner', 'admin', 'employee'].includes(payload.role)
-      ? payload.role
-      : payload.owner === true
-      ? 'owner'
-      : payload.admin === true
-      ? 'admin'
-      : undefined;
-
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
-    emailVerified: payload.email_verified === true,
-    claimRole,
-    isAdminClaim: payload.admin === true || payload.owner === true || Boolean(claimRole)
+    emailVerified: payload.email_verified === true
   };
 }
 
@@ -357,19 +361,15 @@ async function verifyStaffAuthorization(
     };
   }
 
-  const role =
-    profile?.role && ['owner', 'admin', 'employee'].includes(profile.role)
-      ? profile.role
-      : decoded.claimRole || profile?.role || 'customer';
-
-  const isValidStaffRole = ['owner', 'admin', 'employee'].includes(role);
+  const role = profile?.role || 'customer';
+  const isValidStaffRole = Boolean(profile && ['owner', 'admin', 'employee'].includes(role));
 
   return {
     authorized: isValidStaffRole,
     uid: decoded.uid,
     email: decoded.email,
     role,
-    source: profile ? 'firestore_user_doc' : decoded.claimRole ? 'custom_claim' : 'no_profile'
+    source: profile ? 'firestore_user_doc' : 'no_profile'
   };
 }
 
@@ -462,6 +462,455 @@ app.post('/api/admin/verify', async (req, res) => {
   }
 });
 
+// ==========================================
+// Server-Side Product Review Image & Purchase Security Endpoints
+// ==========================================
+app.post('/api/reviews/verify-image', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        error: 'يرجى تسجيل الدخول بحسابك أولاً للتحقق من الصور.'
+      });
+    }
+
+    await verifyFirebaseIdToken(token);
+
+    const rawData = typeof req.body?.base64Data === 'string' ? req.body.base64Data.trim() : '';
+    const declaredMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : undefined;
+    if (!rawData) {
+      return res.status(400).json({
+        success: false,
+        error: 'بيانات الصورة مفقودة.'
+      });
+    }
+
+    const base64Body = rawData.includes(',') ? rawData.split(',').pop() || '' : rawData;
+    if (!base64Body || !/^[A-Za-z0-9+/=\s]+$/.test(base64Body)) {
+      return res.status(400).json({
+        success: false,
+        error: 'ترميز الصورة المرسل غير صالح.'
+      });
+    }
+
+    const imageBuffer = Buffer.from(base64Body, 'base64');
+    const result = validateReviewImageBuffer(imageBuffer, declaredMime);
+    if (!result.valid) {
+      return res.status(400).json({
+        success: false,
+        error: result.error || 'تعذر التحقق من سلامة الصورة على الخادم.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      detectedMime: result.detectedMime,
+      width: result.width,
+      height: result.height,
+      sha256: result.sha256,
+      byteLength: result.byteLength
+    });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    console.error('[POST /api/reviews/verify-image] error:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر إتمام فحص الصورة على الخادم.'
+    });
+  }
+});
+
+app.post('/api/reviews/verify-staging-image', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.'
+      });
+    }
+
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      return res.status(403).json({
+        success: false,
+        error: 'هذا الحساب لا يملك صلاحيات اعتماد صور التقييمات.'
+      });
+    }
+
+    const stagingUrl = typeof req.body?.stagingUrl === 'string' ? req.body.stagingUrl.trim() : '';
+    const expectedAuthorUid =
+      typeof req.body?.expectedAuthorUid === 'string' ? req.body.expectedAuthorUid.trim() : '';
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(expectedAuthorUid)) {
+      return res.status(400).json({
+        success: false,
+        error: 'معرّف صاحب التقييم غير صالح.'
+      });
+    }
+
+    const bucket = firebaseConfig.storageBucket;
+    if (!bucket) {
+      return res.status(503).json({
+        success: false,
+        error: 'إعدادات Firebase Storage غير مكتملة على الخادم.'
+      });
+    }
+
+    const requiredPrefix = `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/reviewUploads%2F${encodeURIComponent(expectedAuthorUid)}%2F`;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(stagingUrl);
+    } catch {
+      return res.status(400).json({ success: false, error: 'رابط الصورة المؤقتة غير صالح.' });
+    }
+
+    if (
+      parsedUrl.origin !== 'https://firebasestorage.googleapis.com' ||
+      !stagingUrl.startsWith(requiredPrefix) ||
+      stagingUrl.includes('..')
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'مسار الصورة المؤقتة لا يطابق منطقة الحجر الآمنة الخاصة بالعميل.'
+      });
+    }
+
+    const fetchHeaders: Record<string, string> = {};
+    if (!parsedUrl.searchParams.has('token')) {
+      fetchHeaders.Authorization = `Firebase ${token}`;
+    }
+
+    const storageRes = await fetch(parsedUrl.toString(), {
+      headers: fetchHeaders,
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (!storageRes.ok) {
+      return res.status(400).json({
+        success: false,
+        error: `تعذر جلب صورة التقييم من منطقة الفحص الخاصة (${storageRes.status}).`
+      });
+    }
+
+    const contentLengthHeader = Number(storageRes.headers.get('content-length') || 0);
+    if (contentLengthHeader > MAX_SERVER_REVIEW_IMAGE_BYTES) {
+      return res.status(400).json({
+        success: false,
+        error: 'حجم الصورة في منطقة الفحص يتجاوز الحد الأقصى المسموح به (5 ميجابايت).'
+      });
+    }
+
+    const arrayBuf = await storageRes.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const contentTypeHeader = storageRes.headers.get('content-type') || undefined;
+    const validation = validateReviewImageBuffer(buffer, contentTypeHeader);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: validation.error || 'فشل فحص ملف الصورة قبل النشر.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      detectedMime: validation.detectedMime,
+      width: validation.width,
+      height: validation.height,
+      sha256: validation.sha256,
+      byteLength: validation.byteLength,
+      verifiedBase64: buffer.toString('base64')
+    });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    if (error instanceof UpstreamServiceError) {
+      return res.status(503).json({ success: false, error: error.message });
+    }
+    console.error('[POST /api/reviews/verify-staging-image] error:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر فحص الصورة المؤقتة على الخادم.'
+    });
+  }
+});
+
+app.post('/api/reviews/verify-purchase', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        error: 'يرجى تسجيل الدخول بحسابك أولاً للتحقق من سجل الشراء.'
+      });
+    }
+
+    const decoded = await verifyFirebaseIdToken(token);
+    const requestedReviewerUid =
+      typeof req.body?.reviewerUid === 'string' ? req.body.reviewerUid.trim() : '';
+    const targetUid = requestedReviewerUid || decoded.uid;
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid) || !/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'بيانات المستخدم أو المنتج غير صالحة.'
+      });
+    }
+
+    if (targetUid !== decoded.uid) {
+      const staffAuth = await verifyStaffAuthorization(token);
+      if (!staffAuth.authorized) {
+        return res.status(403).json({
+          success: false,
+          error: 'غير مصرح لك بالتحقق من مشتريات مستخدم آخر.'
+        });
+      }
+    }
+
+    const result = await verifyReviewerCompletedProductPurchase(token, targetUid, productId);
+    return res.status(200).json({
+      success: true,
+      verified: result.verified,
+      verifiedOrderId: result.verifiedOrderId || null,
+      missingItemProductIds: result.missingItemProductIds,
+      computedItemProductIds: result.computedItemProductIds
+    });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    if (error instanceof UpstreamServiceError) {
+      return res.status(503).json({ success: false, error: error.message });
+    }
+    console.error('[POST /api/reviews/verify-purchase] error:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر التحقق من سجل الشراء الموثّق.'
+    });
+  }
+});
+
+function getConfiguredStorageServiceAccount(): { client_email: string; private_key: string } | null {
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.client_email === 'string' &&
+      parsed.client_email &&
+      typeof parsed?.private_key === 'string' &&
+      parsed.private_key
+    ) {
+      return {
+        client_email: parsed.client_email,
+        private_key: parsed.private_key
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function getGoogleCloudStorageAccessToken(sa: {
+  client_email: string;
+  private_key: string;
+}): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claimSet = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/devstorage.read_write',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600
+    })
+  ).toString('base64url');
+  const unsigned = `${header}.${claimSet}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsigned);
+  signer.end();
+  const signature = signer.sign(sa.private_key).toString('base64url');
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: `${unsigned}.${signature}`
+    }).toString(),
+    signal: AbortSignal.timeout(8000)
+  });
+
+  if (!tokenRes.ok) {
+    throw new UpstreamServiceError(`فشل مصادقة حساب الخدمة لـ Storage (${tokenRes.status}).`);
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    throw new UpstreamServiceError('لم يتم استلام رمز وصول لحساب الخدمة.');
+  }
+  return tokenJson.access_token;
+}
+
+app.post('/api/reviews/promote-image', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.' });
+    }
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      return res.status(403).json({ success: false, error: 'هذا الحساب لا يملك صلاحيات اعتماد صور التقييمات.' });
+    }
+
+    const sa = getConfiguredStorageServiceAccount();
+    if (!sa) {
+      return res.status(501).json({
+        success: false,
+        code: 'STORAGE_SERVICE_ACCOUNT_UNCONFIGURED',
+        error: 'بوابة الرفع الخادمية غير مفعلة حالياً (FIREBASE_SERVICE_ACCOUNT_JSON غير مضبوط).'
+      });
+    }
+
+    const bucket = firebaseConfig.storageBucket;
+    if (!bucket) {
+      return res.status(503).json({ success: false, error: 'إعدادات Firebase Storage غير مكتملة على الخادم.' });
+    }
+
+    const publicPath = typeof req.body?.publicPath === 'string' ? req.body.publicPath.trim() : '';
+    const base64Data = typeof req.body?.base64Data === 'string' ? req.body.base64Data.trim() : '';
+    const declaredMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : undefined;
+
+    if (!/^publicReviews\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9_-]{8,128}\.(jpg|png|webp)$/.test(publicPath)) {
+      return res.status(400).json({ success: false, error: 'مسار نشر الصورة العام غير صالح.' });
+    }
+
+    const cleanBase64 = base64Data.includes(',') ? base64Data.split(',').pop() || '' : base64Data;
+    if (!cleanBase64 || !/^[A-Za-z0-9+/=\s]+$/.test(cleanBase64)) {
+      return res.status(400).json({ success: false, error: 'بيانات الصورة غير صالحة.' });
+    }
+
+    const imageBuffer = Buffer.from(cleanBase64, 'base64');
+    const validation = validateReviewImageBuffer(imageBuffer, declaredMime);
+    if (!validation.valid || !validation.detectedMime) {
+      return res.status(400).json({ success: false, error: validation.error || 'ملف الصورة غير صالح.' });
+    }
+
+    const accessToken = await getGoogleCloudStorageAccessToken(sa);
+    const downloadToken = crypto.randomUUID();
+    const uploadUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?uploadType=media&name=${encodeURIComponent(publicPath)}`;
+
+    const uploadRes = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': validation.detectedMime,
+        'X-Goog-Meta-firebaseStorageDownloadTokens': downloadToken
+      },
+      body: new Uint8Array(imageBuffer),
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (!uploadRes.ok) {
+      const errTxt = await uploadRes.text().catch(() => '');
+      return res.status(502).json({
+        success: false,
+        error: `تعذر رفع الصورة المعتمدة عبر الخادم (${uploadRes.status}): ${errTxt.slice(0, 180)}`
+      });
+    }
+
+    const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(publicPath)}?alt=media&token=${encodeURIComponent(downloadToken)}`;
+    return res.status(200).json({
+      success: true,
+      publicUrl,
+      objectPath: publicPath
+    });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    if (error instanceof UpstreamServiceError) {
+      return res.status(503).json({ success: false, error: error.message });
+    }
+    console.error('[POST /api/reviews/promote-image] error:', error?.message || error);
+    return res.status(500).json({ success: false, error: 'تعذر نشر صورة التقييم عبر الخادم.' });
+  }
+});
+
+app.post('/api/reviews/delete-storage-objects', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.' });
+    }
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      return res.status(403).json({ success: false, error: 'هذا الحساب لا يملك صلاحيات حذف صور التقييمات.' });
+    }
+
+    const sa = getConfiguredStorageServiceAccount();
+    if (!sa) {
+      return res.status(501).json({
+        success: false,
+        code: 'STORAGE_SERVICE_ACCOUNT_UNCONFIGURED',
+        error: 'بوابة الحذف الخادمية غير مفعلة حالياً.'
+      });
+    }
+
+    const bucket = firebaseConfig.storageBucket;
+    if (!bucket) {
+      return res.status(503).json({ success: false, error: 'إعدادات Firebase Storage غير مكتملة على الخادم.' });
+    }
+
+    const paths = Array.isArray(req.body?.paths)
+      ? req.body.paths
+          .filter((p: unknown): p is string => typeof p === 'string')
+          .map((p: string) => p.trim())
+          .filter(
+            (p: string) =>
+              (p.startsWith('reviewUploads/') || p.startsWith('publicReviews/')) &&
+              !p.includes('..')
+          )
+          .slice(0, 12)
+      : [];
+
+    if (paths.length === 0) {
+      return res.status(200).json({ success: true, deleted: 0 });
+    }
+
+    const accessToken = await getGoogleCloudStorageAccessToken(sa);
+    let deleted = 0;
+    for (const objPath of paths) {
+      const delUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(objPath)}`;
+      const delRes = await fetch(delUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (delRes.ok || delRes.status === 404) {
+        deleted += 1;
+      }
+    }
+
+    return res.status(200).json({ success: true, deleted });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    if (error instanceof UpstreamServiceError) {
+      return res.status(503).json({ success: false, error: error.message });
+    }
+    console.error('[POST /api/reviews/delete-storage-objects] error:', error?.message || error);
+    return res.status(500).json({ success: false, error: 'تعذر حذف كائنات التخزين عبر الخادم.' });
+  }
+});
+
 // Trusted Server-Side Order Creation & Atomic Inventory / Package Deduction
 app.post('/api/orders/create', async (req, res) => {
   try {
@@ -526,11 +975,12 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    // 4. Fetch store settings for authoritative fee calculation (minOrderAmount default = 20 SAR)
+    // 4. Fetch store settings for authoritative fee & discount schedule resolution (minOrderAmount default = 20 SAR)
     let minOrderAmount = 20;
     let freeDeliveryThreshold = 300;
     let deliveryFeeDefault = 20;
     let storeCities: any[] = [];
+    let productDiscountsMap: Record<string, any> = {};
 
     const serverDb = getServerFirestore();
 
@@ -542,6 +992,9 @@ app.post('/api/orders/create', async (req, res) => {
         if (typeof sData.freeDeliveryThreshold === 'number') freeDeliveryThreshold = sData.freeDeliveryThreshold;
         if (typeof sData.deliveryFeeDefault === 'number') deliveryFeeDefault = sData.deliveryFeeDefault;
         if (Array.isArray(sData.cities)) storeCities = sData.cities;
+        if (sData.productDiscounts && typeof sData.productDiscounts === 'object') {
+          productDiscountsMap = sData.productDiscounts;
+        }
       }
     } catch {
       // Use defaults if settings fetch fails
@@ -647,10 +1100,14 @@ app.post('/api/orders/create', async (req, res) => {
         if (!prodSnap.exists()) {
           throw new Error(`المنتج "${prodId}" لم يعد متاحاً في المتجر.`);
         }
-        const prodData = prodSnap.data();
-        if (prodData.isActive === false) {
-          throw new Error(`عذراً، المنتج "${prodData.name}" مخفي أو غير متاح حالياً.`);
+        const rawProdData = prodSnap.data();
+        if (rawProdData.isActive === false) {
+          throw new Error(`عذراً، المنتج "${rawProdData.name}" مخفي أو غير متاح حالياً.`);
         }
+        const prodData = mergeProductDiscountSchedule(
+          { ...rawProdData, id: prodId } as any,
+          productDiscountsMap
+        );
         productMap.set(prodId, { ref: prodRef, data: prodData });
       }
 
@@ -765,10 +1222,8 @@ app.post('/api/orders/create', async (req, res) => {
 
           addDemand(item.productId, qty, verifiedColor?.id);
 
-          const basePrice =
-            typeof prodData.salePrice === 'number' && prodData.salePrice > 0
-              ? prodData.salePrice
-              : prodData.price;
+          const resolvedDiscount = resolveProductDiscount(prodData);
+          const basePrice = resolvedDiscount.currentPrice;
 
           // Authoritative size priceDelta
           let verifiedSize = null;
@@ -808,9 +1263,13 @@ app.post('/api/orders/create', async (req, res) => {
             }
           }
 
-          const verifiedUnitPrice = basePrice + sizeDelta + addonsDelta;
-          const itemTotal = verifiedUnitPrice * qty;
-          verifiedSubtotal += itemTotal;
+          const verifiedUnitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+          const verifiedOriginalPrice =
+            resolvedDiscount.originalPrice !== null
+              ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+              : undefined;
+          const itemTotal = roundCurrency(verifiedUnitPrice * qty);
+          verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
 
           verifiedItems.push({
             itemType: 'product',
@@ -819,6 +1278,7 @@ app.post('/api/orders/create', async (req, res) => {
             image: prodData.image || '',
             quantity: qty,
             unitPrice: verifiedUnitPrice,
+            ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
             itemTotal,
             selectedSize: verifiedSize,
             ...(verifiedColor ? { selectedColor: verifiedColor } : {}),
@@ -931,6 +1391,10 @@ app.post('/api/orders/create', async (req, res) => {
         });
       }
 
+      const itemProductIds = Array.from(
+        new Set([...Array.from(directProductIds), ...Array.from(uniquePackageIds)])
+      ).slice(0, 200);
+
       const finalOrder = {
         id: orderId,
         orderNumber,
@@ -950,6 +1414,7 @@ app.post('/api/orders/create', async (req, res) => {
         giftSenderName: payload.giftSenderName || '',
         surpriseRecipient: Boolean(payload.surpriseRecipient),
         items: verifiedItems,
+        itemProductIds,
         subtotal: verifiedSubtotal,
         deliveryFee: verifiedDeliveryFee,
         discountAmount: verifiedDiscount,

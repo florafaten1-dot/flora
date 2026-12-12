@@ -91,16 +91,44 @@ export interface ProductColor {
   isActive?: boolean;
 }
 
+export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+
 export interface ProductReview {
   id: string;
   productId: string;
-  userId?: string;
+  userId: string;
   userName: string;
-  userEmail?: string;
   rating: number; // 1 to 5
   comment: string;
-  createdAt: string;
+  /** Public approved image URLs stored under /publicReviews/ ONLY after staff moderation */
+  images?: string[];
+  /** Private staging image URLs stored under /reviewUploads/{userId}/ while review is pending */
+  stagingImages?: string[];
+  status?: ReviewStatus;
   verifiedPurchase?: boolean;
+  verifiedOrderId?: string;
+  clientSubmissionKey?: string;
+  lastAuditLogId?: string;
+  moderatedBy?: string;
+  moderatedByName?: string;
+  moderatedAt?: string;
+  moderationNote?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ReviewAuditLog {
+  id: string;
+  reviewId: string;
+  productId: string;
+  productName?: string;
+  action: 'approved' | 'rejected' | 'deleted';
+  reviewRating?: number;
+  reviewerName?: string;
+  reason?: string;
+  moderatorUid: string;
+  moderatorName: string;
+  createdAt: string;
 }
 
 export type DefaultOccasionType =
@@ -130,6 +158,15 @@ export interface OccasionInfo {
   updatedAt?: string;
 }
 
+export interface ProductDiscountConfig {
+  discountEnabled: boolean;
+  salePrice?: number;
+  discountStartDate?: string;
+  discountEndDate?: string;
+  discountNoEndDate?: boolean;
+  updatedAt?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -137,6 +174,10 @@ export interface Product {
   description: string;
   price: number;
   salePrice?: number;
+  discountEnabled?: boolean;
+  discountStartDate?: string;
+  discountEndDate?: string;
+  discountNoEndDate?: boolean;
   category: string;
   categoryName?: string;
   image: string;
@@ -256,6 +297,7 @@ export interface Order {
   giftSenderName?: string;
   surpriseRecipient?: boolean;
   items: OrderItem[];
+  itemProductIds?: string[];
   subtotal: number;
   deliveryFee: number;
   discountAmount: number;
@@ -336,6 +378,7 @@ export interface StoreSettings {
   filterSettings?: FilterSettings;
   bottomNavSettings?: BottomNavSettings;
   supportSettings?: SupportSettings;
+  productDiscounts?: Record<string, ProductDiscountConfig>;
   cities: CityOption[];
   updatedAt: string;
 }
@@ -540,5 +583,6 @@ export interface CartItem {
   selectedAddons: ProductAddon[];
   giftCardMessage?: string;
   unitPrice: number;
+  originalUnitPrice?: number;
   totalPrice: number;
 }

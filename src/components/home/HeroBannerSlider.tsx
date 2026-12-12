@@ -31,6 +31,14 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
 
   const totalBanners = activeBanners.length;
 
+  useEffect(() => {
+    if (totalBanners === 0) {
+      if (currentIndex !== 0) setCurrentIndex(0);
+    } else if (currentIndex >= totalBanners) {
+      setCurrentIndex(totalBanners - 1);
+    }
+  }, [currentIndex, totalBanners]);
+
   // Check prefers-reduced-motion
   useEffect(() => {
     if (typeof window !== 'undefined' && window.matchMedia) {

@@ -4,6 +4,10 @@ import { firebaseServerConfig as firebaseConfig } from './firebaseServerConfig.j
 import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData.js';
 import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate.js';
 import {
+  mergeProductDiscountSchedule,
+  resolveProductDiscount
+} from './discountUtils.js';
+import {
   DirectItemRouteMatch,
   getPermanentPackageUrl,
   getPermanentProductUrl,
@@ -59,7 +63,10 @@ export async function resolveItemOpenGraphMeta(params: {
     try {
       const snap = await getDoc(doc(db, 'products', match.id));
       if (snap.exists()) {
-        const product = { ...(snap.data() as Product), id: snap.id };
+        const product = mergeProductDiscountSchedule(
+          { ...(snap.data() as Product), id: snap.id },
+          settings.productDiscounts
+        );
         if (product.isActive !== false) {
           const { currentPrice } = resolveCurrentProductPrice(product);
           const shortDesc = truncateDescription(
@@ -425,6 +432,98 @@ export async function verifyCustomerOrderOwnership(
         (o.id && o.id.toLowerCase() === normalized)
     ) || null
   );
+}
+
+export async function verifyReviewerCompletedProductPurchase(
+  authIdToken: string,
+  reviewerUid: string,
+  productId: string
+): Promise<{
+  verified: boolean;
+  verifiedOrderId?: string;
+  missingItemProductIds?: boolean;
+  computedItemProductIds?: string[];
+}> {
+  if (!authIdToken || !reviewerUid || !productId) {
+    return { verified: false };
+  }
+
+  const url = `${firestoreRestBaseUrl()}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authIdToken}`
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'userId' },
+            op: 'EQUAL',
+            value: { stringValue: reviewerUid }
+          }
+        }
+      }
+    }),
+    signal: AbortSignal.timeout(8000)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`فشل التحقق من سجل الطلبات في Firestore (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const rows = (await res.json()) as Array<{ document?: { name?: string; fields?: Record<string, any> } }>;
+  const ordersList: Order[] = [];
+  for (const row of rows) {
+    if (row.document) {
+      ordersList.push(fromFirestoreDoc(row.document) as Order);
+    }
+  }
+  ordersList.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+  for (const ord of ordersList) {
+    if (ord.userId !== reviewerUid || ord.status !== 'completed') continue;
+    const items = Array.isArray(ord.items) ? ord.items : [];
+    const matched = items.some((item) => {
+      if (item.productId === productId) return true;
+      if (Array.isArray(item.packageContentsSnapshot)) {
+        return item.packageContentsSnapshot.some((comp) => comp.productId === productId);
+      }
+      return false;
+    });
+    if (matched && ord.id) {
+      const existingProductIds = Array.isArray(ord.itemProductIds)
+        ? ord.itemProductIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      const hasProductIdIndexed = existingProductIds.includes(productId);
+      if (hasProductIdIndexed) {
+        return { verified: true, verifiedOrderId: ord.id, missingItemProductIds: false };
+      }
+
+      const idSet = new Set<string>(existingProductIds);
+      for (const item of items) {
+        if (typeof item.productId === 'string' && item.productId) idSet.add(item.productId);
+        if (typeof item.packageId === 'string' && item.packageId) idSet.add(item.packageId);
+        if (Array.isArray(item.packageContentsSnapshot)) {
+          for (const comp of item.packageContentsSnapshot) {
+            if (typeof comp.productId === 'string' && comp.productId) idSet.add(comp.productId);
+          }
+        }
+      }
+
+      return {
+        verified: true,
+        verifiedOrderId: ord.id,
+        missingItemProductIds: true,
+        computedItemProductIds: Array.from(idSet).slice(0, 200)
+      };
+    }
+  }
+
+  return { verified: false };
 }
 
 // ==========================================
@@ -795,33 +894,41 @@ export async function handleSupportChat(params: {
     verifiedOrders = await fetchVerifiedCustomerOrders(authUser.idToken, authUser.uid);
   }
 
+  const hydratedProducts = catalog.products.map((p) =>
+    mergeProductDiscountSchedule(p, settings.productDiscounts)
+  );
+
   const productNameById = new Map<string, string>();
-  catalog.products.forEach((p) => productNameById.set(p.id, p.name));
+  hydratedProducts.forEach((p) => productNameById.set(p.id, p.name));
 
   const occasionNameById = new Map<string, string>();
   catalog.occasions.forEach((o) => occasionNameById.set(o.id, `${o.name} (${o.nameEn})`));
 
-  const compactProducts = catalog.products.map((p) => ({
-    id: p.id,
-    name: p.name,
-    nameEn: p.nameEn || '',
-    category: p.categoryName || p.category,
-    flowerType: p.flowerType,
-    price: p.price,
-    salePrice: p.salePrice || null,
-    effectivePrice: p.salePrice && p.salePrice > 0 ? p.salePrice : p.price,
-    stock: p.stock,
-    inStock: p.stock > 0,
-    occasions: (p.occasions || []).map((oid) => occasionNameById.get(oid) || oid),
-    colors: (p.colors || [])
-      .filter((c) => c.isActive !== false)
-      .map((c) => ({ name: c.name, nameEn: c.nameEn || '', stock: c.stock })),
-    sizes: (p.sizes || []).map((s) => ({ name: s.name, priceDelta: s.priceDelta })),
-    addons: (p.addons || []).map((a) => ({ name: a.name, price: a.price })),
-    hasImages: Boolean(p.image || (p.images && p.images.length > 0)),
-    imagesCount: (p.image ? 1 : 0) + (p.images?.length || 0),
-    description: (p.description || '').slice(0, 260)
-  }));
+  const compactProducts = hydratedProducts.map((p) => {
+    const discount = resolveProductDiscount(p);
+    return {
+      id: p.id,
+      name: p.name,
+      nameEn: p.nameEn || '',
+      category: p.categoryName || p.category,
+      flowerType: p.flowerType,
+      price: p.price,
+      salePrice: discount.hasDiscount ? discount.currentPrice : null,
+      discountPercent: discount.hasDiscount ? discount.discountPercent : 0,
+      effectivePrice: discount.currentPrice,
+      stock: p.stock,
+      inStock: p.stock > 0,
+      occasions: (p.occasions || []).map((oid) => occasionNameById.get(oid) || oid),
+      colors: (p.colors || [])
+        .filter((c) => c.isActive !== false)
+        .map((c) => ({ name: c.name, nameEn: c.nameEn || '', stock: c.stock })),
+      sizes: (p.sizes || []).map((s) => ({ name: s.name, priceDelta: s.priceDelta })),
+      addons: (p.addons || []).map((a) => ({ name: a.name, price: a.price })),
+      hasImages: Boolean(p.image || (p.images && p.images.length > 0)),
+      imagesCount: (p.image ? 1 : 0) + (p.images?.length || 0),
+      description: (p.description || '').slice(0, 260)
+    };
+  });
 
   const compactPackages = catalog.packages.map((pkg) => ({
     id: pkg.id,
@@ -1068,7 +1175,7 @@ ${JSON.stringify(storeContext)}
     };
   }
 
-  const prodMap = new Map(catalog.products.map((p) => [p.id, p]));
+  const prodMap = new Map(hydratedProducts.map((p) => [p.id, p]));
   const pkgMap = new Map(catalog.packages.map((pkg) => [pkg.id, pkg]));
   const ownedOrderNums = new Set(verifiedOrders.map((o) => o.orderNumber));
 
@@ -1077,12 +1184,13 @@ ${JSON.stringify(storeContext)}
     .slice(0, 4)
     .map((id) => {
       const p = prodMap.get(id)!;
+      const discount = resolveProductDiscount(p);
       return {
         id: p.id,
         name: p.name,
         nameEn: p.nameEn,
         price: p.price,
-        salePrice: p.salePrice,
+        salePrice: discount.hasDiscount ? discount.currentPrice : undefined,
         image: p.image || '',
         stock: p.stock
       };

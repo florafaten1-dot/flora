@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Search, X, Gift, ShoppingBag, ArrowUpRight } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { resolveProductDiscount } from '../../lib/discountUtils';
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -237,41 +238,58 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                     </button>
                   ))}
 
-                  {searchProductResults.map((prod) => (
-                    <button
-                      key={`search-prod-${prod.id}`}
-                      type="button"
-                      onClick={() => {
-                        onSelectProduct(prod.id);
-                        onClose();
-                        setSearchQuery('');
-                      }}
-                      className="w-full p-3 hover:bg-[#FFF4F7] flex items-center gap-3 text-start transition cursor-pointer"
-                    >
-                      {prod.image ? (
-                        <img
-                          src={prod.image}
-                          alt={prod.name}
-                          className="w-12 h-12 rounded-xl object-cover border border-[#F8DDE6] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-xl bg-[#FFF0F4] border border-[#F8DDE6] flex items-center justify-center shrink-0">
-                          <ShoppingBag className="w-5 h-5 text-[#AD647D]" />
+                  {searchProductResults.map((prod) => {
+                    const disc = resolveProductDiscount(prod);
+                    return (
+                      <button
+                        key={`search-prod-${prod.id}`}
+                        type="button"
+                        onClick={() => {
+                          onSelectProduct(prod.id);
+                          onClose();
+                          setSearchQuery('');
+                        }}
+                        className="w-full p-3 hover:bg-[#FFF4F7] flex items-center gap-3 text-start transition cursor-pointer"
+                      >
+                        {prod.image ? (
+                          <img
+                            src={prod.image}
+                            alt={prod.name}
+                            className="w-12 h-12 rounded-xl object-cover border border-[#F8DDE6] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#FFF0F4] border border-[#F8DDE6] flex items-center justify-center shrink-0">
+                            <ShoppingBag className="w-5 h-5 text-[#AD647D]" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-[#2D141E] truncate">
+                              {isEn && prod.nameEn ? prod.nameEn : prod.name}
+                            </span>
+                            {disc.hasDiscount && (
+                              <span className="text-[9px] font-black bg-[#A63A50] text-white px-1.5 py-0.5 rounded-full shrink-0">
+                                {isEn ? `-${disc.discountPercent}%` : `خصم ${disc.discountPercent}%`}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-[#AD647D] truncate block">
+                            {prod.categoryName}
+                          </span>
                         </div>
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-[#2D141E] truncate">
-                          {isEn && prod.nameEn ? prod.nameEn : prod.name}
+                        <div className="text-end shrink-0 tabular-nums">
+                          <div className="font-bold text-xs text-[#AD647D]">
+                            {disc.currentPrice} {isEn ? 'SAR' : 'ر.س'}
+                          </div>
+                          {disc.hasDiscount && disc.originalPrice !== null && (
+                            <div className="text-[10px] text-gray-400 line-through">
+                              {disc.originalPrice} {isEn ? 'SAR' : 'ر.س'}
+                            </div>
+                          )}
                         </div>
-                        <span className="text-[11px] text-[#AD647D] truncate block">
-                          {prod.categoryName}
-                        </span>
-                      </div>
-                      <div className="font-bold text-xs text-[#AD647D] shrink-0 tabular-nums">
-                        {prod.salePrice ? prod.salePrice : prod.price} {isEn ? 'SAR' : 'ر.س'}
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="p-6 text-center text-xs text-gray-500 bg-[#FFF9FA] rounded-2xl border border-[#F8DDE6]">

@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { Heart, ShoppingBag, Eye, Star, Sparkles, Flame, Scale, Share2 } from 'lucide-react';
 import { Product } from '../../types';
 import { useStore } from '../../context/StoreContext';
-import { resolveCurrentProductPrice } from '../../lib/shareLinks';
+import { resolveProductDiscount } from '../../lib/discountUtils';
+import { computeApprovedProductReviewStats } from '../../lib/reviewUtils';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface ProductCardProps {
@@ -11,15 +12,23 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails }) => {
-  const { isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare } = useStore();
+  const { reviews, isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare } = useStore();
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
   const inWishlist = isInWishlist(product.id);
   const inCompare = isInCompare(product.id);
 
-  const { currentPrice, hasDiscount } = resolveCurrentProductPrice(product);
-  const discountPercent = hasDiscount
-    ? Math.round(((product.price - currentPrice) / product.price) * 100)
-    : 0;
+  const reviewStats = computeApprovedProductReviewStats(reviews, product.id);
+  const displayCount = reviewStats.totalCount > 0 ? reviewStats.totalCount : (product.reviewsCount || 0);
+  const displayRating = reviewStats.totalCount > 0
+    ? reviewStats.averageRating
+    : (displayCount > 0 ? Number(product.rating || 0) : 0);
+
+  const {
+    currentPrice,
+    originalPrice,
+    hasDiscount,
+    discountPercent
+  } = resolveProductDiscount(product);
 
   return (
     <div 
@@ -55,7 +64,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
 
         {/* Floating Badges - Top Right */}
         <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 flex flex-col gap-1.5 z-10 items-end">
-          {product.salePrice && (
+          {hasDiscount && (
             <span className="bg-[#A63A50] text-white text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-full shadow-md tracking-tight flex items-center gap-0.5">
               <span>خصم {discountPercent}%</span>
             </span>
@@ -162,14 +171,20 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
             <span className="text-[#C9A46A] font-bold text-[10px] sm:text-[11px] tracking-wide">
               {product.categoryName || 'فلورا فاتن'}
             </span>
-            <div className="flex items-center gap-1 bg-[#FFF9FA] px-1.5 sm:px-2 py-0.5 rounded-full border border-[#F8DDE6]">
-              <Star className="w-3 h-3 fill-[#C9A46A] text-[#C9A46A]" />
-              <span className="font-extrabold text-[10px] sm:text-[11px] text-[#2D141E]">
-                {product.rating ? Number(product.rating).toFixed(1) : '5.0'}
-              </span>
-              <span className="text-[9px] sm:text-[10px] text-[#5D2B3D]/60 font-medium">
-                ({product.reviewsCount ?? 0})
-              </span>
+            <div className="flex items-center gap-1 text-[#2D141E]">
+              <Star className={`w-3 h-3 ${displayCount > 0 ? 'fill-[#C9A46A] text-[#C9A46A]' : 'text-[#C9A46A]/60'}`} />
+              {displayCount > 0 ? (
+                <>
+                  <span className="font-extrabold text-[10px] sm:text-[11px] tabular-nums">
+                    {displayRating.toFixed(1)}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] text-[#5D2B3D]/60 font-medium tabular-nums">
+                    ({displayCount})
+                  </span>
+                </>
+              ) : (
+                <span className="text-[10px] text-[#5D2B3D]/65 font-semibold">جديد</span>
+              )}
             </div>
           </div>
 
@@ -208,9 +223,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                 ر.س
               </span>
 
-              {product.salePrice && (
+              {hasDiscount && originalPrice !== null && (
                 <span className="text-[10px] sm:text-xs text-gray-400 line-through mr-1">
-                  {product.price}
+                  {originalPrice} ر.س
                 </span>
               )}
             </div>

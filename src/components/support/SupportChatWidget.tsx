@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { SupportIssueType, SupportTicket } from '../../types';
+import { formatCurrencyAmount, resolveProductDiscount } from '../../lib/discountUtils';
 
 interface SupportChatWidgetProps {
   onOpenProductById: (productId: string) => void;
@@ -585,48 +586,61 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         {/* Recommended Real Products */}
                         {msg.recommendedProducts && msg.recommendedProducts.length > 0 && (
                           <div className="w-full grid grid-cols-1 gap-2 max-w-[92%]">
-                            {msg.recommendedProducts.map((prod) => (
-                              <button
-                                key={prod.id}
-                                type="button"
-                                onClick={() => onOpenProductById(prod.id)}
-                                className="flex items-center gap-3 p-2.5 bg-white hover:bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl text-start transition shadow-2xs cursor-pointer group"
-                              >
-                                <div className="w-12 h-12 rounded-xl overflow-hidden bg-gradient-to-br from-[#FFF0F4] to-[#F8DDE6] flex items-center justify-center shrink-0">
-                                  {prod.image ? (
-                                    <img
-                                      src={prod.image}
-                                      alt={prod.name}
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <ShoppingBag className="w-5 h-5 text-[#AD647D]" />
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="text-xs font-bold text-[#2D141E] truncate group-hover:text-[#AD647D] transition">
-                                    {isEn && prod.nameEn ? prod.nameEn : prod.name}
+                            {msg.recommendedProducts.map((prod) => {
+                              const disc = resolveProductDiscount(prod);
+                              return (
+                                <button
+                                  key={prod.id}
+                                  type="button"
+                                  onClick={() => onOpenProductById(prod.id)}
+                                  className="flex items-center gap-3 p-2.5 bg-white hover:bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl text-start transition shadow-2xs cursor-pointer group"
+                                >
+                                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-gradient-to-br from-[#FFF0F4] to-[#F8DDE6] flex items-center justify-center shrink-0">
+                                    {prod.image ? (
+                                      <img
+                                        src={prod.image}
+                                        alt={prod.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <ShoppingBag className="w-5 h-5 text-[#AD647D]" />
+                                    )}
                                   </div>
-                                  <div className="flex items-center gap-2 mt-0.5 text-[11px] tabular-nums">
-                                    <span className="font-black text-[#AD647D]">
-                                      {prod.salePrice && prod.salePrice > 0 ? prod.salePrice : prod.price}{' '}
-                                      {isEn ? 'SAR' : 'ر.س'}
-                                    </span>
-                                    <span className="text-[10px] text-gray-400">
-                                      {prod.stock > 0
-                                        ? isEn
-                                          ? 'In stock'
-                                          : 'متوفر'
-                                        : isEn
-                                          ? 'Out of stock'
-                                          : 'نفد'}
-                                    </span>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-xs font-bold text-[#2D141E] truncate group-hover:text-[#AD647D] transition">
+                                      {isEn && prod.nameEn ? prod.nameEn : prod.name}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px] tabular-nums">
+                                      <span className="font-black text-[#AD647D]">
+                                        {formatCurrencyAmount(disc.currentPrice)}{' '}
+                                        {isEn ? 'SAR' : 'ر.س'}
+                                      </span>
+                                      {disc.hasDiscount && disc.originalPrice !== null && (
+                                        <>
+                                          <span className="text-[10px] text-gray-400 line-through">
+                                            {formatCurrencyAmount(disc.originalPrice)} {isEn ? 'SAR' : 'ر.س'}
+                                          </span>
+                                          <span className="text-[9px] font-bold bg-[#AD647D] text-white px-1.5 py-0.5 rounded-full">
+                                            -{disc.discountPercent}%
+                                          </span>
+                                        </>
+                                      )}
+                                      <span className="text-[10px] text-gray-400">
+                                        {prod.stock > 0
+                                          ? isEn
+                                            ? 'In stock'
+                                            : 'متوفر'
+                                          : isEn
+                                            ? 'Out of stock'
+                                            : 'نفد'}
+                                      </span>
+                                    </div>
                                   </div>
-                                </div>
-                                <ArrowUpRight className="w-4 h-4 text-[#C9A46A] shrink-0" />
-                              </button>
-                            ))}
+                                  <ArrowUpRight className="w-4 h-4 text-[#C9A46A] shrink-0" />
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 

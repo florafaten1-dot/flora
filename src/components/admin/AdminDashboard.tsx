@@ -52,7 +52,10 @@ import {
   QrCode,
   Globe,
   LogOut,
-  Store
+  Store,
+  Ban,
+  History,
+  Calendar
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
@@ -66,10 +69,28 @@ import {
   PayoutRequest, 
   UserProfile, 
   UserRole,
-  ProductReview
+  ProductReview,
+  ReviewStatus
 } from '../../types';
 import { INITIAL_SETTINGS, DEFAULT_ANNOUNCEMENT_SETTINGS } from '../../lib/initialData';
 import { resolveCurrentProductPrice } from '../../lib/shareLinks';
+import {
+  calculateDiscountPercent,
+  formatCurrencyAmount,
+  resolveProductDiscount,
+  validateProductDiscountInput
+} from '../../lib/discountUtils';
+import {
+  computeApprovedProductReviewStats,
+  getNormalizedReviewStatus,
+  getRatingDescriptionAr,
+  isReviewApproved
+} from '../../lib/reviewUtils';
+import {
+  DEFAULT_MAX_IMAGE_BYTES,
+  StoreMediaUploadResult,
+  validateAdminImageFile
+} from '../../lib/mediaUpload';
 import { AnnouncementSettingsManager } from './AnnouncementSettingsManager';
 import { BannerManager } from './BannerManager';
 import { PackagesManager } from './PackagesManager';
@@ -78,6 +99,7 @@ import { BottomNavManager } from './BottomNavManager';
 import { SupportManager } from './SupportManager';
 import { AdminShareQrSection } from './AdminShareQrSection';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
+import { ReviewImageLightbox } from '../products/ReviewImageLightbox';
 
 interface AdminDashboardProps {
   initialAdminTab?: string | null;
@@ -125,6 +147,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     updateAffiliate,
     processPayout,
     reviews,
+    reviewAuditLogs,
+    moderateProductReview,
     deleteProductReview,
     uploadProductImage,
     clearAllMockImages
@@ -149,14 +173,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Image Uploading & Mock Cleaning State
   const productFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const lastFailedProductImageFileRef = React.useRef<File | null>(null);
   const [isUploadingProductImage, setIsUploadingProductImage] = useState(false);
+  const [productImageProgress, setProductImageProgress] = useState<number | null>(null);
+  const [productImageError, setProductImageError] = useState<string | null>(null);
+  const [productImageNotice, setProductImageNotice] = useState<string | null>(null);
   const [isCleaningMockImages, setIsCleaningMockImages] = useState(false);
   const [cleaningResultMsg, setCleaningResultMsg] = useState<string | null>(null);
 
   // Reviews management state
   const [reviewSearchQuery, setReviewSearchQuery] = useState('');
   const [reviewRatingFilter, setReviewRatingFilter] = useState<number | 'all'>('all');
+  const [reviewStatusFilter, setReviewStatusFilter] = useState<'all' | ReviewStatus>('all');
+  const [reviewProductFilter, setReviewProductFilter] = useState<string>('all');
+  const [reviewModeratingId, setReviewModeratingId] = useState<string | null>(null);
   const [reviewDeletingId, setReviewDeletingId] = useState<string | null>(null);
+  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<string | null>(null);
+  const [deleteReviewReason, setDeleteReviewReason] = useState<string>('');
+  const [reviewActionFeedback, setReviewActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [showProductRatingsBreakdown, setShowProductRatingsBreakdown] = useState(true);
+  const [adminReviewLightbox, setAdminReviewLightbox] = useState<{
+    images: string[];
+    index: number;
+    reviewerName?: string;
+  } | null>(null);
+
+  const pendingReviewsCount = reviews.filter(
+    (r) => getNormalizedReviewStatus(r) === 'pending'
+  ).length;
+  const approvedReviewsList = reviews.filter(isReviewApproved);
+  const rejectedReviewsCount = reviews.filter(
+    (r) => getNormalizedReviewStatus(r) === 'rejected'
+  ).length;
+  const approvedStoreAverage =
+    approvedReviewsList.length > 0
+      ? (
+          approvedReviewsList.reduce((sum, r) => sum + (Number(r.rating) || 0), 0) /
+          approvedReviewsList.length
+        ).toFixed(1)
+      : '0.0';
   
   // Affiliates management state
   const [affiliatesSubTab, setAffiliatesSubTab] = useState<'active' | 'applications' | 'payouts'>('active');
@@ -189,6 +244,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Product modal & quick share
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [productModalError, setProductModalError] = useState<string | null>(null);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [adminShareTarget, setAdminShareTarget] = useState<ShareItemTarget | null>(null);
 
   // Coupon modal
@@ -198,9 +255,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Settings form
   const [settingsForm, setSettingsForm] = useState<StoreSettings>(settings);
   const [logoUploading, setLogoUploading] = useState(false);
+  const [logoUploadProgress, setLogoUploadProgress] = useState<number | null>(null);
   const [logoUploadError, setLogoUploadError] = useState<string | null>(null);
   const [logoUploadSuccess, setLogoUploadSuccess] = useState<string | null>(null);
+  const [logoUploadNotice, setLogoUploadNotice] = useState<string | null>(null);
   const logoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const lastFailedLogoFileRef = React.useRef<File | null>(null);
 
   // Delivery zones/districts management
   const [newDistrictName, setNewDistrictName] = useState('');
@@ -263,42 +323,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // Handle Logo File Upload to Firebase Storage
-  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Validate image type
-    if (!file.type.startsWith('image/')) {
-      setLogoUploadError('يرجى اختيار ملف صورة صالح (PNG, JPG, SVG, WebP)');
-      return;
-    }
-
-    // Validate size (max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      setLogoUploadError('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 5 ميجابايت');
-      return;
-    }
-
-    setLogoUploading(true);
+  const runLogoUpload = async (file: File) => {
     setLogoUploadError(null);
     setLogoUploadSuccess(null);
+    setLogoUploadNotice(null);
+
+    const validation = await validateAdminImageFile(file, DEFAULT_MAX_IMAGE_BYTES);
+    if (!validation.valid) {
+      lastFailedLogoFileRef.current = null;
+      setLogoUploadError(validation.error || 'يرجى اختيار ملف صورة صالح (PNG, JPG, JPEG, WebP).');
+      return;
+    }
+
+    lastFailedLogoFileRef.current = file;
+    setLogoUploading(true);
+    setLogoUploadProgress(0);
 
     try {
-      const downloadUrl = await uploadStoreLogo(file);
+      const uploadOutcomeBox: { current: StoreMediaUploadResult | null } = { current: null };
+      const downloadUrl = await uploadStoreLogo(file, {
+        onProgress: (info) => {
+          setLogoUploadProgress(info.percent);
+        },
+        onResult: (res) => {
+          uploadOutcomeBox.current = res;
+        }
+      });
+
+      const uploadOutcome = uploadOutcomeBox.current;
+      lastFailedLogoFileRef.current = null;
       setSettingsForm(prev => ({
         ...prev,
-        logoUrl: downloadUrl
+        logoUrl: downloadUrl,
+        logoStoragePath: uploadOutcome?.storagePath || prev.logoStoragePath
       }));
-      setLogoUploadSuccess('تم رفع شعار المتجر بنجاح وتخزينه في Firebase Storage ✅');
+
+      if (uploadOutcome?.storageProvider === 'firestore_inline_fallback') {
+        setLogoUploadSuccess('تم حفظ الشعار الجديد وتحديث المتجر بنجاح (وضع الحفظ البديل الآمن).');
+        setLogoUploadNotice(
+          uploadOutcome.warningAr ||
+            'تنبيه: خدمة Firebase Storage غير مفعّلة في المشروع حالياً، لذلك تم حفظ نسخة محسّنة من الشعار مؤقتاً مع الإبقاء على عمل المتجر بالكامل.'
+        );
+      } else {
+        setLogoUploadSuccess('تم رفع شعار المتجر بنجاح وتخزينه في Firebase Storage ✅');
+      }
     } catch (err: any) {
       console.error('Logo upload failed:', err);
-      setLogoUploadError(err?.message || 'حدث خطأ أثناء رفع الشعار إلى Firebase Storage');
+      // Do NOT clear or overwrite settingsForm.logoUrl on failure
+      setLogoUploadError(err?.message || 'حدث خطأ أثناء رفع الشعار. تم الحفاظ على الشعار السابق دون تغيير.');
     } finally {
       setLogoUploading(false);
+      setLogoUploadProgress(null);
       if (logoInputRef.current) {
         logoInputRef.current.value = '';
       }
     }
+  };
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await runLogoUpload(file);
+  };
+
+  const handleRetryLogoUpload = async () => {
+    const failedFile = lastFailedLogoFileRef.current;
+    if (!failedFile || logoUploading) return;
+    await runLogoUpload(failedFile);
   };
 
   // Handle Logo Removal
@@ -306,8 +397,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!confirm('هل أنت متأكد من حذف شعار المتجر الحالي والعودة للشعار الافتراضي؟')) return;
     setLogoUploading(true);
     setLogoUploadError(null);
+    setLogoUploadNotice(null);
     try {
       await removeStoreLogo();
+      lastFailedLogoFileRef.current = null;
       setSettingsForm(prev => ({
         ...prev,
         logoUrl: '',
@@ -315,25 +408,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }));
       setLogoUploadSuccess('تم حذف الشعار بنجاح والرجوع للأيقونة الافتراضية');
     } catch (err: any) {
-      setLogoUploadError('حدث خطأ أثناء حذف الشعار');
+      setLogoUploadError(err?.message || 'حدث خطأ أثناء حذف الشعار');
     } finally {
       setLogoUploading(false);
     }
   };
 
   // Product Image Upload Handler
+  const runProductImageUpload = async (file: File) => {
+    setProductImageError(null);
+    setProductImageNotice(null);
+
+    const validation = await validateAdminImageFile(file, DEFAULT_MAX_IMAGE_BYTES);
+    if (!validation.valid) {
+      lastFailedProductImageFileRef.current = null;
+      setProductImageError(validation.error || 'يرجى اختيار ملف صورة صالح (PNG, JPG, JPEG, WebP).');
+      return;
+    }
+
+    lastFailedProductImageFileRef.current = file;
+    try {
+      setIsUploadingProductImage(true);
+      setProductImageProgress(0);
+      const outcomeBox: { current: StoreMediaUploadResult | null } = { current: null };
+      const url = await uploadProductImage(file, {
+        onProgress: (info) => setProductImageProgress(info.percent),
+        onResult: (res) => {
+          outcomeBox.current = res;
+        }
+      });
+      lastFailedProductImageFileRef.current = null;
+      setEditingProduct(prev => prev ? { ...prev, image: url } : null);
+      if (outcomeBox.current?.warningAr) {
+        setProductImageNotice(outcomeBox.current.warningAr);
+      }
+    } catch (err: any) {
+      setProductImageError(err?.message || 'فشل رفع صورة المنتج. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsUploadingProductImage(false);
+      setProductImageProgress(null);
+      if (productFileInputRef.current) {
+        productFileInputRef.current.value = '';
+      }
+    }
+  };
+
   const handleProductMainImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    try {
-      setIsUploadingProductImage(true);
-      const url = await uploadProductImage(file);
-      setEditingProduct(prev => prev ? { ...prev, image: url } : null);
-    } catch (err: any) {
-      alert('فشل رفع صورة المنتج: ' + (err?.message || 'خطأ غير معروف'));
-    } finally {
-      setIsUploadingProductImage(false);
-    }
+    await runProductImageUpload(file);
   };
 
   const handleClearAllMockImages = async () => {
@@ -404,17 +527,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Handle Save Product
   const handleSaveProductSubmit = async (e: React.FormEvent, keepOpenForQr = false) => {
     e.preventDefault();
-    if (!editingProduct?.name || !editingProduct?.price || !editingProduct?.category) {
-      alert('يرجى ملء الحقول الإلزامية للمنتج');
+    if (isSavingProduct) return;
+    setProductModalError(null);
+
+    if (!editingProduct?.name?.trim() || !editingProduct?.category) {
+      setProductModalError('يرجى إدخال اسم المنتج والتصنيف قبل الحفظ.');
       return;
     }
-    const savedId = await saveProduct(editingProduct as any);
-    if (keepOpenForQr) {
-      setEditingProduct((prev) => (prev ? { ...prev, id: savedId } : prev));
+
+    const discountValidation = validateProductDiscountInput({
+      price: Number(editingProduct.price),
+      salePrice: editingProduct.salePrice,
+      discountEnabled: editingProduct.discountEnabled === true,
+      discountStartDate: editingProduct.discountStartDate,
+      discountEndDate: editingProduct.discountEndDate,
+      discountNoEndDate: editingProduct.discountNoEndDate ?? !editingProduct.discountEndDate
+    });
+
+    if (!discountValidation.valid) {
+      setProductModalError(discountValidation.error || 'يرجى التحقق من بيانات السعر والخصم.');
       return;
     }
-    setIsProductModalOpen(false);
-    setEditingProduct(null);
+
+    setIsSavingProduct(true);
+    try {
+      const savedId = await saveProduct(editingProduct as any);
+      if (keepOpenForQr) {
+        setEditingProduct((prev) => (prev ? { ...prev, id: savedId } : prev));
+        return;
+      }
+      setIsProductModalOpen(false);
+      setEditingProduct(null);
+      setProductModalError(null);
+    } catch (err: any) {
+      setProductModalError(err?.message || 'حدث خطأ أثناء حفظ المنتج في قاعدة البيانات.');
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
   // Handle Save Coupon
@@ -865,7 +1014,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         <button
           onClick={() => setActiveTab('reviews')}
-          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 relative ${
             activeTab === 'reviews'
               ? 'bg-[#AD647D] text-white shadow-xs'
               : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
@@ -873,6 +1022,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         >
           <Star className="w-4 h-4 text-[#C9A46A]" />
           <span>التقييمات والمراجعات ({reviews.length})</span>
+          {pendingReviewsCount > 0 && (
+            <span className="bg-amber-500 text-white rounded-full px-1.5 py-0.2 text-[10px] font-black">
+              {pendingReviewsCount} بانتظار الاعتماد
+            </span>
+          )}
         </button>
 
         <button
@@ -1283,11 +1437,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </h3>
             <button
               onClick={() => {
+                setProductModalError(null);
                 setEditingProduct({
                   name: '',
                   nameEn: '',
                   description: '',
                   price: 260,
+                  discountEnabled: false,
+                  discountNoEndDate: true,
+                  discountStartDate: new Date().toISOString().split('T')[0],
+                  discountEndDate: '',
                   category: categories[0]?.slug || 'pink-white-bouquets',
                   stock: 12,
                   colors: [],
@@ -1310,6 +1469,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
             {products.map((p) => {
               const isHidden = p.isActive === false;
+              const disc = resolveProductDiscount(p);
               return (
                 <div
                   key={p.id}
@@ -1342,10 +1502,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                     <span className="text-[10px] text-[#C9A46A] font-semibold">{p.categoryName}</span>
                     <h4 className="font-bold text-xs text-[#2D141E] line-clamp-1">{p.name}</h4>
-                    <div className="flex items-baseline gap-1 mt-1 text-[#AD647D] font-black text-sm">
-                      <span>{p.salePrice ?? p.price} ر.س</span>
-                      {p.salePrice && (
-                        <span className="text-[10px] text-gray-400 line-through">{p.price} ر.س</span>
+                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                      <span className="text-[#AD647D] font-black text-sm">{disc.currentPrice} ر.س</span>
+                      {disc.hasDiscount && disc.originalPrice !== null && (
+                        <>
+                          <span className="text-[10px] text-gray-400 line-through">{disc.originalPrice} ر.س</span>
+                          <span className="bg-[#A63A50] text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
+                            خصم {disc.discountPercent}%
+                          </span>
+                        </>
+                      )}
+                      {!disc.hasDiscount && disc.status === 'scheduled' && (
+                        <span className="bg-amber-100 text-amber-800 text-[9px] font-bold px-1.5 py-0.5 rounded-full">
+                          خصم مجدول
+                        </span>
+                      )}
+                      {!disc.hasDiscount && disc.status === 'expired' && (
+                        <span className="bg-gray-100 text-gray-600 text-[9px] font-bold px-1.5 py-0.5 rounded-full">
+                          خصم منتهي
+                        </span>
                       )}
                     </div>
 
@@ -1370,7 +1545,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setEditingProduct(p);
+                          setProductModalError(null);
+                          const inferredEnabled =
+                            p.discountEnabled !== undefined
+                              ? p.discountEnabled
+                              : Boolean(p.salePrice && p.salePrice > 0 && p.salePrice < p.price);
+                          setEditingProduct({
+                            ...p,
+                            discountEnabled: inferredEnabled,
+                            discountNoEndDate: p.discountNoEndDate ?? !p.discountEndDate,
+                            discountStartDate: p.discountStartDate || '',
+                            discountEndDate: p.discountEndDate || ''
+                          });
                           setIsProductModalOpen(true);
                         }}
                         className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer"
@@ -1572,7 +1758,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           </td>
                           <td className="p-3 text-gray-500">{p.categoryName}</td>
-                          <td className="p-3 font-bold text-[#AD647D]">{p.salePrice ?? p.price} ر.س</td>
+                          <td className="p-3 font-bold text-[#AD647D]">
+                            {(() => {
+                              const invDisc = resolveProductDiscount(p);
+                              return (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{invDisc.currentPrice} ر.س</span>
+                                  {invDisc.hasDiscount && invDisc.originalPrice !== null && (
+                                    <span className="text-[10px] text-gray-400 line-through font-normal">
+                                      {invDisc.originalPrice} ر.س
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
                           <td className="p-3 font-mono font-black text-sm">
                             <span className={isOutOfStock ? 'text-red-600' : isLowStock ? 'text-amber-600' : 'text-emerald-700'}>
                               {p.stock} قطعة
@@ -1746,12 +1946,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
 
                   <div>
-                    <h4 className="font-bold text-xs text-[#2D141E] flex items-center gap-2">
+                    <h4 className="font-bold text-xs text-[#2D141E] flex items-center gap-2 flex-wrap">
                       <span>شعار المتجر الرسمي (Store Logo)</span>
                       {settingsForm.logoUrl ? (
-                        <span className="bg-emerald-100 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                          <Check className="w-3 h-3" /> مخزن في Firebase Storage
-                        </span>
+                        settingsForm.logoUrl.startsWith('data:image/') ? (
+                          <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                            <Check className="w-3 h-3" /> محفوظ بنسخة محسّنة
+                          </span>
+                        ) : (
+                          <span className="bg-emerald-100 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                            <Check className="w-3 h-3" /> مخزن في Firebase Storage
+                          </span>
+                        )
                       ) : (
                         <span className="bg-gray-100 text-gray-500 text-[10px] px-2 py-0.5 rounded-full">
                           الشعار الافتراضي
@@ -1759,10 +1965,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       )}
                     </h4>
                     <p className="text-[11px] text-gray-500 mt-1 max-w-md">
-                      ارفع صورة الشعار بدقة عالية ليتم حفظها سحابياً في Firebase Storage وعرضها تلقائياً وبشكل ديناميكي في شريط التنقل (Navbar)، والتذييل (Footer)، والفواتير، وقوالب الرسائل البريدية.
+                      ارفع صورة الشعار ليتم حفظها وتحديثها فورياً في شريط التنقل (Navbar)، والقائمة الجانبية، والتذييل (Footer)، والفواتير، وقوالب الرسائل البريدية.
                     </p>
                     <span className="text-[10px] text-gray-400 mt-0.5 block">
-                      الصيغ المدعومة: PNG, JPG, SVG, WebP • الحجم الأقصى: 5 ميجابايت • يفضل خلفية شفافة
+                      الصيغ المدعومة: PNG, JPG, JPEG, WebP • الحجم الأقصى: 5 ميجابايت
                     </span>
                   </div>
                 </div>
@@ -1772,7 +1978,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     ref={logoInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    accept="image/png,image/jpeg,image/webp"
                     onChange={handleLogoFileChange}
                     className="hidden"
                     disabled={logoUploading}
@@ -1782,12 +1988,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="button"
                     onClick={() => logoInputRef.current?.click()}
                     disabled={logoUploading}
-                    className="flex-1 sm:flex-none py-2 px-4 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center justify-center gap-2 disabled:opacity-50"
+                    className="flex-1 sm:flex-none py-2 px-4 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     {logoUploading ? (
                       <>
                         <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        <span>جاري الرفع...</span>
+                        <span>جاري الرفع {logoUploadProgress !== null ? `${logoUploadProgress}%` : '...'}</span>
                       </>
                     ) : (
                       <>
@@ -1802,7 +2008,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       type="button"
                       onClick={handleRemoveLogo}
                       disabled={logoUploading}
-                      className="py-2 px-3 border border-red-200 hover:bg-red-50 text-red-600 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+                      className="py-2 px-3 border border-red-200 hover:bg-red-50 text-red-600 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
                       title="حذف الشعار واستعادة الافتراضي"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1812,11 +2018,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Upload Progress Bar */}
+              {logoUploading && logoUploadProgress !== null && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#AD647D]">
+                    <span>جاري رفع شعار المتجر ومعالجته بأمان...</span>
+                    <span className="tabular-nums">{logoUploadProgress}%</span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-pink-100 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#AD647D] to-[#C9A46A] transition-all duration-200"
+                      style={{ width: `${Math.max(4, Math.min(100, logoUploadProgress))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Status messages */}
               {logoUploadError && (
-                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{logoUploadError}</span>
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{logoUploadError}</span>
+                  </div>
+                  {lastFailedLogoFileRef.current && (
+                    <button
+                      type="button"
+                      onClick={handleRetryLogoUpload}
+                      disabled={logoUploading}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1824,6 +2059,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                   <span>{logoUploadSuccess}</span>
+                </div>
+              )}
+
+              {logoUploadNotice && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                  <span>{logoUploadNotice}</span>
                 </div>
               )}
 
@@ -2244,105 +2486,259 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <h3 className="text-base sm:text-lg font-black text-[#2D141E] font-serif-lux flex items-center gap-2">
                   <Star className="w-5 h-5 text-[#C9A46A] fill-[#C9A46A]" />
                   <span>إدارة التقييمات والمراجعات</span>
-                  <span className="text-xs bg-[#AD647D] text-white px-2.5 py-0.5 rounded-full font-sans">
+                  <span className="text-xs bg-[#AD647D] text-white px-2.5 py-0.5 rounded-xl font-sans tabular-nums">
                     {reviews.length} تقييم
                   </span>
                 </h3>
                 <p className="text-xs text-gray-500 mt-1">
-                  إدارة تقييمات العملاء الموثوقة ومراقبة الجودة، والتحقق التلقائي من عمليات الشراء المكتملة
+                  مراجعة تقييمات العملاء وصور المنتجات واعتمادها أو رفضها قبل النشر، مع متابعة متوسط تقييم كل منتج وسجل التدقيق
                 </p>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowProductRatingsBreakdown((v) => !v)}
+                className="py-2 px-3.5 rounded-xl bg-[#FFF9FA] border border-[#F8DDE6] hover:bg-[#FFF0F4] text-[#AD647D] text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                {showProductRatingsBreakdown ? 'إخفاء متوسط المنتجات' : 'عرض متوسط كل منتج'}
+              </button>
             </div>
 
-            {/* Quick Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+            {/* Action Feedback Banner */}
+            {reviewActionFeedback && (
+              <div
+                className={`p-3 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 border ${
+                  reviewActionFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {reviewActionFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  )}
+                  <span>{reviewActionFeedback.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReviewActionFeedback(null)}
+                  className="text-xs opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* Quick Metrics (Zero Fake Fallbacks) */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
               <div className="p-4 rounded-2xl bg-gradient-to-tr from-[#FFF0F4] to-pink-50 border border-[#F8DDE6]">
                 <span className="text-[11px] font-bold text-gray-500 block">إجمالي التقييمات</span>
-                <span className="text-2xl font-black text-[#2D141E]">{reviews.length}</span>
+                <span className="text-2xl font-black text-[#2D141E] tabular-nums">{reviews.length}</span>
               </div>
 
-              <div className="p-4 rounded-2xl bg-gradient-to-tr from-amber-50 to-orange-50 border border-amber-200">
-                <span className="text-[11px] font-bold text-amber-800 block">متوسط تقييم المتجر</span>
+              <button
+                type="button"
+                onClick={() => setReviewStatusFilter('pending')}
+                className="p-4 rounded-2xl bg-gradient-to-tr from-amber-50 to-yellow-50 border border-amber-200 text-right hover:border-amber-400 transition cursor-pointer"
+              >
+                <span className="text-[11px] font-bold text-amber-800 block">قيد المراجعة والاعتماد</span>
+                <span className="text-2xl font-black text-amber-700 tabular-nums">{pendingReviewsCount}</span>
+              </button>
+
+              <div className="p-4 rounded-2xl bg-gradient-to-tr from-emerald-50 to-teal-50 border border-emerald-200">
+                <span className="text-[11px] font-bold text-emerald-800 block">معتمدة ومنشورة</span>
+                <span className="text-2xl font-black text-emerald-700 tabular-nums">{approvedReviewsList.length}</span>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-gradient-to-tr from-amber-50/70 to-orange-50/70 border border-amber-200">
+                <span className="text-[11px] font-bold text-amber-900 block">متوسط المتجر المعتمد</span>
                 <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className="text-2xl font-black text-[#2D141E]">
-                    {reviews.length > 0 
-                      ? (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1)
-                      : '5.0'}
-                  </span>
+                  <span className="text-2xl font-black text-[#2D141E] tabular-nums">{approvedStoreAverage}</span>
                   <Star className="w-4 h-4 text-[#C9A46A] fill-[#C9A46A]" />
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-gradient-to-tr from-emerald-50 to-teal-50 border border-emerald-200">
-                <span className="text-[11px] font-bold text-emerald-800 block">تقييمات بشراء موثّق</span>
-                <span className="text-2xl font-black text-emerald-700">
-                  {reviews.filter(r => r.verifiedPurchase).length}
-                </span>
-              </div>
-
               <div className="p-4 rounded-2xl bg-gradient-to-tr from-purple-50 to-pink-50 border border-purple-200">
-                <span className="text-[11px] font-bold text-purple-800 block">تقييمات 5 نجوم (ممتاز)</span>
-                <span className="text-2xl font-black text-purple-700">
-                  {reviews.filter(r => r.rating === 5).length}
+                <span className="text-[11px] font-bold text-purple-800 block">شراء موثّق</span>
+                <span className="text-2xl font-black text-purple-700 tabular-nums">
+                  {reviews.filter((r) => r.verifiedPurchase).length}
                 </span>
               </div>
             </div>
 
-            {/* Search & Filter Toolbar */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
-              <div className="relative flex-1 max-w-md">
-                <input
-                  type="text"
-                  placeholder="ابحث باسم العميل، الباقة، أو نص التعليق..."
-                  value={reviewSearchQuery}
-                  onChange={(e) => setReviewSearchQuery(e.target.value)}
-                  className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 pr-9 pl-4 text-xs focus:outline-hidden focus:border-[#AD647D]"
-                />
-                <Search className="w-4 h-4 text-gray-400 absolute right-3 top-2.5 pointer-events-none" />
-                {reviewSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setReviewSearchQuery('')}
-                    className="absolute left-3 top-2.5 text-gray-400 hover:text-gray-600 text-xs"
+            {/* Per-Product Average Rating Breakdown */}
+            {showProductRatingsBreakdown && reviews.length > 0 && (
+              <div className="bg-[#FFF9FA] rounded-2xl border border-[#F8DDE6] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black text-[#2D141E] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#C9A46A]" />
+                    <span>ملخص متوسط التقييم لكل منتج</span>
+                  </h4>
+                  <span className="text-[10px] text-[#5D2B3D]/70">اضغط على أي منتج لتصفية مراجعاته</span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {Array.from(new Set(reviews.map((r) => r.productId))).map((pid) => {
+                    const prod = products.find((p) => p.id === pid);
+                    const stats = computeApprovedProductReviewStats(reviews, pid);
+                    const pendingForProd = reviews.filter(
+                      (r) => r.productId === pid && getNormalizedReviewStatus(r) === 'pending'
+                    ).length;
+                    const isSelected = reviewProductFilter === pid;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        onClick={() => setReviewProductFilter(isSelected ? 'all' : pid)}
+                        className={`p-3 rounded-xl border text-right flex items-center justify-between gap-2.5 transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#FFF0F4] border-[#AD647D] ring-2 ring-[#AD647D]/20'
+                            : 'bg-white border-[#F8DDE6] hover:border-[#E7A0B4]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {prod?.image ? (
+                            <img
+                              src={prod.image}
+                              alt={prod.name}
+                              className="w-10 h-10 rounded-xl object-cover border border-pink-100 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-xl bg-pink-50 flex items-center justify-center text-[#AD647D] text-[10px] font-bold shrink-0">
+                              باقة
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#2D141E] truncate">
+                              {prod?.name || 'منتج غير معروف'}
+                            </div>
+                            <div className="text-[10px] text-[#5D2B3D]/70 tabular-nums">
+                              معتمد: {stats.totalCount}
+                              {pendingForProd > 0 ? ` · معلق: ${pendingForProd}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0 bg-amber-50 px-2 py-1 rounded-lg border border-amber-200">
+                          <Star className="w-3 h-3 fill-[#C9A46A] text-[#C9A46A]" />
+                          <span className="text-xs font-black text-[#2D141E] tabular-nums">
+                            {stats.totalCount > 0 ? stats.averageRating.toFixed(1) : '0.0'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Search, Product, Status & Star Filter Toolbar */}
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    placeholder="ابحث باسم العميل، الباقة، أو نص التعليق..."
+                    value={reviewSearchQuery}
+                    onChange={(e) => setReviewSearchQuery(e.target.value)}
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 pr-9 pl-8 text-xs focus:outline-hidden focus:border-[#AD647D]"
+                  />
+                  <Search className="w-4 h-4 text-gray-400 absolute right-3 top-2.5 pointer-events-none" />
+                  {reviewSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewSearchQuery('')}
+                      className="absolute left-3 top-2.5 text-gray-400 hover:text-gray-600 text-xs cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Product Filter Select */}
+                <div className="min-w-[220px]">
+                  <select
+                    value={reviewProductFilter}
+                    onChange={(e) => setReviewProductFilter(e.target.value)}
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs font-bold text-[#2D141E] focus:outline-hidden focus:border-[#AD647D]"
+                    aria-label="تصفية التقييمات حسب المنتج"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    <option value="all">جميع المنتجات ({reviews.length})</option>
+                    {products.map((prod) => {
+                      const prodReviewCount = reviews.filter((r) => r.productId === prod.id).length;
+                      if (prodReviewCount === 0 && reviewProductFilter !== prod.id) return null;
+                      return (
+                        <option key={prod.id} value={prod.id}>
+                          {prod.name} ({prodReviewCount})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
               </div>
 
-              {/* Rating Filter Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-                <span className="text-xs font-bold text-gray-500 whitespace-nowrap">الدرجة:</span>
-                <button
-                  type="button"
-                  onClick={() => setReviewRatingFilter('all')}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold transition cursor-pointer ${
-                    reviewRatingFilter === 'all'
-                      ? 'bg-[#AD647D] text-white shadow-2xs'
-                      : 'bg-[#FFF9FA] text-[#4A2030] hover:bg-pink-100/50 border border-[#F8DDE6]'
-                  }`}
-                >
-                  الكل ({reviews.length})
-                </button>
-                {[5, 4, 3, 2, 1].map((stars) => {
-                  const count = reviews.filter(r => r.rating === stars).length;
-                  return (
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                {/* Status Filter */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                  <span className="text-xs font-bold text-gray-500 whitespace-nowrap">الحالة:</span>
+                  {(
+                    [
+                      { id: 'all', label: `الكل (${reviews.length})` },
+                      { id: 'pending', label: `قيد المراجعة (${pendingReviewsCount})` },
+                      { id: 'approved', label: `معتمد (${approvedReviewsList.length})` },
+                      { id: 'rejected', label: `مرفوض (${rejectedReviewsCount})` }
+                    ] as const
+                  ).map((item) => (
                     <button
-                      key={stars}
+                      key={item.id}
                       type="button"
-                      onClick={() => setReviewRatingFilter(stars)}
-                      className={`px-2.5 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer ${
-                        reviewRatingFilter === stars
+                      onClick={() => setReviewStatusFilter(item.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                        reviewStatusFilter === item.id
                           ? 'bg-[#AD647D] text-white shadow-2xs'
                           : 'bg-[#FFF9FA] text-[#4A2030] hover:bg-pink-100/50 border border-[#F8DDE6]'
                       }`}
                     >
-                      <span>{stars}</span>
-                      <Star className="w-3 h-3 fill-[#C9A46A] text-[#C9A46A]" />
-                      <span className="text-[10px] opacity-75">({count})</span>
+                      {item.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+
+                {/* Rating Star Filter (Never hides 1-star reviews) */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                  <span className="text-xs font-bold text-gray-500 whitespace-nowrap">النجوم:</span>
+                  <button
+                    type="button"
+                    onClick={() => setReviewRatingFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      reviewRatingFilter === 'all'
+                        ? 'bg-[#AD647D] text-white shadow-2xs'
+                        : 'bg-[#FFF9FA] text-[#4A2030] hover:bg-pink-100/50 border border-[#F8DDE6]'
+                    }`}
+                  >
+                    الكل
+                  </button>
+                  {[5, 4, 3, 2, 1].map((stars) => {
+                    const count = reviews.filter((r) => r.rating === stars).length;
+                    return (
+                      <button
+                        key={stars}
+                        type="button"
+                        onClick={() => setReviewRatingFilter(stars)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer ${
+                          reviewRatingFilter === stars
+                            ? 'bg-[#AD647D] text-white shadow-2xs'
+                            : 'bg-[#FFF9FA] text-[#4A2030] hover:bg-pink-100/50 border border-[#F8DDE6]'
+                        }`}
+                      >
+                        <span>{stars}</span>
+                        <Star className="w-3 h-3 fill-[#C9A46A] text-[#C9A46A]" />
+                        <span className="text-[10px] opacity-75">({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -2351,125 +2747,396 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="py-12 text-center text-gray-400 space-y-3 bg-[#FFF9FA] rounded-2xl border border-dashed border-[#F8DDE6]">
                 <MessageSquare className="w-10 h-10 text-[#E7A0B4] mx-auto opacity-70" />
                 <p className="text-sm font-bold text-[#2D141E]">لا توجد مراجعات أو تقييمات مسجلة بعد</p>
-                <p className="text-xs text-gray-400">ستظهر هنا التقييمات التي يضيفها العملاء عبر بطاقات المنتجات مع إمكانية إدارتها وحذفها.</p>
+                <p className="text-xs text-gray-400">ستظهر هنا التقييمات الحقيقية وصور العملاء بمجرد إرسالها من صفحة المنتج لمراجعتها واعتمادها.</p>
               </div>
             ) : (
               <div className="space-y-3">
-                {reviews
-                  .filter((rev) => {
-                    const prod = products.find(p => p.id === rev.productId);
+                {(() => {
+                  const filteredReviews = reviews.filter((rev) => {
+                    const prod = products.find((p) => p.id === rev.productId);
                     const prodName = prod?.name || '';
                     const q = reviewSearchQuery.toLowerCase().trim();
-                    const matchesSearch = !q || 
+                    const matchesSearch =
+                      !q ||
                       rev.userName.toLowerCase().includes(q) ||
-                      rev.comment.toLowerCase().includes(q) ||
-                      prodName.toLowerCase().includes(q) ||
-                      (rev.userEmail && rev.userEmail.toLowerCase().includes(q));
-                    const matchesRating = reviewRatingFilter === 'all' || rev.rating === reviewRatingFilter;
-                    return matchesSearch && matchesRating;
-                  })
-                  .map((rev) => {
-                    const prod = products.find(p => p.id === rev.productId);
-                    const isDeleting = reviewDeletingId === rev.id;
+                      (rev.comment || '').toLowerCase().includes(q) ||
+                      prodName.toLowerCase().includes(q);
+                    const matchesRating =
+                      reviewRatingFilter === 'all' || rev.rating === reviewRatingFilter;
+                    const normalizedStatus = getNormalizedReviewStatus(rev);
+                    const matchesStatus =
+                      reviewStatusFilter === 'all' || normalizedStatus === reviewStatusFilter;
+                    const matchesProduct =
+                      reviewProductFilter === 'all' || rev.productId === reviewProductFilter;
+                    return matchesSearch && matchesRating && matchesStatus && matchesProduct;
+                  });
+
+                  if (filteredReviews.length === 0) {
+                    return (
+                      <div className="py-10 text-center bg-[#FFF9FA] rounded-2xl border border-dashed border-[#F8DDE6] space-y-2">
+                        <p className="text-xs font-bold text-[#2D141E]">لا توجد تقييمات مطابقة للفلاتر الحالية</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewSearchQuery('');
+                            setReviewRatingFilter('all');
+                            setReviewStatusFilter('all');
+                            setReviewProductFilter('all');
+                          }}
+                          className="text-xs text-[#AD647D] font-bold hover:underline cursor-pointer"
+                        >
+                          إعادة ضبط الفلاتر
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return filteredReviews.map((rev) => {
+                    const prod = products.find((p) => p.id === rev.productId);
+                    const status = getNormalizedReviewStatus(rev);
+                    const isBusy = reviewModeratingId === rev.id || reviewDeletingId === rev.id;
+                    const publicPhotos = Array.isArray(rev.images) ? rev.images.filter(Boolean) : [];
+                    const stagingPhotos = Array.isArray(rev.stagingImages) ? rev.stagingImages.filter(Boolean) : [];
+                    const reviewPhotos = Array.from(new Set([...publicPhotos, ...stagingPhotos]));
+                    const isConfirmingDelete = confirmDeleteReviewId === rev.id;
 
                     return (
                       <div
                         key={rev.id}
-                        className="p-4 rounded-2xl bg-[#FFFDFD] border border-[#F8DDE6] hover:border-[#E7A0B4] transition shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4"
+                        className="p-4 rounded-2xl bg-[#FFFDFD] border border-[#F8DDE6] hover:border-[#E7A0B4] transition shadow-2xs space-y-3"
                       >
-                        {/* Product and User Info */}
-                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                          {prod ? (
-                            <img
-                              src={prod.image}
-                              alt={prod.name}
-                              className="w-14 h-14 rounded-2xl object-cover border border-pink-100 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-14 h-14 rounded-2xl bg-pink-100 flex items-center justify-center text-[#AD647D] shrink-0 font-bold text-xs">
-                              باقة
-                            </div>
-                          )}
+                        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                          {/* Product, Reviewer, Status, Comment & Photos */}
+                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                            {prod?.image ? (
+                              <img
+                                src={prod.image}
+                                alt={prod.name}
+                                className="w-14 h-14 rounded-2xl object-cover border border-pink-100 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-14 h-14 rounded-2xl bg-pink-100 flex items-center justify-center text-[#AD647D] shrink-0 font-bold text-xs">
+                                باقة
+                              </div>
+                            )}
 
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-xs sm:text-sm font-bold text-[#2D141E]">
-                                {prod?.name || 'منتج غير معروف'}
-                              </h4>
-                              {rev.verifiedPurchase && (
-                                <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                                  <Check className="w-2.5 h-2.5" />
-                                  <span>شراء موثّق (طلب مكتمل)</span>
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h4 className="text-xs sm:text-sm font-bold text-[#2D141E]">
+                                  {prod?.name || 'منتج غير معروف'}
+                                </h4>
+
+                                {/* Status Indicator */}
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg border ${
+                                    status === 'approved'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : status === 'rejected'
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {status === 'approved'
+                                    ? 'معتمد ومنشور'
+                                    : status === 'rejected'
+                                    ? 'مرفوض'
+                                    : 'قيد المراجعة'}
                                 </span>
+
+                                {rev.verifiedPurchase && (
+                                  <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-lg">
+                                    <Check className="w-2.5 h-2.5" />
+                                    <span>شراء موثّق (طلب مكتمل)</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-500">
+                                <span className="font-bold text-[#AD647D]">{rev.userName}</span>
+                                <span className="flex items-center gap-1 text-gray-400">
+                                  <Clock className="w-3 h-3" />
+                                  {new Date(rev.createdAt).toLocaleDateString('ar-SA', {
+                                    year: 'numeric',
+                                    month: 'short',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </span>
+                                {rev.moderatedByName && (
+                                  <span className="text-[10px] text-[#5D2B3D]/70">
+                                    بواسطة: {rev.moderatedByName}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Comment or stars-only note */}
+                              {rev.comment ? (
+                                <p className="text-xs text-[#4A2030] leading-relaxed bg-[#FFF9FA] p-2.5 rounded-xl border border-pink-50">
+                                  "{rev.comment}"
+                                </p>
+                              ) : (
+                                <p className="text-[11px] text-gray-400 italic">
+                                  تقييم بالنجوم فقط بدون تعليق نصي
+                                </p>
+                              )}
+
+                              {/* Attached Photos Preview */}
+                              {reviewPhotos.length > 0 && (
+                                <div className="space-y-1.5 pt-1">
+                                  {stagingPhotos.length > 0 && status !== 'approved' && (
+                                    <p className="text-[10px] font-semibold text-amber-700">
+                                      صور في منطقة الفحص الخاصة (Staging) — تُفحص على الخادم وتُنقل للمسار العام عند الاعتماد فقط
+                                    </p>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {reviewPhotos.map((imgUrl, idx) => (
+                                      <button
+                                        key={`${rev.id}-admin-img-${idx}`}
+                                        type="button"
+                                        onClick={() =>
+                                          setAdminReviewLightbox({
+                                            images: reviewPhotos,
+                                            index: idx,
+                                            reviewerName: rev.userName
+                                          })
+                                        }
+                                        className="w-16 h-16 rounded-xl overflow-hidden border border-[#F8DDE6] hover:border-[#C9A46A] transition hover:scale-105 cursor-zoom-in bg-[#FFF9FA]"
+                                        title="معاينة صورة العميل"
+                                      >
+                                        <img
+                                          src={imgUrl}
+                                          alt={`صورة تقييم ${rev.userName} ${idx + 1}`}
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-full object-cover"
+                                        />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
                               )}
                             </div>
+                          </div>
 
-                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-500">
-                              <span className="font-bold text-[#AD647D]">{rev.userName}</span>
-                              {rev.userEmail && <span>({rev.userEmail})</span>}
-                              <span className="flex items-center gap-1 text-gray-400">
-                                <Clock className="w-3 h-3" />
-                                {new Date(rev.createdAt).toLocaleDateString('ar-SA', {
-                                  year: 'numeric',
-                                  month: 'short',
-                                  day: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit'
-                                })}
+                          {/* Stars & Moderation Actions */}
+                          <div className="flex flex-col items-start md:items-end gap-2.5 shrink-0 border-t md:border-t-0 border-pink-100 pt-3 md:pt-0">
+                            <div className="flex items-center gap-1 bg-amber-50/80 px-2.5 py-1 rounded-xl border border-amber-200/60">
+                              {[1, 2, 3, 4, 5].map((s) => (
+                                <Star
+                                  key={s}
+                                  className={`w-3.5 h-3.5 ${
+                                    s <= rev.rating
+                                      ? 'fill-[#C9A46A] text-[#C9A46A]'
+                                      : 'text-gray-200'
+                                  }`}
+                                />
+                              ))}
+                              <span className="text-xs font-black text-amber-800 mr-1 tabular-nums">
+                                {rev.rating}/5 · {getRatingDescriptionAr(rev.rating)}
                               </span>
                             </div>
 
-                            {/* Comment */}
-                            <p className="text-xs text-[#4A2030] leading-relaxed pt-1 bg-[#FFF9FA] p-2.5 rounded-xl border border-pink-50">
-                              "{rev.comment}"
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {status !== 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setReviewActionFeedback(null);
+                                    try {
+                                      setReviewModeratingId(rev.id);
+                                      await moderateProductReview(rev.id, 'approved');
+                                      setReviewActionFeedback({
+                                        type: 'success',
+                                        message: `تمت الموافقة على تقييم "${rev.userName}" ونشره في صفحة المنتج.`
+                                      });
+                                    } catch (err: any) {
+                                      setReviewActionFeedback({
+                                        type: 'error',
+                                        message: err?.message || 'تعذر اعتماد التقييم.'
+                                      });
+                                    } finally {
+                                      setReviewModeratingId(null);
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>موافقة ونشر</span>
+                                </button>
+                              )}
+
+                              {status !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setReviewActionFeedback(null);
+                                    try {
+                                      setReviewModeratingId(rev.id);
+                                      await moderateProductReview(rev.id, 'rejected');
+                                      setReviewActionFeedback({
+                                        type: 'success',
+                                        message: `تم رفض تقييم "${rev.userName}" وإخفاؤه من المتجر.`
+                                      });
+                                    } catch (err: any) {
+                                      setReviewActionFeedback({
+                                        type: 'error',
+                                        message: err?.message || 'تعذر رفض التقييم.'
+                                      });
+                                    } finally {
+                                      setReviewModeratingId(null);
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>رفض</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setConfirmDeleteReviewId(isConfirmingDelete ? null : rev.id);
+                                  setDeleteReviewReason('');
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold transition flex items-center gap-1 cursor-pointer border border-red-200 disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
 
-                        {/* Stars & Actions */}
-                        <div className="flex items-center justify-between md:flex-col md:items-end gap-2 shrink-0 border-t md:border-t-0 border-pink-100 pt-2 md:pt-0">
-                          <div className="flex items-center gap-1 bg-amber-50/80 px-2.5 py-1 rounded-xl border border-amber-200/60">
-                            {[1, 2, 3, 4, 5].map((s) => (
-                              <Star
-                                key={s}
-                                className={`w-3.5 h-3.5 ${
-                                  s <= rev.rating
-                                    ? 'fill-[#C9A46A] text-[#C9A46A]'
-                                    : 'text-gray-200'
-                                }`}
-                              />
-                            ))}
-                            <span className="text-xs font-black text-amber-800 mr-1">{rev.rating}/5</span>
+                        {/* Inline Delete Confirmation & Audit Reason */}
+                        {isConfirmingDelete && (
+                          <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row sm:items-center gap-2.5 animate-fadeIn">
+                            <input
+                              type="text"
+                              value={deleteReviewReason}
+                              onChange={(e) => setDeleteReviewReason(e.target.value)}
+                              placeholder="سبب الحذف لسجل التدقيق (اختياري)..."
+                              className="flex-1 bg-white border border-rose-200 rounded-xl py-1.5 px-3 text-xs focus:outline-hidden focus:border-rose-400"
+                            />
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={reviewDeletingId === rev.id}
+                                onClick={async () => {
+                                  setReviewActionFeedback(null);
+                                  try {
+                                    setReviewDeletingId(rev.id);
+                                    await deleteProductReview(rev.id, deleteReviewReason.trim() || undefined);
+                                    setConfirmDeleteReviewId(null);
+                                    setDeleteReviewReason('');
+                                    setReviewActionFeedback({
+                                      type: 'success',
+                                      message: `تم حذف تقييم "${rev.userName}" وتحديث متوسط تقييم المنتج.`
+                                    });
+                                  } catch (err: any) {
+                                    setReviewActionFeedback({
+                                      type: 'error',
+                                      message: err?.message || 'حدث خطأ أثناء حذف التقييم.'
+                                    });
+                                  } finally {
+                                    setReviewDeletingId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {reviewDeletingId === rev.id ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteReviewId(null)}
+                                className="px-3 py-1.5 rounded-xl bg-white border border-gray-200 text-gray-600 text-xs font-bold cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
                           </div>
-
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={async () => {
-                              if (confirm(`هل أنت متأكد من حذف تقييم العميل "${rev.userName}" نهائياً من قاعدة البيانات؟`)) {
-                                try {
-                                  setReviewDeletingId(rev.id);
-                                  await deleteProductReview(rev.id);
-                                } catch (err) {
-                                  alert('حدث خطأ أثناء حذف التقييم');
-                                } finally {
-                                  setReviewDeletingId(null);
-                                }
-                              }
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border border-red-200 disabled:opacity-50"
-                            title="حذف هذا التقييم"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>{isDeleting ? 'جاري الحذف...' : 'حذف التقييم'}</span>
-                          </button>
-                        </div>
+                        )}
                       </div>
                     );
-                  })}
+                  });
+                })()}
               </div>
             )}
+          </div>
 
+          {/* Review Moderation Audit Log */}
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] p-6 space-y-4 shadow-xs">
+            <div className="flex items-center justify-between border-b border-[#F8DDE6] pb-3">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#AD647D]" />
+                <h4 className="text-sm font-black text-[#2D141E]">سجل تدقيق إدارة التقييمات</h4>
+              </div>
+              <span className="text-[11px] text-gray-500 tabular-nums">
+                {reviewAuditLogs.length} إجراء مسجّل
+              </span>
+            </div>
+
+            {reviewAuditLogs.length === 0 ? (
+              <p className="text-xs text-gray-400 py-4 text-center">
+                لا توجد إجراءات مراجعة أو حذف مسجلة بعد. سيتم توثيق كل عملية موافقة أو رفض أو حذف تلقائياً هنا.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {reviewAuditLogs.slice(0, 25).map((log) => {
+                  const prod = products.find((p) => p.id === log.productId);
+                  const actionLabel =
+                    log.action === 'approved'
+                      ? 'موافقة ونشر'
+                      : log.action === 'rejected'
+                      ? 'رفض التقييم'
+                      : 'حذف نهائي';
+                  const badgeTone =
+                    log.action === 'approved'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : log.action === 'rejected'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-rose-50 text-rose-700 border-rose-200';
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl bg-[#FFF9FA] border border-[#F8DDE6]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${badgeTone}`}>
+                          {actionLabel}
+                        </span>
+                        <span className="font-bold text-[#2D141E]">
+                          {prod?.name || log.productName || log.productId}
+                        </span>
+                        <span className="text-gray-500">
+                          تقييم العميل: <strong>{log.reviewerName || 'عميل'}</strong>
+                          {typeof log.reviewRating === 'number' ? ` (${log.reviewRating}★)` : ''}
+                        </span>
+                        {log.reason && (
+                          <span className="text-[11px] text-[#AD647D]">· السبب: {log.reason}</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[10px] text-gray-400 shrink-0">
+                        <span>المسؤول: {log.moderatorName}</span>
+                        <span>·</span>
+                        <span>
+                          {new Date(log.createdAt).toLocaleDateString('ar-SA', {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -3260,27 +3927,244 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold mb-1">السعر الأساسي (ر.س) *</label>
-                  <input
-                    type="number"
-                    required
-                    value={editingProduct.price || 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })}
-                    className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">سعر التخفيض (اختياري)</label>
-                  <input
-                    type="number"
-                    value={editingProduct.salePrice || ''}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, salePrice: e.target.value ? Number(e.target.value) : undefined })}
-                    className="w-full border border-[#F8DDE6] rounded-xl p-2.5"
-                  />
-                </div>
+              {/* Base Price & Dedicated Discount Management */}
+              <div>
+                <label className="block font-bold mb-1">السعر الأصلي قبل الخصم (ر.س) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={editingProduct.price ?? ''}
+                  onChange={(e) =>
+                    setEditingProduct({
+                      ...editingProduct,
+                      price: e.target.value === '' ? 0 : Number(e.target.value)
+                    })
+                  }
+                  className="w-full border border-[#F8DDE6] rounded-xl p-2.5 font-bold text-[#2D141E]"
+                />
               </div>
+
+              {(() => {
+                const origPrice = Number(editingProduct.price) || 0;
+                const salePriceVal =
+                  typeof editingProduct.salePrice === 'number' && !Number.isNaN(editingProduct.salePrice)
+                    ? editingProduct.salePrice
+                    : 0;
+                const isDiscountEnabled = editingProduct.discountEnabled === true;
+                const isNoEndDate = editingProduct.discountNoEndDate ?? !editingProduct.discountEndDate;
+                const autoPercent = calculateDiscountPercent(origPrice, salePriceVal);
+                const previewResolved = resolveProductDiscount({
+                  price: origPrice,
+                  salePrice: salePriceVal,
+                  discountEnabled: isDiscountEnabled,
+                  discountStartDate: editingProduct.discountStartDate,
+                  discountEndDate: editingProduct.discountEndDate,
+                  discountNoEndDate: isNoEndDate
+                });
+                const previewValidation = validateProductDiscountInput({
+                  price: origPrice,
+                  salePrice: editingProduct.salePrice,
+                  discountEnabled: isDiscountEnabled,
+                  discountStartDate: editingProduct.discountStartDate,
+                  discountEndDate: editingProduct.discountEndDate,
+                  discountNoEndDate: isNoEndDate
+                });
+
+                return (
+                  <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#FFF9FA] via-[#FFF4F7] to-white border border-[#F8DDE6] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-xl bg-[#A63A50]/10 text-[#A63A50] flex items-center justify-center shrink-0">
+                          <BadgePercent className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <span className="font-black text-xs text-[#2D141E] block">
+                            إدارة الخصم والعروض الترويجية
+                          </span>
+                          <span className="text-[10px] text-[#5D2B3D]/70">
+                            عرض السعر القديم مشطوبًا ونسبة الخصم للعملاء تلقائيًا
+                          </span>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 cursor-pointer select-none bg-white px-3 py-1.5 rounded-xl border border-[#F8DDE6] shadow-2xs">
+                        <input
+                          type="checkbox"
+                          checked={isDiscountEnabled}
+                          onChange={(e) => {
+                            const nextEnabled = e.target.checked;
+                            setProductModalError(null);
+                            setEditingProduct({
+                              ...editingProduct,
+                              discountEnabled: nextEnabled,
+                              discountNoEndDate: editingProduct.discountNoEndDate ?? true,
+                              discountStartDate:
+                                editingProduct.discountStartDate ||
+                                (nextEnabled ? new Date().toISOString().split('T')[0] : '')
+                            });
+                          }}
+                          className="accent-[#A63A50] w-4 h-4"
+                        />
+                        <span className={`font-bold text-[11px] ${isDiscountEnabled ? 'text-[#A63A50]' : 'text-gray-500'}`}>
+                          {isDiscountEnabled ? 'الخصم مفعّل' : 'تفعيل الخصم'}
+                        </span>
+                      </label>
+                    </div>
+
+                    {isDiscountEnabled && (
+                      <div className="space-y-3 pt-2 border-t border-[#F8DDE6]/80">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-bold mb-1 text-[#4A2030]">
+                              سعر البيع بعد الخصم (ر.س) *
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required={isDiscountEnabled}
+                              placeholder="مثال: 10"
+                              value={editingProduct.salePrice ?? ''}
+                              onChange={(e) => {
+                                setProductModalError(null);
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  salePrice: e.target.value === '' ? undefined : Number(e.target.value)
+                                });
+                              }}
+                              className="w-full bg-white border border-[#E7A0B4] rounded-xl p-2.5 font-bold text-[#A63A50]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-bold mb-1 text-[#4A2030]">
+                              نسبة الخصم المحسوبة تلقائيًا
+                            </label>
+                            <div className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2.5 flex items-center justify-between">
+                              <span className="font-black text-sm text-[#A63A50]">
+                                {autoPercent > 0 ? `خصم ${autoPercent}%` : '—'}
+                              </span>
+                              <span className="text-[10px] font-bold text-emerald-700">
+                                {autoPercent > 0
+                                  ? `توفير ${formatCurrencyAmount(origPrice - salePriceVal)} ر.س`
+                                  : 'أدخل سعر بيع أقل'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-bold mb-1 text-[#4A2030] flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#AD647D]" />
+                              <span>تاريخ بداية الخصم</span>
+                            </label>
+                            <input
+                              type="date"
+                              value={editingProduct.discountStartDate || ''}
+                              onChange={(e) =>
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  discountStartDate: e.target.value
+                                })
+                              }
+                              className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-bold mb-1 text-[#4A2030] flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#AD647D]" />
+                              <span>تاريخ انتهاء الخصم</span>
+                            </label>
+                            <input
+                              type="date"
+                              disabled={isNoEndDate}
+                              value={isNoEndDate ? '' : (editingProduct.discountEndDate || '')}
+                              onChange={(e) =>
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  discountEndDate: e.target.value
+                                })
+                              }
+                              className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs disabled:bg-gray-100 disabled:text-gray-400"
+                            />
+                          </div>
+                        </div>
+
+                        <label className="flex items-center gap-2 text-[11px] font-bold text-[#4A2030] cursor-pointer w-fit">
+                          <input
+                            type="checkbox"
+                            checked={isNoEndDate}
+                            onChange={(e) =>
+                              setEditingProduct({
+                                ...editingProduct,
+                                discountNoEndDate: e.target.checked,
+                                ...(e.target.checked ? { discountEndDate: '' } : {})
+                              })
+                            }
+                            className="accent-[#AD647D] w-3.5 h-3.5"
+                          />
+                          <span>خصم مستمر بدون تاريخ انتهاء</span>
+                        </label>
+
+                        {/* Live Customer Discount Preview */}
+                        <div className="p-3 rounded-xl bg-white border border-dashed border-[#E7A0B4] space-y-2">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-bold text-[#AD647D]">
+                              معاينة شكل السعر والخصم للعميل قبل الحفظ:
+                            </span>
+                            {previewResolved.hasDiscount ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                                نشط ويظهر للعملاء
+                              </span>
+                            ) : previewResolved.status === 'scheduled' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                                مجدول (سيبدأ في {editingProduct.discountStartDate})
+                              </span>
+                            ) : previewResolved.status === 'expired' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200 font-bold">
+                                منتهي الصلاحية (لن يظهر كخصم)
+                              </span>
+                            ) : !previewValidation.valid && previewValidation.error ? (
+                              <span className="px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 font-bold">
+                                يتطلب تصحيح القيمة
+                              </span>
+                            ) : null}
+                          </div>
+
+                          {autoPercent > 0 ? (
+                            <div className="flex items-center justify-between gap-3 flex-wrap bg-[#FFF9FA] p-2.5 rounded-xl border border-[#F8DDE6]">
+                              <div className="flex items-baseline gap-2 flex-wrap">
+                                <span className="text-lg font-black text-[#AD647D]">
+                                  {formatCurrencyAmount(salePriceVal)} ر.س
+                                </span>
+                                <span className="text-xs text-gray-400 line-through">
+                                  {formatCurrencyAmount(origPrice)} ر.س
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="bg-[#A63A50] text-white text-[10px] font-black px-2.5 py-0.5 rounded-full">
+                                  خصم {autoPercent}%
+                                </span>
+                                <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                  وفّري {formatCurrencyAmount(origPrice - salePriceVal)} ر.س
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-amber-700 bg-amber-50 px-2.5 py-2 rounded-lg border border-amber-200">
+                              {previewValidation.error || 'أدخلي سعر بيع أقل من السعر الأصلي لمعاينة العرض.'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -3430,7 +4314,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block font-bold">صورة المنتج الرئيسية</label>
+                  <label className="block font-bold">صورة المنتج الرئيسية (PNG, JPG, JPEG, WebP)</label>
                   <button
                     type="button"
                     onClick={() => productFileInputRef.current?.click()}
@@ -3438,16 +4322,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {isUploadingProductImage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع صورة من جهازك</span>
+                    <span>
+                      {isUploadingProductImage && productImageProgress !== null
+                        ? `جاري الرفع ${productImageProgress}%`
+                        : 'رفع صورة من جهازك'}
+                    </span>
                   </button>
                   <input
                     type="file"
                     ref={productFileInputRef}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={handleProductMainImageUpload}
                   />
                 </div>
+                {isUploadingProductImage && productImageProgress !== null && (
+                  <div className="mb-2 space-y-1">
+                    <div className="w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
+                      <div
+                        className="h-full bg-[#AD647D] transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, productImageProgress))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {productImageError && (
+                  <div className="mb-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{productImageError}</span>
+                    </div>
+                    {lastFailedProductImageFileRef.current && (
+                      <button
+                        type="button"
+                        onClick={() => lastFailedProductImageFileRef.current && runProductImageUpload(lastFailedProductImageFileRef.current)}
+                        disabled={isUploadingProductImage}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                )}
+                {productImageNotice && (
+                  <div className="mb-2 p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+                    {productImageNotice}
+                  </div>
+                )}
                 <input
                   type="url"
                   placeholder="https://... أو اضغط 'رفع صورة من جهازك' بالأعلى"
@@ -3553,27 +4474,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   itemName={editingProduct.name}
                   description={editingProduct.description}
                   currentPrice={
-                    editingProduct.salePrice && editingProduct.salePrice > 0 && editingProduct.price && editingProduct.salePrice < editingProduct.price
-                      ? Number(editingProduct.salePrice)
-                      : Number(editingProduct.price || 0)
+                    resolveProductDiscount({
+                      price: Number(editingProduct.price || 0),
+                      salePrice: editingProduct.salePrice,
+                      discountEnabled: editingProduct.discountEnabled,
+                      discountStartDate: editingProduct.discountStartDate,
+                      discountEndDate: editingProduct.discountEndDate,
+                      discountNoEndDate: editingProduct.discountNoEndDate
+                    }).currentPrice
                   }
                   isActive={editingProduct.isActive !== false}
                 />
               </div>
 
+              {productModalError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{productModalError}</span>
+                </div>
+              )}
+
               <div className="pt-3 border-t border-pink-100 flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsProductModalOpen(false)}
-                  className="px-4 py-2 border rounded-xl cursor-pointer"
+                  disabled={isSavingProduct}
+                  onClick={() => {
+                    setProductModalError(null);
+                    setIsProductModalOpen(false);
+                  }}
+                  className="px-4 py-2 border rounded-xl cursor-pointer disabled:opacity-50"
                 >
                   إلغاء
                 </button>
                 {!editingProduct.id && (
                   <button
                     type="button"
+                    disabled={isSavingProduct}
                     onClick={(e) => handleSaveProductSubmit(e as any, true)}
-                    className="px-4 py-2 bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A] rounded-xl font-bold flex items-center gap-1.5 cursor-pointer hover:bg-[#FCEFC7]"
+                    className="px-4 py-2 bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A] rounded-xl font-bold flex items-center gap-1.5 cursor-pointer hover:bg-[#FCEFC7] disabled:opacity-50"
                   >
                     <QrCode className="w-3.5 h-3.5" />
                     <span>حفظ وعرض الرابط وQR</span>
@@ -3581,9 +4519,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#AD647D] text-white rounded-xl font-bold cursor-pointer"
+                  disabled={isSavingProduct}
+                  className="px-5 py-2 bg-[#AD647D] text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
                 >
-                  حفظ في قاعدة البيانات
+                  {isSavingProduct ? 'جاري الحفظ...' : 'حفظ في قاعدة البيانات'}
                 </button>
               </div>
             </form>
@@ -3688,7 +4627,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <tr key={idx}>
                       <td className="p-2.5 font-bold">{it.name}</td>
                       <td className="p-2.5">{it.quantity}</td>
-                      <td className="p-2.5">{it.unitPrice} ر.س</td>
+                      <td className="p-2.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{it.unitPrice} ر.س</span>
+                          {it.originalPrice && it.originalPrice > it.unitPrice && (
+                            <span className="text-[10px] text-gray-400 line-through">{it.originalPrice} ر.س</span>
+                          )}
+                        </div>
+                      </td>
                       <td className="p-2.5 font-bold">{it.itemTotal} ر.س</td>
                     </tr>
                   ))}
@@ -3901,6 +4847,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       <ShareItemModal item={adminShareTarget} onClose={() => setAdminShareTarget(null)} />
+      {adminReviewLightbox && (
+        <ReviewImageLightbox
+          images={adminReviewLightbox.images}
+          initialIndex={adminReviewLightbox.index}
+          reviewerName={adminReviewLightbox.reviewerName}
+          onClose={() => setAdminReviewLightbox(null)}
+        />
+      )}
 
     </div>
   );

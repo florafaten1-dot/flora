@@ -396,8 +396,16 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                           <div className="text-[11px] text-gray-400 mt-0.5">
                             {new Date(ord.createdAt).toLocaleDateString('ar-SA')} • {ord.deliveryCity} ({ord.deliveryDistrict})
                           </div>
-                          <div className="text-[11px] text-gray-600 mt-1">
-                            {ord.items.map(i => i.name).join('، ')}
+                          <div className="text-[11px] text-gray-600 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+                            {ord.items.map((i, idx) => (
+                              <span key={idx} className="inline-flex items-center gap-1">
+                                <span>{i.quantity}× {i.name} ({i.unitPrice} ر.س)</span>
+                                {i.originalPrice && i.originalPrice > i.unitPrice && (
+                                  <span className="text-[10px] text-gray-400 line-through">{i.originalPrice} ر.س</span>
+                                )}
+                                {idx < ord.items.length - 1 && <span>،</span>}
+                              </span>
+                            ))}
                           </div>
                         </div>
 

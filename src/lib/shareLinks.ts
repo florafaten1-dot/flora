@@ -1,4 +1,5 @@
 import type { GiftPackage, Product } from '../types/index.js';
+import { resolveProductDiscount } from './discountUtils.js';
 
 export const DEFAULT_PUBLIC_STORE_URL = 'https://www.florafaten.store';
 
@@ -170,19 +171,30 @@ export function parseDirectItemRoute(
 
 /**
  * Resolves the strictly current active price for a product.
- * Never returns crossed-out or stale prices if salePrice is absent/invalid/greater than base price.
+ * Never returns crossed-out or stale prices if discount is disabled, expired, scheduled for future,
+ * or salePrice is absent/invalid/greater than base price.
  */
-export function resolveCurrentProductPrice(product: Pick<Product, 'price' | 'salePrice'>): {
+export function resolveCurrentProductPrice(
+  product: Pick<
+    Product,
+    | 'price'
+    | 'salePrice'
+    | 'discountEnabled'
+    | 'discountStartDate'
+    | 'discountEndDate'
+    | 'discountNoEndDate'
+  >
+): {
   currentPrice: number;
   originalPrice: number | null;
   hasDiscount: boolean;
 } {
-  const basePrice = Number(product.price) || 0;
-  const sale = typeof product.salePrice === 'number' ? Number(product.salePrice) : 0;
-  if (sale > 0 && sale < basePrice) {
-    return { currentPrice: sale, originalPrice: basePrice, hasDiscount: true };
-  }
-  return { currentPrice: basePrice, originalPrice: null, hasDiscount: false };
+  const resolved = resolveProductDiscount(product);
+  return {
+    currentPrice: resolved.currentPrice,
+    originalPrice: resolved.originalPrice,
+    hasDiscount: resolved.hasDiscount
+  };
 }
 
 /**

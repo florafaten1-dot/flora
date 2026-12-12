@@ -20,7 +20,9 @@ import {
   getDocs,
   getDoc,
   query,
-  where
+  where,
+  writeBatch,
+  deleteField
 } from 'firebase/firestore';
 import { 
   auth, 
@@ -32,6 +34,7 @@ import {
   storage,
   storageRef,
   uploadBytes,
+  uploadBytesResumable,
   getDownloadURL,
   deleteObject,
   googleProvider, 
@@ -39,6 +42,7 @@ import {
   handleFirestoreError, 
   OperationType 
 } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { 
   Product, 
   ProductColor,
@@ -67,14 +71,14 @@ import {
   SupportTicket,
   SupportTicketStatus,
   SupportMessage,
-  SupportInternalNote
+  SupportInternalNote,
+  ReviewAuditLog
 } from '../types';
 import { 
   STORE_OCCASIONS,
   INITIAL_CATEGORIES, 
   INITIAL_SETTINGS, 
   INITIAL_COUPONS,
-  INITIAL_REVIEWS,
   DEFAULT_ANNOUNCEMENT_SETTINGS,
   INITIAL_BANNERS,
   DEFAULT_BANNER_SLIDER_SETTINGS,
@@ -84,6 +88,106 @@ import {
 } from '../lib/initialData';
 import { isValidMakkahDeliveryDate } from '../lib/dateUtils';
 import { isSafeNavigationUrl, sanitizeSlugId } from '../lib/urlSafety';
+import {
+  isReviewApproved,
+  validateReviewImageFile
+} from '../lib/reviewUtils';
+import {
+  BANNER_MAX_IMAGE_BYTES,
+  DEFAULT_MAX_IMAGE_BYTES,
+  StoreMediaUploadResult,
+  UploadProgressInfo,
+  compressImageToSafeDataUrlInBrowser,
+  uploadStoreMediaAsset
+} from '../lib/mediaUpload';
+import {
+  ReviewWorkflowDeps,
+  addProductReviewWorkflow,
+  deleteProductReviewWorkflow,
+  moderateProductReviewWorkflow,
+  uploadReviewImagesWorkflow
+} from '../lib/reviewWorkflow';
+import {
+  buildBannerCreatePayload,
+  buildBannerUpdatePayload,
+  isBannerActiveAt,
+  normalizeBannerDoc
+} from '../lib/bannerUtils';
+import {
+  buildStoreProductDiscountConfig,
+  mergeProductDiscountSchedule,
+  resolveProductDiscount,
+  roundCurrency,
+  stripUndefinedDeep,
+  toLegacyRulesCompatibleProduct,
+  validateProductDiscountInput
+} from '../lib/discountUtils';
+
+async function blobToBase64Data(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة بيانات الصورة.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+async function reencodeImageBlobWithoutExif(
+  inputBlob: Blob,
+  targetMime: 'image/jpeg' | 'image/png' | 'image/webp'
+): Promise<Blob> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return inputBlob;
+  }
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(inputBlob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || canvas.width <= 0 || canvas.height <= 0) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(inputBlob);
+          return;
+        }
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob(
+          (cleanBlob) => {
+            URL.revokeObjectURL(objectUrl);
+            resolve(cleanBlob && cleanBlob.size > 0 ? cleanBlob : inputBlob);
+          },
+          targetMime,
+          targetMime === 'image/png' ? undefined : 0.92
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(inputBlob);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(inputBlob);
+    };
+    img.src = objectUrl;
+  });
+}
 
 // Initial sample affiliates to seed if empty
 const INITIAL_AFFILIATES: AffiliateProfile[] = [
@@ -219,7 +323,10 @@ interface StoreContextType {
   updateBanner: (id: string, updates: Partial<Banner>) => Promise<void>;
   deleteBanner: (id: string) => Promise<void>;
   reorderBanners: (orderedBanners: Banner[]) => Promise<void>;
-  uploadBannerImage: (file: File) => Promise<string>;
+  uploadBannerImage: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
   updateBannerSliderSettings: (settings: Partial<BannerSliderSettings>) => Promise<void>;
   updateFilterSettings: (next: FilterSettings) => Promise<void>;
   updateBottomNavSettings: (next: BottomNavSettings) => Promise<void>;
@@ -233,14 +340,19 @@ interface StoreContextType {
   coupons: Coupon[];
   orders: Order[];
   reviews: ProductReview[];
+  reviewAuditLogs: ReviewAuditLog[];
   getProductReviews: (productId: string) => ProductReview[];
+  verifyMyProductPurchase: (productId: string) => Promise<{ verified: boolean; verifiedOrderId: string | null }>;
+  uploadReviewImages: (productId: string, files: File[]) => Promise<string[]>;
   addProductReview: (reviewData: {
     productId: string;
     rating: number;
-    comment: string;
+    comment?: string;
     userName: string;
-    userEmail?: string;
-  }) => Promise<void>;
+    images?: string[];
+    files?: File[];
+    clientSubmissionKey?: string;
+  }) => Promise<ProductReview>;
   loadingData: boolean;
 
   // Cart
@@ -329,19 +441,36 @@ interface StoreContextType {
   togglePackageActive: (packageId: string, isActive: boolean) => Promise<void>;
   deletePackage: (packageId: string) => Promise<void>;
   reorderPackages: (orderedPackages: GiftPackage[]) => Promise<void>;
-  uploadPackageImage: (file: File) => Promise<string>;
+  uploadPackageImage: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
   saveOccasion: (occasion: Partial<OccasionInfo> & { name: string }) => Promise<string>;
   deleteOccasion: (occasionId: string) => Promise<void>;
   saveCategory: (category: Partial<Category> & { name: string; slug: string }) => Promise<void>;
   deleteCategory: (categoryId: string) => Promise<void>;
   saveSettings: (newSettings: StoreSettings) => Promise<void>;
-  uploadStoreLogo: (file: File) => Promise<string>;
+  uploadStoreLogo: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
   removeStoreLogo: () => Promise<void>;
   saveCoupon: (coupon: Partial<Coupon> & { code: string; discountValue: number }) => Promise<void>;
   deleteCoupon: (couponId: string) => Promise<void>;
-  deleteProductReview: (reviewId: string) => Promise<void>;
-  uploadProductImage: (file: File) => Promise<string>;
-  uploadCategoryImage: (file: File) => Promise<string>;
+  moderateProductReview: (
+    reviewId: string,
+    status: 'approved' | 'rejected',
+    moderationNote?: string
+  ) => Promise<void>;
+  deleteProductReview: (reviewId: string, reason?: string) => Promise<void>;
+  uploadProductImage: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
+  uploadCategoryImage: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
   clearAllMockImages: () => Promise<{ productsCleaned: number; categoriesCleaned: number; bannersCleaned: number }>;
   resetToInitialData: () => Promise<void>;
 
@@ -364,7 +493,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [serverStaffVerified, setServerStaffVerified] = useState(false);
   const [adminVerifyLoading, setAdminVerifyLoading] = useState(false);
   const [adminVerifyError, setAdminVerifyError] = useState<string | null>(null);
-  const [tokenClaimRole, setTokenClaimRole] = useState<'owner' | 'admin' | 'employee' | null>(null);
   const [interactiveAuthSeq, setInteractiveAuthSeq] = useState(0);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const verifySeqRef = React.useRef(0);
@@ -374,7 +502,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const profileSyncInFlightRef = React.useRef<{ uid: string; promise: Promise<UserProfile | null> } | null>(null);
 
   // Firestore Real-time Collections
-  const [products, setProducts] = useState<Product[]>([]);
+  const [rawProducts, setRawProducts] = useState<Product[]>([]);
   const [packages, setPackages] = useState<GiftPackage[]>([]);
   const [customOccasions, setCustomOccasions] = useState<OccasionInfo[]>([]);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
@@ -405,7 +533,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
   const [orders, setOrders] = useState<Order[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
-  const [reviews, setReviews] = useState<ProductReview[]>(INITIAL_REVIEWS);
+  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [reviewAuditLogs, setReviewAuditLogs] = useState<ReviewAuditLog[]>([]);
+  const inFlightReviewKeysRef = React.useRef<Set<string>>(new Set());
+  const recentReviewSubmissionsRef = React.useRef<Map<string, number>>(new Map());
   const [affiliates, setAffiliates] = useState<AffiliateProfile[]>(INITIAL_AFFILIATES);
   const [payouts, setPayouts] = useState<PayoutRequest[]>(INITIAL_PAYOUTS);
   const [loadingData, setLoadingData] = useState(true);
@@ -653,43 +784,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
         );
 
-        const loadClaimsAndProfile = async () => {
-          const [claimsOutcome] = await Promise.allSettled([
-            withTimeout(user.getIdTokenResult(), 5000, 'AUTH_CLAIMS_TIMEOUT'),
-            withTimeout(syncAuthenticatedUserProfile(user), 8000, 'AUTH_PROFILE_TIMEOUT').catch((err) => {
-              console.warn('Error loading user profile:', err);
-              return null;
-            })
-          ]);
-
-          if (!mounted) return;
-          if (claimsOutcome.status === 'fulfilled') {
-            const claims = claimsOutcome.value?.claims || {};
-            const cRole =
-              typeof claims.role === 'string' && ['owner', 'admin', 'employee'].includes(claims.role)
-                ? (claims.role as 'owner' | 'admin' | 'employee')
-                : claims.owner === true
-                ? 'owner'
-                : claims.admin === true
-                ? 'admin'
-                : null;
-            setTokenClaimRole(cRole);
-          } else {
-            setTokenClaimRole(null);
-          }
+        const loadUserProfile = async () => {
+          await withTimeout(syncAuthenticatedUserProfile(user), 8000, 'AUTH_PROFILE_TIMEOUT').catch((err) => {
+            console.warn('Error loading user profile:', err);
+            return null;
+          });
         };
 
         if (isSuperEmail) {
           // Owner email & emailVerified are already known synchronously from Firebase Auth;
           // release authLoading immediately so server verification + auto-redirect begin without Firestore waterfall lag.
-          setTokenClaimRole('owner');
           setAuthLoading(false);
-          void loadClaimsAndProfile();
+          void loadUserProfile();
           return;
         }
 
         try {
-          await loadClaimsAndProfile();
+          await loadUserProfile();
         } finally {
           if (mounted) setAuthLoading(false);
         }
@@ -701,7 +812,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         lastVerifiedUidRef.current = null;
         profileSyncInFlightRef.current = null;
         setUserProfile(null);
-        setTokenClaimRole(null);
         setServerStaffVerified(false);
         setAdminVerifyLoading(false);
         setAdminVerifyError(null);
@@ -825,9 +935,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 images: data.images || []
               });
             });
-            setProducts(prodList);
+            setRawProducts(prodList);
           } else {
-            setProducts([]);
+            setRawProducts([]);
           }
           setLoadingData(false);
         }, (err) => {
@@ -849,33 +959,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }, (err) => console.warn('Coupons snapshot:', err));
         unsubs.push(unsubCoupons);
 
-        // 5. Reviews collection (Public read)
-        const reviewsRef = collection(db, 'reviews');
-        const unsubReviews = onSnapshot(reviewsRef, async (querySnap) => {
-          if (!querySnap.empty) {
-            const revList: ProductReview[] = [];
-            querySnap.forEach((d) => revList.push({ ...d.data(), id: d.id } as ProductReview));
-            revList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            setReviews(revList);
-          } else {
-            setReviews([]);
-          }
-        }, (err) => console.warn('Reviews snapshot:', err));
-        unsubs.push(unsubReviews);
-
-        // 10. Banners collection (Preserve all banner images)
+        // 10. Banners collection (Preserve all existing banners and normalize safely)
         const bannersRef = collection(db, 'banners');
         const unsubBanners = onSnapshot(bannersRef, async (querySnap) => {
           if (!querySnap.empty) {
             const bList: Banner[] = [];
             querySnap.forEach((d) => {
               const data = d.data() as Banner;
-              bList.push({
-                ...data,
-                id: d.id,
-                imageUrl: data.imageUrl || '',
-                mobileImageUrl: data.mobileImageUrl || ''
-              });
+              bList.push(normalizeBannerDoc(d.id, data));
             });
             bList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
             setBanners(bList);
@@ -898,13 +989,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Strict Role resolution (no demo admin override, emailVerified required for SuperAdmin, suspended staff blocked)
+  // Strict Role resolution against Firestore user profile & verified SuperAdmin email
   const isEmailSuperAdmin = Boolean(
     currentUser?.emailVerified &&
     currentUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
   );
   const isSuspendedUser = !isEmailSuperAdmin && userProfile?.status === 'suspended';
-  const effectiveProfileRole = userProfile?.role || tokenClaimRole;
+  const effectiveProfileRole = userProfile?.role || null;
   const isOwner = !isSuspendedUser && (isEmailSuperAdmin || effectiveProfileRole === 'owner');
   const isAdmin = !isSuspendedUser && (isOwner || effectiveProfileRole === 'admin');
   const isStaff = !isSuspendedUser && (isOwner || isAdmin || effectiveProfileRole === 'employee');
@@ -1189,6 +1280,60 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [isStaff]);
 
+  const products = React.useMemo(
+    () => rawProducts.map((p) => mergeProductDiscountSchedule(p, settings.productDiscounts)),
+    [rawProducts, settings.productDiscounts]
+  );
+
+  // Keep cart item prices synchronized when product discounts start, end, or change
+  useEffect(() => {
+    if (products.length === 0) return;
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.itemType === 'package') return item;
+        const liveProd = products.find((p) => p.id === item.product.id);
+        if (!liveProd) return item;
+
+        const resolved = resolveProductDiscount(liveProd);
+        const sizeDelta = item.selectedSize?.priceDelta || 0;
+        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + (a.price || 0), 0);
+        const nextUnitPrice = roundCurrency(resolved.currentPrice + sizeDelta + addonsDelta);
+        const nextOriginalUnitPrice =
+          resolved.originalPrice !== null
+            ? roundCurrency(resolved.originalPrice + sizeDelta + addonsDelta)
+            : undefined;
+        const nextTotalPrice = roundCurrency(nextUnitPrice * item.quantity);
+
+        if (
+          item.unitPrice !== nextUnitPrice ||
+          item.originalUnitPrice !== nextOriginalUnitPrice ||
+          item.totalPrice !== nextTotalPrice ||
+          item.product.updatedAt !== liveProd.updatedAt ||
+          item.product.discountEnabled !== liveProd.discountEnabled ||
+          item.product.salePrice !== liveProd.salePrice
+        ) {
+          changed = true;
+          const updatedItem: CartItem = {
+            ...item,
+            product: liveProd,
+            unitPrice: nextUnitPrice,
+            totalPrice: nextTotalPrice
+          };
+          if (nextOriginalUnitPrice !== undefined) {
+            updatedItem.originalUnitPrice = nextOriginalUnitPrice;
+          } else {
+            delete updatedItem.originalUnitPrice;
+          }
+          return updatedItem;
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [products]);
+
   // Visible / Active catalog projections
   const visibleProducts = React.useMemo(
     () => products.filter((p) => p.isActive !== false),
@@ -1348,6 +1493,85 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [isStaff, currentUser]);
 
+  // Role-Scoped Real-Time Product Reviews & Moderation Audit Logs Listeners
+  useEffect(() => {
+    const unsubs: (() => void)[] = [];
+
+    if (isStaff && serverStaffVerified) {
+      const allReviewsRef = collection(db, 'reviews');
+      const unsubAllReviews = onSnapshot(
+        allReviewsRef,
+        (querySnap) => {
+          const revList: ProductReview[] = [];
+          querySnap.forEach((d) => revList.push({ ...d.data(), id: d.id } as ProductReview));
+          revList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setReviews(revList);
+        },
+        (err) => console.warn('Staff reviews snapshot:', err)
+      );
+      unsubs.push(unsubAllReviews);
+
+      const reviewLogsRef = collection(db, 'reviewAuditLogs');
+      const unsubReviewLogs = onSnapshot(
+        reviewLogsRef,
+        (querySnap) => {
+          const lList: ReviewAuditLog[] = [];
+          querySnap.forEach((d) => lList.push({ ...d.data(), id: d.id } as ReviewAuditLog));
+          lList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setReviewAuditLogs(lList);
+        },
+        (err) => console.warn('Staff reviewAuditLogs snapshot:', err)
+      );
+      unsubs.push(unsubReviewLogs);
+    } else {
+      setReviewAuditLogs([]);
+      let approvedList: ProductReview[] = [];
+      let ownList: ProductReview[] = [];
+
+      const publishMergedReviews = () => {
+        const mergedMap = new Map<string, ProductReview>();
+        for (const r of approvedList) mergedMap.set(r.id, r);
+        for (const r of ownList) mergedMap.set(r.id, r);
+        const merged = Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        setReviews(merged);
+      };
+
+      const approvedReviewsQuery = query(collection(db, 'reviews'), where('status', '==', 'approved'));
+      const unsubApproved = onSnapshot(
+        approvedReviewsQuery,
+        (querySnap) => {
+          const list: ProductReview[] = [];
+          querySnap.forEach((d) => list.push({ ...d.data(), id: d.id } as ProductReview));
+          approvedList = list;
+          publishMergedReviews();
+        },
+        (err) => console.warn('Public approved reviews snapshot:', err)
+      );
+      unsubs.push(unsubApproved);
+
+      if (currentUser) {
+        const ownReviewsQuery = query(collection(db, 'reviews'), where('userId', '==', currentUser.uid));
+        const unsubOwn = onSnapshot(
+          ownReviewsQuery,
+          (querySnap) => {
+            const list: ProductReview[] = [];
+            querySnap.forEach((d) => list.push({ ...d.data(), id: d.id } as ProductReview));
+            ownList = list;
+            publishMergedReviews();
+          },
+          (err) => console.warn('User own reviews snapshot:', err)
+        );
+        unsubs.push(unsubOwn);
+      }
+    }
+
+    return () => {
+      unsubs.forEach((unsub) => unsub());
+    };
+  }, [isStaff, serverStaffVerified, currentUser]);
+
   // Current user's affiliate profile (matched by userId or email)
   const currentAffiliateProfile = React.useMemo(() => {
     if (!currentUser) return null;
@@ -1416,8 +1640,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Update display name in Firebase Auth
       await updateProfile(user, { displayName: fullName });
 
-      // Create profile document
-      const isSuper = email.trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+      // Create profile document (only grant owner if email is already verified AND matches SUPER_ADMIN_EMAIL)
+      const isSuper = Boolean(
+        user.emailVerified &&
+        email.trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      );
       const newProf: UserProfile = {
         uid: user.uid,
         email: user.email || email.trim(),
@@ -1482,7 +1709,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAdminVerifyLoading(false);
       setAdminVerifyError(null);
       setUserProfile(null);
-      setTokenClaimRole(null);
     }
   };
 
@@ -1527,10 +1753,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ) => {
     if (product.isActive === false) return;
     const variationKey = `prod_${product.id}_${selectedColor?.id || 'default'}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
-    const basePrice = product.salePrice ?? product.price;
+    const resolvedDiscount = resolveProductDiscount(product);
+    const basePrice = resolvedDiscount.currentPrice;
     const sizeDelta = selectedSize?.priceDelta || 0;
     const addonsDelta = selectedAddons.reduce((sum, a) => sum + a.price, 0);
-    const unitPrice = basePrice + sizeDelta + addonsDelta;
+    const unitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+    const originalUnitPrice =
+      resolvedDiscount.originalPrice !== null
+        ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+        : undefined;
 
     setCart(prev => {
       const existingIndex = prev.findIndex(item => item.id === variationKey);
@@ -1539,8 +1770,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const newQty = updated[existingIndex].quantity + quantity;
         updated[existingIndex] = {
           ...updated[existingIndex],
+          product,
           quantity: newQty,
-          totalPrice: newQty * unitPrice,
+          unitPrice,
+          ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
+          totalPrice: roundCurrency(newQty * unitPrice),
           giftCardMessage: giftCardMessage || updated[existingIndex].giftCardMessage
         };
         return updated;
@@ -1555,7 +1789,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           selectedAddons,
           giftCardMessage,
           unitPrice,
-          totalPrice: unitPrice * quantity
+          ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
+          totalPrice: roundCurrency(unitPrice * quantity)
         };
         return [...prev, newItem];
       }
@@ -1870,7 +2105,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (realProduct.stock !== undefined && realProduct.stock < item.quantity) {
           throw new Error(`عذراً، الكمية المطلوبة من "${realProduct.name}" غير متوفرة حالياً (المتاح: ${realProduct.stock}).`);
         }
-        const basePrice = (typeof realProduct.salePrice === 'number' && realProduct.salePrice > 0) ? realProduct.salePrice : realProduct.price;
+        const discountInfo = resolveProductDiscount(realProduct);
+        const basePrice = discountInfo.currentPrice;
         let verifiedSize: ProductSize | undefined = undefined;
         let sizeDelta = 0;
         if (item.selectedSize) {
@@ -1903,9 +2139,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }
 
-        const unitPrice = basePrice + sizeDelta + addonsDelta;
-        const itemTotal = unitPrice * item.quantity;
-        verifiedSubtotal += itemTotal;
+        const unitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+        const originalPrice =
+          discountInfo.originalPrice !== null
+            ? roundCurrency(discountInfo.originalPrice + sizeDelta + addonsDelta)
+            : undefined;
+        const itemTotal = roundCurrency(unitPrice * item.quantity);
+        verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
 
         preparedItems.push({
           ...item,
@@ -1915,6 +2155,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           selectedSize: verifiedSize,
           selectedAddons: verifiedAddons,
           unitPrice,
+          ...(originalPrice !== undefined ? { originalPrice } : {}),
           itemTotal
         });
       }
@@ -2224,6 +2465,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const prodId = productData.id || `prod_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const timestamp = new Date().toISOString();
 
+    const inferredDiscountEnabled =
+      productData.discountEnabled !== undefined
+        ? Boolean(productData.discountEnabled)
+        : Boolean(
+            typeof productData.salePrice === 'number' &&
+              productData.salePrice > 0 &&
+              productData.salePrice < Number(productData.price)
+          );
+
+    const discountValidation = validateProductDiscountInput({
+      price: Number(productData.price),
+      salePrice: productData.salePrice,
+      discountEnabled: inferredDiscountEnabled,
+      discountStartDate: productData.discountStartDate,
+      discountEndDate: productData.discountEndDate,
+      discountNoEndDate: productData.discountNoEndDate ?? !productData.discountEndDate
+    });
+
+    if (!discountValidation.valid) {
+      throw new Error(discountValidation.error || 'بيانات التسعير والخصم غير صالحة.');
+    }
+
     const cleanImg = (productData.image && !productData.image.includes('unsplash.com')) ? productData.image : '';
     const cleanImgs = (productData.images || []).filter(i => i && !i.includes('unsplash.com'));
 
@@ -2243,12 +2506,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ? normalizedColors.filter(c => c.isActive !== false).reduce((sum, c) => sum + c.stock, 0)
       : (productData.stock !== undefined ? Number(productData.stock) : 10);
 
-    const fullProduct: Record<string, any> = {
+    const fullProductRaw: Record<string, any> = {
       id: prodId,
       name: productData.name,
       nameEn: productData.nameEn || '',
       description: productData.description || '',
-      price: Number(productData.price),
+      price: discountValidation.normalizedPrice,
+      discountEnabled: discountValidation.discountEnabled,
+      discountNoEndDate: discountValidation.discountNoEndDate,
       category: productData.category,
       categoryName: categories.find(c => c.slug === productData.category)?.name || 'عام',
       image: cleanImg,
@@ -2269,21 +2534,81 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         { id: 'a2', name: 'بالون هيليوم مميز', price: 30, icon: '🎈' }
       ],
       occasions: Array.isArray(productData.occasions) ? productData.occasions : [],
-      rating: productData.rating || 5.0,
-      reviewsCount: productData.reviewsCount || 1,
+      rating: typeof productData.rating === 'number' ? productData.rating : 0,
+      reviewsCount: typeof productData.reviewsCount === 'number' ? productData.reviewsCount : 0,
       allowCardMessage: productData.allowCardMessage ?? true,
       createdAt: productData.createdAt || timestamp,
       updatedAt: timestamp
     };
 
-    if (typeof productData.salePrice === 'number' && productData.salePrice > 0) {
-      fullProduct.salePrice = Number(productData.salePrice);
+    if (discountValidation.discountEnabled && discountValidation.normalizedSalePrice) {
+      fullProductRaw.salePrice = discountValidation.normalizedSalePrice;
     }
+    if (discountValidation.discountStartDate) {
+      fullProductRaw.discountStartDate = discountValidation.discountStartDate;
+    }
+    if (!discountValidation.discountNoEndDate && discountValidation.discountEndDate) {
+      fullProductRaw.discountEndDate = discountValidation.discountEndDate;
+    }
+
+    const fullProduct = stripUndefinedDeep(fullProductRaw);
+    const discountCfg = stripUndefinedDeep(
+      buildStoreProductDiscountConfig(discountValidation, timestamp)
+    );
+
+    const persistDiscountSettingsEntry = async () => {
+      const nextProductDiscounts = {
+        ...(settings.productDiscounts || {}),
+        [prodId]: discountCfg
+      };
+      await setDoc(
+        doc(db, 'storeSettings', 'general'),
+        stripUndefinedDeep({
+          storeName: settings.storeName || INITIAL_SETTINGS.storeName,
+          productDiscounts: nextProductDiscounts,
+          updatedAt: timestamp
+        }),
+        { merge: true }
+      );
+      setSettings((prev) => ({
+        ...prev,
+        productDiscounts: nextProductDiscounts
+      }));
+    };
 
     try {
       await setDoc(doc(db, 'products', prodId), fullProduct);
+      if (settings.productDiscounts?.[prodId]) {
+        const cleanedDiscounts = { ...(settings.productDiscounts || {}) };
+        delete cleanedDiscounts[prodId];
+        await setDoc(
+          doc(db, 'storeSettings', 'general'),
+          stripUndefinedDeep({
+            storeName: settings.storeName || INITIAL_SETTINGS.storeName,
+            productDiscounts: cleanedDiscounts,
+            updatedAt: timestamp
+          }),
+          { merge: true }
+        ).catch(() => {});
+      }
       return prodId;
-    } catch (error) {
+    } catch (error: any) {
+      const code = String(error?.code || '');
+      const msg = String(error?.message || '').toLowerCase();
+      if (code.includes('permission-denied') || msg.includes('permission')) {
+        // Fallback for live Firestore rules where `products` document allowlist does not yet include `discount*` fields:
+        // write rules-compatible product document (with original `price` + active `salePrice` only)
+        // and store full discount schedule metadata inside `storeSettings/general.productDiscounts`.
+        try {
+          const rulesSafeProduct = toLegacyRulesCompatibleProduct(fullProduct);
+          await setDoc(doc(db, 'products', prodId), rulesSafeProduct);
+          await persistDiscountSettingsEntry();
+          return prodId;
+        } catch (fallbackErr) {
+          handleFirestoreError(fallbackErr, OperationType.WRITE, `products/${prodId}`);
+          throw fallbackErr;
+        }
+      }
       handleFirestoreError(error, OperationType.WRITE, `products/${prodId}`);
       throw error;
     }
@@ -2305,6 +2630,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deleteProduct = async (productId: string) => {
     try {
       await deleteDoc(doc(db, 'products', productId));
+      if (settings.productDiscounts?.[productId]) {
+        const nextProductDiscounts = { ...(settings.productDiscounts || {}) };
+        delete nextProductDiscounts[productId];
+        await setDoc(
+          doc(db, 'storeSettings', 'general'),
+          {
+            storeName: settings.storeName || INITIAL_SETTINGS.storeName,
+            productDiscounts: nextProductDiscounts,
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
       throw error;
@@ -2549,46 +2887,78 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const uploadStoreLogo = async (file: File): Promise<string> => {
-    // Generate safe storage path
-    const extension = file.name.split('.').pop() || 'png';
-    const filePath = `store/logo_${Date.now()}.${extension}`;
-    const fileRef = storageRef(storage, filePath);
+  const buildStoreMediaTransport = () => ({
+    bucketName: firebaseConfig.storageBucket || '',
+    uploadResumable: (
+      storagePath: string,
+      blob: Blob,
+      metadata: { contentType: string; customMetadata?: Record<string, string> }
+    ) => uploadBytesResumable(storageRef(storage, storagePath), blob, metadata),
+    getDownloadURL: (refObj: unknown) => getDownloadURL(refObj as any),
+    deleteObjectByPath: async (storagePath: string) => {
+      await deleteObject(storageRef(storage, storagePath));
+    },
+    compressForInlineFallback: compressImageToSafeDataUrlInBrowser
+  });
+
+  const uploadStoreLogo = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    const previousLogoStoragePath = settings.logoStoragePath;
+
+    const uploadResult = await uploadStoreMediaAsset({
+      file,
+      folder: 'store',
+      prefix: 'logo',
+      maxBytes: DEFAULT_MAX_IMAGE_BYTES,
+      uploadedByEmail: currentUser?.email || undefined,
+      isAuthorizedStaff: Boolean(isStaff && serverStaffVerified && currentUser),
+      allowInlineFallbackWhenBucketMissing: true,
+      onProgress: options?.onProgress,
+      transport: buildStoreMediaTransport()
+    });
+
+    options?.onResult?.(uploadResult);
+
+    // Persist in central storeSettings document BEFORE touching any previous logo
+    const updatedSettings: StoreSettings = {
+      ...settings,
+      logoUrl: uploadResult.url,
+      logoStoragePath: uploadResult.storagePath,
+      updatedAt: new Date().toISOString()
+    };
 
     try {
-      // 1. Upload to Firebase Storage
-      const snapshot = await uploadBytes(fileRef, file, {
-        contentType: file.type || 'image/png',
-        customMetadata: {
-          uploadedBy: currentUser?.email || 'admin',
-          app: 'Flora Faten Store'
-        }
-      });
-
-      // 2. Obtain permanent download URL
-      const downloadUrl = await getDownloadURL(snapshot.ref);
-
-      // 3. Persist in central storeSettings document
-      const updatedSettings: StoreSettings = {
-        ...settings,
-        logoUrl: downloadUrl,
-        logoStoragePath: filePath,
-        updatedAt: new Date().toISOString()
-      };
-
       await setDoc(doc(db, 'storeSettings', 'general'), updatedSettings);
       setSettings(updatedSettings);
-
-      return downloadUrl;
-    } catch (error) {
-      console.error('Firebase Storage logo upload error:', error);
-      throw error;
+    } catch (firestoreErr) {
+      if (uploadResult.storagePath) {
+        await deleteObject(storageRef(storage, uploadResult.storagePath)).catch(() => {});
+      }
+      handleFirestoreError(firestoreErr, OperationType.WRITE, 'storeSettings/general');
+      throw firestoreErr;
     }
+
+    // Only delete old logo object AFTER replacement upload + Firestore persistence succeeded
+    if (
+      uploadResult.storageProvider === 'firebase_storage' &&
+      previousLogoStoragePath &&
+      previousLogoStoragePath !== uploadResult.storagePath
+    ) {
+      void deleteObject(storageRef(storage, previousLogoStoragePath)).catch((cleanupErr) => {
+        console.warn('Previous store logo cleanup warning:', cleanupErr);
+      });
+    }
+
+    return uploadResult.url;
   };
 
   const removeStoreLogo = async (): Promise<void> => {
+    if (!isStaff || !serverStaffVerified || !currentUser) {
+      throw new Error('غير مصرح لك بحذف شعار المتجر.');
+    }
     try {
-      // If there's an existing storage path, attempt deletion from bucket
       if (settings.logoStoragePath) {
         try {
           const fileRef = storageRef(storage, settings.logoStoragePath);
@@ -2598,7 +2968,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Update settings document to remove logo
       const updatedSettings: StoreSettings = {
         ...settings,
         logoUrl: '',
@@ -2644,113 +3013,162 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  // Public storefront product reviews: ONLY approved reviews (never expose pending/rejected)
   const getProductReviews = (productId: string): ProductReview[] => {
-    return reviews.filter(r => r.productId === productId);
+    return reviews.filter((r) => r.productId === productId && isReviewApproved(r));
+  };
+
+  // Optional non-blocking customer self-check against server completed orders
+  const verifyMyProductPurchase = async (
+    productId: string
+  ): Promise<{ verified: boolean; verifiedOrderId: string | null }> => {
+    if (!currentUser || !productId) {
+      return { verified: false, verifiedOrderId: null };
+    }
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/reviews/verify-purchase', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ productId })
+      });
+      if (!res.ok) {
+        return { verified: false, verifiedOrderId: null };
+      }
+      const data = await res.json().catch(() => null);
+      return {
+        verified: Boolean(data?.success && data?.verified),
+        verifiedOrderId: typeof data?.verifiedOrderId === 'string' ? data.verifiedOrderId : null
+      };
+    } catch {
+      return { verified: false, verifiedOrderId: null };
+    }
+  };
+
+  const buildReviewWorkflowDeps = (): ReviewWorkflowDeps => ({
+    currentUser,
+    userProfileDisplayName: userProfile?.displayName,
+    isStaff,
+    serverStaffVerified,
+    products,
+    reviews,
+    inFlightKeys: inFlightReviewKeysRef.current,
+    recentSubmissions: recentReviewSubmissionsRef.current,
+    deleteFieldSentinel: () => deleteField(),
+    fetchFn: fetch,
+    blobToBase64: blobToBase64Data,
+    base64ToBlob,
+    reencodeWithoutExif: reencodeImageBlobWithoutExif,
+    validateImageFile: validateReviewImageFile,
+    uploadStorageObject: async (objectPath, blob, contentType) => {
+      const snap = await uploadBytes(storageRef(storage, objectPath), blob, { contentType });
+      return getDownloadURL(snap.ref);
+    },
+    deleteStorageObject: async (objectPath) => {
+      await deleteObject(storageRef(storage, objectPath));
+    },
+    setReviewDoc: async (reviewId, review) => {
+      await setDoc(doc(db, 'reviews', reviewId), review);
+    },
+    getReviewDoc: async (reviewId) => {
+      const snap = await getDoc(doc(db, 'reviews', reviewId));
+      return snap.exists() ? ({ ...(snap.data() as ProductReview), id: snap.id }) : null;
+    },
+    createBatch: () => {
+      const batch = writeBatch(db);
+      const docRefFromPath = (pathStr: string) => {
+        const parts = pathStr.split('/').filter(Boolean);
+        return doc(db, parts[0], ...parts.slice(1));
+      };
+      return {
+        update: (pathStr, data) => {
+          batch.update(docRefFromPath(pathStr), data);
+        },
+        set: (pathStr, data) => {
+          batch.set(docRefFromPath(pathStr), data);
+        },
+        delete: (pathStr) => {
+          batch.delete(docRefFromPath(pathStr));
+        },
+        commit: () => batch.commit()
+      };
+    },
+    onReviewAdded: (newReview) => {
+      setReviews((prev) => [newReview, ...prev.filter((r) => r.id !== newReview.id)]);
+    },
+    onModerationCommitted: ({ nextReviews, productId, stats, auditLog }) => {
+      setReviews(nextReviews);
+      setRawProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? { ...p, rating: stats.averageRating, reviewsCount: stats.totalCount }
+            : p
+        )
+      );
+      setReviewAuditLogs((prev) => [auditLog, ...prev]);
+    }
+  });
+
+  const uploadReviewImages = async (productId: string, files: File[]): Promise<string[]> => {
+    return uploadReviewImagesWorkflow(buildReviewWorkflowDeps(), productId, files);
   };
 
   const addProductReview = async (reviewData: {
     productId: string;
     rating: number;
-    comment: string;
+    comment?: string;
     userName: string;
-    userEmail?: string;
-  }) => {
+    images?: string[];
+    files?: File[];
+    clientSubmissionKey?: string;
+  }): Promise<ProductReview> => {
     try {
-      const reviewId = `rev_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const cleanRating = Math.max(1, Math.min(5, Math.round(reviewData.rating)));
-
-      // Check whether user or email has an actual completed order containing this product
-      const targetEmail = (reviewData.userEmail || currentUser?.email || '').toLowerCase().trim();
-      const hasCompletedPurchase = orders.some(ord => {
-        if (ord.status !== 'completed') return false;
-        const matchesUser = Boolean(
-          (currentUser?.uid && ord.userId === currentUser.uid) ||
-          (targetEmail && ord.customerEmail && ord.customerEmail.toLowerCase().trim() === targetEmail)
-        );
-        const hasItem = ord.items && Array.isArray(ord.items) && ord.items.some(item => item.productId === reviewData.productId);
-        return matchesUser && hasItem;
-      });
-
-      const newReview: ProductReview = {
-        id: reviewId,
+      return await addProductReviewWorkflow(buildReviewWorkflowDeps(), {
         productId: reviewData.productId,
-        userId: currentUser?.uid,
-        userName: reviewData.userName.trim() || 'عميل فلورا فاتن',
-        userEmail: reviewData.userEmail?.trim() || currentUser?.email || undefined,
-        rating: cleanRating,
-        comment: reviewData.comment.trim(),
-        createdAt: new Date().toISOString(),
-        verifiedPurchase: hasCompletedPurchase
-      };
-
-      // 1. Save review to Firestore
-      await setDoc(doc(db, 'reviews', reviewId), newReview);
-
-      // 2. Compute updated average rating and reviews count for target product
-      const existingProductReviews = reviews.filter(r => r.productId === reviewData.productId && r.id !== reviewId);
-      const allRatings = [...existingProductReviews.map(r => r.rating), cleanRating];
-      const newReviewsCount = allRatings.length;
-      const sumRatings = allRatings.reduce((sum, r) => sum + r, 0);
-      const newAverageRating = Number((sumRatings / newReviewsCount).toFixed(1));
-
-      // 3. Update the product document in Firestore
-      const productDocRef = doc(db, 'products', reviewData.productId);
-      await updateDoc(productDocRef, {
-        rating: newAverageRating,
-        reviewsCount: newReviewsCount,
-        updatedAt: new Date().toISOString()
-      }).catch((err) => {
-        console.warn('Could not update rating on product doc:', err);
+        rating: reviewData.rating,
+        comment: reviewData.comment,
+        userName: reviewData.userName,
+        files: reviewData.files,
+        clientSubmissionKey: reviewData.clientSubmissionKey
       });
-
-      // Optimistic state updates
-      setReviews(prev => [newReview, ...prev.filter(r => r.id !== reviewId)]);
-      setProducts(prev => prev.map(p => {
-        if (p.id === reviewData.productId) {
-          return {
-            ...p,
-            rating: newAverageRating,
-            reviewsCount: newReviewsCount
-          };
-        }
-        return p;
-      }));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'reviews');
+    } catch (error: any) {
+      if (error?.code && String(error.code).includes('firestore')) {
+        handleFirestoreError(error, OperationType.CREATE, 'reviews');
+      }
       throw error;
     }
   };
 
-  const deleteProductReview = async (reviewId: string) => {
+  const moderateProductReview = async (
+    reviewId: string,
+    status: 'approved' | 'rejected',
+    moderationNote?: string
+  ) => {
     try {
-      const targetReview = reviews.find(r => r.id === reviewId);
-      await deleteDoc(doc(db, 'reviews', reviewId));
-
-      setReviews(prev => prev.filter(r => r.id !== reviewId));
-
-      if (targetReview) {
-        const remainingForProduct = reviews.filter(r => r.productId === targetReview.productId && r.id !== reviewId);
-        const newCount = remainingForProduct.length;
-        const newAverage = newCount > 0 
-          ? Number((remainingForProduct.reduce((sum, r) => sum + r.rating, 0) / newCount).toFixed(1))
-          : 5.0;
-
-        const productDocRef = doc(db, 'products', targetReview.productId);
-        await updateDoc(productDocRef, {
-          rating: newAverage,
-          reviewsCount: newCount,
-          updatedAt: new Date().toISOString()
-        }).catch(e => console.warn('Product doc update error on deleteReview', e));
-
-        setProducts(prev => prev.map(p => {
-          if (p.id === targetReview.productId) {
-            return { ...p, rating: newAverage, reviewsCount: newCount };
-          }
-          return p;
-        }));
+      await moderateProductReviewWorkflow(
+        buildReviewWorkflowDeps(),
+        reviewId,
+        status,
+        moderationNote
+      );
+    } catch (error: any) {
+      if (error?.code && String(error.code).includes('permission-denied')) {
+        handleFirestoreError(error, OperationType.UPDATE, `reviews/${reviewId}`);
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `reviews/${reviewId}`);
+      throw error;
+    }
+  };
+
+  const deleteProductReview = async (reviewId: string, reason?: string) => {
+    try {
+      await deleteProductReviewWorkflow(buildReviewWorkflowDeps(), reviewId, reason);
+    } catch (error: any) {
+      if (error?.code && String(error.code).includes('permission-denied')) {
+        handleFirestoreError(error, OperationType.DELETE, `reviews/${reviewId}`);
+      }
       throw error;
     }
   };
@@ -2759,14 +3177,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const activeBanners = React.useMemo(() => {
     const now = new Date();
     return banners
-      .filter((b) => {
-        if (!b.isActive) return false;
-        // Strict guard: image must exist and be non-empty
-        if (!b.imageUrl || !b.imageUrl.trim()) return false;
-        if (b.startDate && new Date(b.startDate) > now) return false;
-        if (b.endDate && new Date(b.endDate) < now) return false;
-        return true;
-      })
+      .filter((b) => isBannerActiveAt(b, now))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }, [banners]);
 
@@ -2780,16 +3191,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const addBanner = async (bannerData: Omit<Banner, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> => {
     try {
       const bannerId = `banner_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const now = new Date().toISOString();
-      const newBanner: Banner = {
-        ...bannerData,
+      const { firestoreData, bannerState } = buildBannerCreatePayload(bannerData, {
         id: bannerId,
-        order: bannerData.order ?? (banners.length + 1),
-        createdAt: now,
-        updatedAt: now
-      };
-      await setDoc(doc(db, 'banners', bannerId), newBanner);
-      setBanners(prev => [...prev, newBanner].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)));
+        defaultOrder: banners.length + 1
+      });
+      await setDoc(doc(db, 'banners', bannerId), firestoreData);
+      setBanners((prev) => {
+        const next = prev.some((b) => b.id === bannerId)
+          ? prev.map((b) => (b.id === bannerId ? bannerState : b))
+          : [...prev, bannerState];
+        return next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      });
       return bannerId;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'banners');
@@ -2799,12 +3211,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateBanner = async (id: string, updates: Partial<Banner>): Promise<void> => {
     try {
-      const now = new Date().toISOString();
-      await updateDoc(doc(db, 'banners', id), {
-        ...updates,
-        updatedAt: now
+      const existingBanner = banners.find((b) => b.id === id);
+      const { firestoreUpdate, applyToBannerState } = buildBannerUpdatePayload(updates, {
+        deleteFieldSentinel: () => deleteField(),
+        existingBanner
       });
-      setBanners(prev => prev.map(b => b.id === id ? { ...b, ...updates, updatedAt: now } : b));
+      await updateDoc(doc(db, 'banners', id), firestoreUpdate);
+      setBanners((prev) =>
+        prev
+          .map((b) => (b.id === id ? applyToBannerState(b) : b))
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `banners/${id}`);
       throw error;
@@ -2825,53 +3242,73 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const now = new Date().toISOString();
       const promises = orderedBanners.map((b, idx) => {
+        const nextOrder = Math.min(1000, Math.max(0, idx + 1));
         return updateDoc(doc(db, 'banners', b.id), {
-          order: idx + 1,
+          order: nextOrder,
           updatedAt: now
         });
       });
       await Promise.all(promises);
-      setBanners(orderedBanners.map((b, idx) => ({ ...b, order: idx + 1 })));
+      setBanners(
+        orderedBanners.map((b, idx) => ({
+          ...b,
+          order: Math.min(1000, Math.max(0, idx + 1)),
+          updatedAt: now
+        }))
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, 'banners/reorder');
       throw error;
     }
   };
 
-  const uploadImageFile = async (file: File, folder: string): Promise<string> => {
-    try {
-      const extension = file.name.split('.').pop() || 'jpg';
-      const filename = `${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${extension}`;
-      const fileRef = storageRef(storage, filename);
-      const snapshot = await uploadBytes(fileRef, file, {
-        contentType: file.type || 'image/jpeg'
-      });
-      return await getDownloadURL(snapshot.ref);
-    } catch (storageError) {
-      console.warn(`Storage upload for ${folder} fallback to Data URL:`, storageError);
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
+  const uploadImageFile = async (
+    file: File,
+    folder: 'banners' | 'products' | 'packages' | 'categories',
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    const maxBytes = folder === 'banners' ? BANNER_MAX_IMAGE_BYTES : DEFAULT_MAX_IMAGE_BYTES;
+    const res = await uploadStoreMediaAsset({
+      file,
+      folder,
+      prefix: folder.slice(0, 6),
+      maxBytes,
+      uploadedByEmail: currentUser?.email || undefined,
+      isAuthorizedStaff: Boolean(isStaff && serverStaffVerified && currentUser),
+      allowInlineFallbackWhenBucketMissing: true,
+      onProgress: options?.onProgress,
+      transport: buildStoreMediaTransport()
+    });
+    options?.onResult?.(res);
+    return res.url;
   };
 
-  const uploadBannerImage = async (file: File): Promise<string> => {
-    return uploadImageFile(file, 'banners');
+  const uploadBannerImage = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    return uploadImageFile(file, 'banners', options);
   };
 
-  const uploadProductImage = async (file: File): Promise<string> => {
-    return uploadImageFile(file, 'products');
+  const uploadProductImage = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    return uploadImageFile(file, 'products', options);
   };
 
-  const uploadPackageImage = async (file: File): Promise<string> => {
-    return uploadImageFile(file, 'packages');
+  const uploadPackageImage = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    return uploadImageFile(file, 'packages', options);
   };
 
-  const uploadCategoryImage = async (file: File): Promise<string> => {
-    return uploadImageFile(file, 'categories');
+  const uploadCategoryImage = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ): Promise<string> => {
+    return uploadImageFile(file, 'categories', options);
   };
 
   // Safe image protection: preserve all product, category, and banner images from automatic or unintended deletion
@@ -3206,8 +3643,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       saveCoupon,
       deleteCoupon,
       reviews,
+      reviewAuditLogs,
       getProductReviews,
+      verifyMyProductPurchase,
+      uploadReviewImages,
       addProductReview,
+      moderateProductReview,
       deleteProductReview,
       uploadProductImage,
       uploadCategoryImage,

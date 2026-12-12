@@ -5,6 +5,8 @@ import {
   ProductReview,
   SortOptionId
 } from '../types';
+import { isReviewApproved } from './reviewUtils';
+import { resolveProductDiscount } from './discountUtils';
 
 export interface ProductReviewStats {
   averageRating: number;
@@ -27,7 +29,7 @@ export function buildCompletedSalesMap(orders: Order[]): Record<string, number> 
 export function buildRealReviewStatsMap(reviews: ProductReview[]): Record<string, ProductReviewStats> {
   const sums: Record<string, { sum: number; count: number }> = {};
   for (const rev of reviews) {
-    if (!rev.productId) continue;
+    if (!rev.productId || !isReviewApproved(rev)) continue;
     const rating = Math.max(1, Math.min(5, Number(rev.rating) || 0));
     if (!sums[rev.productId]) {
       sums[rev.productId] = { sum: 0, count: 0 };
@@ -87,8 +89,8 @@ export function filterAndSortProducts({
       return matchesCategory && matchesOccasion && matchesFlowerType && matchesSearch;
     })
     .sort((a, b) => {
-      const priceA = a.salePrice ?? a.price;
-      const priceB = b.salePrice ?? b.price;
+      const priceA = resolveProductDiscount(a).currentPrice;
+      const priceB = resolveProductDiscount(b).currentPrice;
 
       if (sortBy === 'price_asc') return priceA - priceB;
       if (sortBy === 'price_desc') return priceB - priceA;

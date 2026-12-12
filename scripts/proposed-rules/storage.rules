@@ -1,0 +1,129 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // NOTE ON NAMED FIRESTORE DATABASE LIMITATION:
+    // Firebase Storage Security Rules' `firestore.*()` helpers only support `/databases/(default)/documents`,
+    // whereas Flora Faten uses named Firestore database `ai-studio-florafaten-d54653d7-202b-4a38-81a7-c17e3e1962f6`.
+    // Therefore, these proposed Storage rules NEVER query `(default)` and NEVER rely on unbacked Custom Claims.
+    // Direct client writes for staff assets/publicReviews are restricted to verified SuperAdmin (`isSuperAdmin()`),
+    // while non-owner staff promotion/deletion runs through verified server routes (`FIREBASE_SERVICE_ACCOUNT_JSON`).
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'floraf.aten1@gmail.com';
+    }
+
+    // Strict raster image validation (PNG, JPG/JPEG, WebP ONLY — SVG explicitly excluded)
+    function isValidRasterImage(maxSizeMB) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxSizeMB * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // ========================================================
+    // 1. Public Store Assets (Strictly scoped image paths)
+    // ========================================================
+    match /products/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /packages/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /categories/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /banners/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(10);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /branding/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /store/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    // ========================================================
+    // 2. Hardened Customer Review Staging vs Approved Public Images
+    // ========================================================
+    match /reviewUploads/{userId}/{productId}/{fileName} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        isValidRasterImage(5);
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+    }
+
+    match /publicReviews/{productId}/{reviewId}/{fileName} {
+      allow read: if true;
+      allow create, update: if isSuperAdmin() && isValidRasterImage(5);
+      allow delete: if isSuperAdmin();
+    }
+
+    // ========================================================
+    // 3. User Private Uploads (Profile photos)
+    // ========================================================
+    match /users/{userId}/{fileName} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+      allow create, update: if isAuthenticated() && request.auth.uid == userId && isValidRasterImage(3);
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+    }
+
+    // ========================================================
+    // 4. Private Orders & Receipts
+    // ========================================================
+    match /orders/{orderId}/{fileName} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    match /receipts/{fileName} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // ========================================================
+    // 5. Support Ticket Attachments (Customer Owner + SuperAdmin)
+    // ========================================================
+    match /support/{userId}/{fileName} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+      allow create, update: if isAuthenticated() && request.auth.uid == userId && isValidRasterImage(5);
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+    }
+
+    // ========================================================
+    // 6. Default Deny for all other paths
+    // ========================================================
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

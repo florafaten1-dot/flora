@@ -90,7 +90,12 @@ export const OrderEmailPreviewModal: React.FC<OrderEmailPreviewModalProps> = ({
                   <div key={idx} className="py-2 flex justify-between items-center">
                     <div>
                       <div className="font-bold text-gray-800">{item.name}</div>
-                      <div className="text-[10px] text-gray-400">الكمية: {item.quantity} × {item.unitPrice} ر.س</div>
+                      <div className="text-[10px] text-gray-400 flex items-center gap-1.5">
+                        <span>الكمية: {item.quantity} × {item.unitPrice} ر.س</span>
+                        {item.originalPrice && item.originalPrice > item.unitPrice && (
+                          <span className="line-through text-gray-400">{item.originalPrice} ر.س</span>
+                        )}
+                      </div>
                     </div>
                     <div className="font-bold text-[#AD647D]">{item.itemTotal} ر.س</div>
                   </div>

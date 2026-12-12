@@ -11,6 +11,10 @@
         "description": { "type": "string" },
         "price": { "type": "number" },
         "salePrice": { "type": "number" },
+        "discountEnabled": { "type": "boolean" },
+        "discountStartDate": { "type": "string" },
+        "discountEndDate": { "type": "string" },
+        "discountNoEndDate": { "type": "boolean" },
         "category": { "type": "string" },
         "image": { "type": "string" },
         "stock": { "type": "number" },
@@ -128,6 +132,7 @@
         "filterSettings": { "type": "object" },
         "bottomNavSettings": { "type": "object" },
         "supportSettings": { "type": "object" },
+        "productDiscounts": { "type": "object" },
         "updatedAt": { "type": "string" }
       },
       "required": ["storeName"]

@@ -15,6 +15,19 @@
 import fs from 'fs';
 import path from 'path';
 import { INITIAL_SETTINGS, STORE_OCCASIONS } from '../src/lib/initialData';
+import {
+  moderateProductReviewWorkflow,
+  deleteProductReviewWorkflow,
+  ReviewWorkflowDeps
+} from '../src/lib/reviewWorkflow';
+import {
+  BANNER_MAX_IMAGE_BYTES,
+  DEFAULT_MAX_IMAGE_BYTES,
+  MediaUploadTransport,
+  classifyFirebaseStorageError,
+  uploadStoreMediaAsset,
+  validateAdminImageMetadata
+} from '../src/lib/mediaUpload';
 
 let passedTests = 0;
 let failedTests = 0;
@@ -1239,6 +1252,1156 @@ try {
   testServer.close();
 }
 
+// --- 18. Product Ratings, Server Binary Image Verification & Hardened Moderation Lifecycle ---
+console.log('\n--- 18. Product Ratings, Server Binary Image Inspection & Hardened Moderation ---');
+
+const {
+  RATING_LABELS_AR,
+  REVIEW_MAX_IMAGES,
+  REVIEW_MAX_IMAGE_BYTES,
+  getRatingDescriptionAr,
+  isReviewApproved,
+  getNormalizedReviewStatus,
+  computeApprovedProductReviewStats,
+  sortProductReviews,
+  hasCompletedPurchaseForProduct,
+  validateReviewImageMetadata,
+  detectImageSignatureFromBytes,
+  sanitizeReviewImageUrls,
+  sanitizePublicReviewImageUrls,
+  sanitizeStagingReviewImageUrls,
+  extractStorageObjectPathFromUrl,
+  isDuplicateReviewSubmission
+} = await import('../src/lib/reviewUtils');
+
+const { validateReviewImageBuffer } = await import('../src/lib/serverImageValidation');
+const { INITIAL_REVIEWS } = await import('../src/lib/initialData');
+
+// 18.1 All 5 star labels match requested Arabic UX
+assert(
+  getRatingDescriptionAr(1) === 'سيئ جدًا' &&
+  getRatingDescriptionAr(2) === 'سيئ' &&
+  getRatingDescriptionAr(3) === 'متوسط' &&
+  getRatingDescriptionAr(4) === 'ممتاز' &&
+  getRatingDescriptionAr(5) === 'رائع' &&
+  Object.keys(RATING_LABELS_AR).length === 5,
+  '18.1 All 1–5 star rating labels return exact Arabic UX descriptions'
+);
+
+// 18.2 Zero fake/demo seed reviews & fail-closed status on missing status
+assert(
+  Array.isArray(INITIAL_REVIEWS) &&
+  INITIAL_REVIEWS.length === 0 &&
+  isReviewApproved({ status: undefined } as any) === false &&
+  isReviewApproved({ status: 'pending' }) === false &&
+  isReviewApproved({ status: 'rejected' }) === false &&
+  isReviewApproved({ status: 'approved' }) === true &&
+  getNormalizedReviewStatus({ status: undefined } as any) === 'pending',
+  '18.2 INITIAL_REVIEWS is empty and isReviewApproved / getNormalizedReviewStatus fail closed to pending'
+);
+
+// 18.3 Client metadata + server deep binary image inspection (real PNG/JPEG/WebP vs polyglot/SVG/PHP/corrupt)
+const realPngObj = new PNG({ width: 2, height: 2 });
+realPngObj.data.fill(255);
+const realPngBuffer = PNG.sync.write(realPngObj);
+
+// Minimal valid JPEG structure (SOI + APP0 + SOF0 2x2 + SOS + EOI)
+const realJpegBuffer = Buffer.from([
+  0xff, 0xd8,
+  0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+  0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x02, 0x00, 0x02, 0x01, 0x01, 0x11, 0x00,
+  0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+  0xff, 0xd9
+]);
+
+// Minimal valid WebP VP8L header (RIFF size 22 + WEBP + VP8L chunk 10 bytes with 0x2f signature)
+const realWebpBuffer = Buffer.from([
+  0x52, 0x49, 0x46, 0x46, 0x16, 0x00, 0x00, 0x00, // RIFF + payload 22
+  0x57, 0x45, 0x42, 0x50,                         // WEBP
+  0x56, 0x50, 0x38, 0x4c, 0x0a, 0x00, 0x00, 0x00, // VP8L + size
+  0x2f, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+]);
+
+const polyglotPngSvg = Buffer.concat([realPngBuffer, Buffer.from('<script>alert(1)</script>')]);
+const spoofedJpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c]);
+const fakePhpBytes = Buffer.from('<?php system($_GET["x"]); ?>');
+const fakeSvgBytes = Buffer.from('<svg onload=alert(1)>');
+
+const pngValidation = validateReviewImageBuffer(realPngBuffer, 'image/png');
+const jpegValidation = validateReviewImageBuffer(realJpegBuffer, 'image/jpeg');
+const webpValidation = validateReviewImageBuffer(realWebpBuffer, 'image/webp');
+const polyglotValidation = validateReviewImageBuffer(polyglotPngSvg, 'image/png');
+const spoofedJpegValidation = validateReviewImageBuffer(spoofedJpegHeader, 'image/jpeg');
+const mimeMismatchValidation = validateReviewImageBuffer(realPngBuffer, 'image/jpeg');
+
+assert(
+  pngValidation.valid === true && pngValidation.width === 2 && pngValidation.height === 2 &&
+  jpegValidation.valid === true && jpegValidation.width === 2 && jpegValidation.height === 2 &&
+  webpValidation.valid === true && webpValidation.detectedMime === 'image/webp' &&
+  polyglotValidation.valid === false &&
+  spoofedJpegValidation.valid === false &&
+  mimeMismatchValidation.valid === false &&
+  validateReviewImageBuffer(fakePhpBytes).valid === false &&
+  validateReviewImageBuffer(fakeSvgBytes).valid === false &&
+  detectImageSignatureFromBytes(new Uint8Array(fakeSvgBytes)) === null &&
+  validateReviewImageMetadata({ name: 'vector.svg', type: 'image/svg+xml', size: 2_000 }).valid === false &&
+  validateReviewImageMetadata({ name: 'huge.png', type: 'image/png', size: REVIEW_MAX_IMAGE_BYTES + 1 }).valid === false,
+  '18.3 Server deep image inspection validates real PNG/JPEG/WebP structure & dimensions and blocks polyglots, SVG/PHP, corrupt JPEG, and MIME spoofing'
+);
+
+// 18.4 Strict separation between staging URLs (reviewUploads/) and public URLs (publicReviews/)
+const demoBucket = firebaseCfgJson.storageBucket;
+const stagingUrlU1 = `https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/reviewUploads%2Fu1%2Fprod_a%2Fpic.jpg?alt=media&token=abc`;
+const stagingUrlU2 = `https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/reviewUploads%2Fu2%2Fprod_a%2Fpic.jpg?alt=media&token=def`;
+const publicReviewUrl = `https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/publicReviews%2Fprod_a%2Frev_1_0.jpg?alt=media&token=pub`;
+const oldPublicReviewsUrl = `https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/reviews%2Fprod_a%2Fu1%2Fpic.jpg?alt=media&token=old`;
+
+const pubSanitized = sanitizePublicReviewImageUrls([stagingUrlU1, oldPublicReviewsUrl, publicReviewUrl, 'javascript:alert(1)']);
+const stgSanitizedForU1 = sanitizeStagingReviewImageUrls([stagingUrlU1, stagingUrlU2, publicReviewUrl], 'u1');
+
+assert(
+  pubSanitized.length === 1 &&
+  pubSanitized[0] === publicReviewUrl &&
+  stgSanitizedForU1.length === 1 &&
+  stgSanitizedForU1[0] === stagingUrlU1 &&
+  extractStorageObjectPathFromUrl(stagingUrlU1) === 'reviewUploads/u1/prod_a/pic.jpg' &&
+  extractStorageObjectPathFromUrl(publicReviewUrl) === 'publicReviews/prod_a/rev_1_0.jpg' &&
+  sanitizeReviewImageUrls(['javascript:alert(1)', 'https://evil.example.com/a.png', publicReviewUrl]).length === 1,
+  '18.4 Staging reviewUploads/{uid}/... URLs cannot leak into sanitizePublicReviewImageUrls and cross-UID staging URLs are rejected'
+);
+
+// 18.5 Duplicate / double-click review submission guard
+const mockInFlight = new Set<string>(['prod_1:u1:5']);
+const mockRecent = new Map<string, number>([['prod_1:u2:4', Date.now() - 1000]]);
+assert(
+  isDuplicateReviewSubmission({
+    inFlightKeys: mockInFlight,
+    recentSubmissionTimestamps: mockRecent,
+    submissionKey: 'prod_1:u1:5'
+  }) === true &&
+  isDuplicateReviewSubmission({
+    inFlightKeys: mockInFlight,
+    recentSubmissionTimestamps: mockRecent,
+    submissionKey: 'prod_1:u2:4',
+    cooldownMs: 5000
+  }) === true &&
+  isDuplicateReviewSubmission({
+    inFlightKeys: mockInFlight,
+    recentSubmissionTimestamps: mockRecent,
+    submissionKey: 'prod_1:u3:5'
+  }) === false,
+  '18.5 Duplicate review submission guard blocks rapid double clicks and concurrent identical submits'
+);
+
+// 18.6 Moderation workflow, honest 0.0 unrated state, optional comment, and unbiased 1-star math
+const sampleReviewsList: any[] = [
+  { id: 'r_p', productId: 'prod_a', userId: 'u1', userName: 'أمل', rating: 5, comment: '', createdAt: '2026-12-10T10:00:00.000Z', verifiedPurchase: false, stagingImages: [stagingUrlU1], status: 'pending' },
+  { id: 'r_r', productId: 'prod_a', userId: 'u2', userName: 'ريم', rating: 5, comment: 'مرفوض', createdAt: '2026-12-10T11:00:00.000Z', verifiedPurchase: false, status: 'rejected' },
+  { id: 'r_a1', productId: 'prod_a', userId: 'u3', userName: 'سارة', rating: 5, comment: 'باقة فاخرة', images: [publicReviewUrl], createdAt: '2026-12-10T12:00:00.000Z', verifiedPurchase: true, verifiedOrderId: 'ord_done', status: 'approved' },
+  { id: 'r_a2', productId: 'prod_a', userId: 'u4', userName: 'هند', rating: 1, comment: 'تأخر التوصيل', createdAt: '2026-12-11T09:00:00.000Z', verifiedPurchase: false, status: 'approved' }
+];
+const emptyProdStats = computeApprovedProductReviewStats(sampleReviewsList, 'prod_unrated');
+const prodAStats = computeApprovedProductReviewStats(sampleReviewsList, 'prod_a');
+const approvedProdAOnly = sampleReviewsList.filter((r) => r.productId === 'prod_a' && isReviewApproved(r));
+const newestFirst = sortProductReviews(approvedProdAOnly, 'newest');
+const highestFirst = sortProductReviews(approvedProdAOnly, 'highest');
+
+assert(
+  emptyProdStats.averageRating === 0 &&
+  emptyProdStats.totalCount === 0 &&
+  prodAStats.totalCount === 2 &&
+  prodAStats.averageRating === 3.0 &&
+  prodAStats.distribution[5] === 1 &&
+  prodAStats.distribution[1] === 1 &&
+  newestFirst[0].id === 'r_a2' &&
+  highestFirst[0].id === 'r_a1',
+  '18.6 Approved-only aggregation ignores pending/rejected, displays 0.0 when unrated, includes 1-star honestly, and sorts newest/highest'
+);
+
+// 18.7 Verified purchase check requires completed order for authenticated buyer uid
+const verifyOrders: any[] = [
+  { id: 'ord_pending', userId: 'u1', status: 'pending', items: [{ productId: 'prod_a' }] },
+  { id: 'ord_done', userId: 'u1', status: 'completed', items: [{ productId: 'pkg_1', packageContentsSnapshot: [{ productId: 'prod_pkg_item' }] }] },
+  { id: 'ord_direct', userId: 'u2', status: 'completed', items: [{ productId: 'prod_a' }] }
+];
+assert(
+  hasCompletedPurchaseForProduct(verifyOrders, null, 'prod_a').verified === false &&
+  hasCompletedPurchaseForProduct(verifyOrders, 'u1', 'prod_a').verified === false &&
+  hasCompletedPurchaseForProduct(verifyOrders, 'u1', 'prod_pkg_item').verified === true &&
+  hasCompletedPurchaseForProduct(verifyOrders, 'u2', 'prod_a').verified === true,
+  '18.7 Verified purchase badge triggers only on completed orders matching buyer uid (direct or package snapshot)'
+);
+
+// 18.8 Live HTTP verification of /api/reviews/* endpoints (Auth, RBAC, SSRF guard, binary verification, purchase lookup)
+const reviewHttpServer = http.createServer((req, res) => vercelHandler(req, res));
+await new Promise<void>((resolve) => reviewHttpServer.listen(0, '127.0.0.1', () => resolve()));
+const revAddr = reviewHttpServer.address();
+const revBaseUrl = typeof revAddr === 'object' && revAddr ? `http://127.0.0.1:${revAddr.port}` : 'http://127.0.0.1:0';
+
+try {
+  const { publicKey: revPubKey, privateKey: revPrivKey } = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const revPubPem = revPubKey.export({ type: 'spki', format: 'pem' }).toString();
+  const REV_KID = 'review-sec-test-kid';
+  const signRevJwt = (payloadObj: Record<string, unknown>) => {
+    const b64url = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const h = b64url({ alg: 'RS256', typ: 'JWT', kid: REV_KID });
+    const p = b64url(payloadObj);
+    const signer = cryptoMod.createSign('RSA-SHA256');
+    signer.update(`${h}.${p}`);
+    signer.end();
+    return `${h}.${p}.${signer.sign(revPrivKey).toString('base64url')}`;
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const projectId = firebaseCfgJson.projectId;
+  const issuer = `https://securetoken.google.com/${projectId}`;
+
+  const customerJwt = signRevJwt({
+    aud: projectId,
+    iss: issuer,
+    sub: 'uid_rev_customer',
+    email: 'buyer@example.com',
+    email_verified: true,
+    iat: nowSec - 10,
+    exp: nowSec + 3600
+  });
+  const ownerJwt = signRevJwt({
+    aud: projectId,
+    iss: issuer,
+    sub: 'uid_rev_owner',
+    email: 'floraf.aten1@gmail.com',
+    email_verified: true,
+    iat: nowSec - 10,
+    exp: nowSec + 3600
+  });
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+      return new Response(JSON.stringify({ [REV_KID]: revPubPem }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=300', Date: new Date().toUTCString() }
+      });
+    }
+    if (urlStr.startsWith('https://firestore.googleapis.com/v1/') && urlStr.includes('/documents/users/')) {
+      return new Response(JSON.stringify({ fields: { role: { stringValue: 'customer' }, status: { stringValue: 'active' } } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (urlStr.startsWith('https://firestore.googleapis.com/v1/') && urlStr.includes(':runQuery')) {
+      return new Response(JSON.stringify([
+        {
+          document: {
+            name: `projects/${projectId}/databases/(default)/documents/orders/ord_completed_verified`,
+            fields: {
+              id: { stringValue: 'ord_completed_verified' },
+              userId: { stringValue: 'uid_rev_customer' },
+              status: { stringValue: 'completed' },
+              createdAt: { stringValue: '2026-12-10T10:00:00Z' },
+              items: {
+                arrayValue: {
+                  values: [{ mapValue: { fields: { productId: { stringValue: 'prod_roses_gold' } } } }]
+                }
+              }
+            }
+          }
+        }
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (urlStr.startsWith(`https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/reviewUploads%2Fuid_rev_customer%2F`)) {
+      return new Response(new Uint8Array(realPngBuffer), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // Valid customer PNG accepted
+    const okImgRes = await origFetch(`${revBaseUrl}/api/reviews/verify-image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data: realPngBuffer.toString('base64'), mimeType: 'image/png' })
+    });
+    const okImgJson = await okImgRes.json();
+
+    // Polyglot PNG rejected
+    const badPolyRes = await origFetch(`${revBaseUrl}/api/reviews/verify-image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data: polyglotPngSvg.toString('base64'), mimeType: 'image/png' })
+    });
+
+    // Customer CAN verify their OWN purchase (self-verification without staff privilege)
+    const custSelfPurchaseRes = await origFetch(`${revBaseUrl}/api/reviews/verify-purchase`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productId: 'prod_roses_gold' })
+    });
+    const custSelfPurchaseJson = await custSelfPurchaseRes.json();
+
+    // Customer CANNOT check another user's purchase history (403)
+    const custCrossPurchaseRes = await origFetch(`${revBaseUrl}/api/reviews/verify-purchase`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reviewerUid: 'uid_other_customer', productId: 'prod_roses_gold' })
+    });
+
+    // Customer with completed order MUST still get verified: false for a product NOT inside that order
+    const custOtherProdRes = await origFetch(`${revBaseUrl}/api/reviews/verify-purchase`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${customerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productId: 'prod_not_in_order' })
+    });
+    const custOtherProdJson = await custOtherProdRes.json();
+
+    // Staff SSRF attempt to external domain rejected with 400
+    const ssrfRes = await origFetch(`${revBaseUrl}/api/reviews/verify-staging-image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stagingUrl: 'https://evil.example.com/steal.png',
+        expectedAuthorUid: 'uid_rev_customer'
+      })
+    });
+
+    // Staff valid staging inspect + purchase verify succeed
+    const goodStagingRes = await origFetch(`${revBaseUrl}/api/reviews/verify-staging-image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stagingUrl: `https://firebasestorage.googleapis.com/v0/b/${demoBucket}/o/reviewUploads%2Fuid_rev_customer%2Fprod_roses_gold%2Fimg.png?alt=media&token=ok`,
+        expectedAuthorUid: 'uid_rev_customer'
+      })
+    });
+    const goodStagingJson = await goodStagingRes.json();
+
+    const goodPurchaseRes = await origFetch(`${revBaseUrl}/api/reviews/verify-purchase`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reviewerUid: 'uid_rev_customer', productId: 'prod_roses_gold' })
+    });
+    const goodPurchaseJson = await goodPurchaseRes.json();
+
+    assert(
+      okImgRes.status === 200 && okImgJson.detectedMime === 'image/png' &&
+      badPolyRes.status === 400 &&
+      custSelfPurchaseRes.status === 200 && custSelfPurchaseJson.verified === true && custSelfPurchaseJson.verifiedOrderId === 'ord_completed_verified' &&
+      custCrossPurchaseRes.status === 403 &&
+      custOtherProdRes.status === 200 && custOtherProdJson.verified === false && custOtherProdJson.verifiedOrderId === null &&
+      ssrfRes.status === 400 &&
+      goodStagingRes.status === 200 && typeof goodStagingJson.verifiedBase64 === 'string' &&
+      goodPurchaseRes.status === 200 && goodPurchaseJson.verified === true && goodPurchaseJson.verifiedOrderId === 'ord_completed_verified',
+      '18.8 /api/reviews/* endpoints allow self verify-purchase, block cross-user 403, deny non-ordered products, block polyglot/SSRF, and verify staging images'
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+} finally {
+  reviewHttpServer.close();
+}
+
+// 18.9 UI & StoreContext + reviewWorkflow code-level safeguards
+const productModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductModal.tsx'), 'utf-8');
+const productCardContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductCard.tsx'), 'utf-8');
+const productCompareContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductCompareModal.tsx'), 'utf-8');
+const latestStoreContextContent = fs.readFileSync(path.resolve(process.cwd(), 'src/context/StoreContext.tsx'), 'utf-8');
+const reviewWorkflowContent = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/reviewWorkflow.ts'), 'utf-8');
+
+assert(
+  productModalContent.includes('قيّم تجربتك') &&
+  productModalContent.includes('إرسال التقييم') &&
+  productModalContent.includes('validateReviewImageFile') &&
+  productModalContent.includes('ReviewImageLightbox') &&
+  !productModalContent.includes('rev.userEmail') &&
+  !productModalContent.includes('rev.userId') &&
+  !adminDashboardContent.includes('rev.userEmail') &&
+  !productModalContent.includes('stars === 5 ? 90') &&
+  !productCardContent.includes(": '5.0'") &&
+  !productCompareContent.includes('prod.rating || 5') &&
+  latestStoreContextContent.includes("where('status', '==', 'approved')") &&
+  !latestStoreContextContent.includes('tokenClaimRole') &&
+  reviewWorkflowContent.includes('reviewUploads/') &&
+  reviewWorkflowContent.includes('publicReviews/') &&
+  latestStoreContextContent.includes('writeBatch(db)') &&
+  !latestStoreContextContent.includes('hasCompletedPurchaseForProduct(') &&
+  adminDashboardContent.includes('moderateProductReview') &&
+  adminDashboardContent.includes('reviewAuditLogs'),
+  '18.9 StoreContext, reviewWorkflow & UI enforce role-scoped queries, private staging uploads, atomic writeBatch audit logging, zero custom-claim bypass, and zero public PII'
+);
+
+assert(
+  reviewWorkflowContent.includes('!batchCommitted && promotedUrls.length > 0') &&
+  reviewWorkflowContent.includes('!firestoreCommitted && stagingImages.length > 0') &&
+  reviewWorkflowContent.includes('crypto.randomUUID') &&
+  reviewWorkflowContent.includes('cleanupReviewStorageUrlsBestEffort') &&
+  reviewWorkflowContent.includes('revdel_${reviewId}'),
+  '18.10 reviewWorkflow rolls back promoted publicReviews/ and staging reviewUploads/ objects upon upload or batch.commit failure, uses UUID filenames, and enforces deterministic revdel_ delete audit logs'
+);
+
+// --- SECTION 19: Review Image Promotion 4 Failure Cases & Rollback Proofs ---
+console.log('\n--- 19. Review Promotion Failure Rollback & Deterministic Audit Logs ---');
+const tinyPngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+const tinyPngB64 = tinyPngBytes.toString('base64');
+
+const buildReviewFailureHarness = (opts: {
+  failPromoteIndex?: number;
+  failBatchCommit?: boolean;
+  failStagingDelete?: boolean;
+}) => {
+  const storageObjects = new Set<string>([
+    'reviewUploads/cust_1/prod_1/stage1.png',
+    'reviewUploads/cust_1/prod_1/stage2.png'
+  ]);
+  const deletedCalls: string[] = [];
+  const batchOps: Array<{ op: string; path: string; data?: any }> = [];
+  let promoteUploadCount = 0;
+  let reviewDocState: any = {
+    id: 'rev_test_fail',
+    productId: 'prod_1',
+    userId: 'cust_1',
+    userName: 'سارة',
+    rating: 5,
+    comment: 'تقييم بصورتين',
+    images: [],
+    stagingImages: [
+      `https://firebasestorage.googleapis.com/v0/b/${firebaseCfgJson.storageBucket}/o/${encodeURIComponent('reviewUploads/cust_1/prod_1/stage1.png')}?alt=media`,
+      `https://firebasestorage.googleapis.com/v0/b/${firebaseCfgJson.storageBucket}/o/${encodeURIComponent('reviewUploads/cust_1/prod_1/stage2.png')}?alt=media`
+    ],
+    status: 'pending',
+    verifiedPurchase: false,
+    createdAt: '2026-12-11T10:00:00Z'
+  };
+
+  const deps: ReviewWorkflowDeps = {
+    currentUser: { uid: 'uid_staff', email: 'floraf.aten1@gmail.com', getIdToken: async () => 'tok' },
+    isStaff: true,
+    serverStaffVerified: true,
+    products: [{ id: 'prod_1', name: 'باقة ورد', price: 200, category: 'roses', image: '', description: '', stock: 5, isActive: true } as any],
+    reviews: [reviewDocState],
+    inFlightKeys: new Set(),
+    recentSubmissions: new Map(),
+    deleteFieldSentinel: () => '__DELETE_FIELD__',
+    createRandomToken: () => 'randtoken1234',
+    nowIso: () => '2026-12-11T12:00:00Z',
+    base64ToBlob: (b64, mime) => new Blob([Buffer.from(b64, 'base64')], { type: mime }),
+    blobToBase64: async (b) => Buffer.from(await b.arrayBuffer()).toString('base64'),
+    reencodeWithoutExif: async (b) => b,
+    fetchFn: (async (url: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/reviews/verify-purchase')) {
+        return new Response(JSON.stringify({ success: true, verified: true, verifiedOrderId: 'ord_v1', missingItemProductIds: false }), { status: 200 });
+      }
+      if (u.endsWith('/api/reviews/verify-staging-image')) {
+        return new Response(JSON.stringify({ success: true, detectedMime: 'image/png', verifiedBase64: tinyPngB64 }), { status: 200 });
+      }
+      if (u.endsWith('/api/reviews/promote-image')) {
+        return new Response(JSON.stringify({ success: false, error: 'unconfigured' }), { status: 501 });
+      }
+      if (u.endsWith('/api/reviews/delete-storage-objects')) {
+        return new Response(JSON.stringify({ success: false }), { status: 501 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch,
+    uploadStorageObject: async (objectPath) => {
+      promoteUploadCount++;
+      if (opts.failPromoteIndex && promoteUploadCount === opts.failPromoteIndex) {
+        throw new Error(`Simulated upload failure #${promoteUploadCount}`);
+      }
+      storageObjects.add(objectPath);
+      return `https://firebasestorage.googleapis.com/v0/b/${firebaseCfgJson.storageBucket}/o/${encodeURIComponent(objectPath)}?alt=media`;
+    },
+    deleteStorageObject: async (objectPath) => {
+      deletedCalls.push(objectPath);
+      if (opts.failStagingDelete && objectPath.startsWith('reviewUploads/')) {
+        throw new Error('Simulated staging cleanup permission failure');
+      }
+      storageObjects.delete(objectPath);
+    },
+    setReviewDoc: async (_id, r) => { reviewDocState = r; },
+    getReviewDoc: async () => reviewDocState,
+    createBatch: () => ({
+      update: (p, d) => { batchOps.push({ op: 'update', path: p, data: d }); },
+      set: (p, d) => { batchOps.push({ op: 'set', path: p, data: d }); },
+      delete: (p) => { batchOps.push({ op: 'delete', path: p }); },
+      commit: async () => {
+        if (opts.failBatchCommit) {
+          throw new Error('Simulated Firestore batch.commit failure');
+        }
+        const upd = batchOps.find(b => b.op === 'update' && b.path === 'reviews/rev_test_fail');
+        if (upd) {
+          reviewDocState = { ...reviewDocState, ...upd.data };
+        }
+      }
+    })
+  };
+
+  return { deps, storageObjects, deletedCalls, batchOps, getReviewState: () => reviewDocState };
+};
+
+// Failure Case 1: 1st image upload fails -> zero promoted objects, zero batch commit, staging untouched
+const failCase1 = buildReviewFailureHarness({ failPromoteIndex: 1 });
+let err1Caught = false;
+try {
+  await moderateProductReviewWorkflow(failCase1.deps, 'rev_test_fail', 'approved');
+} catch {
+  err1Caught = true;
+}
+assert(
+  err1Caught &&
+  failCase1.batchOps.length === 0 &&
+  failCase1.getReviewState().status === 'pending' &&
+  failCase1.storageObjects.has('reviewUploads/cust_1/prod_1/stage1.png') &&
+  failCase1.storageObjects.has('reviewUploads/cust_1/prod_1/stage2.png'),
+  '19.1 Failure Case 1: 1st publicReviews upload fails -> batch never runs, review stays pending, staging intact'
+);
+
+// Failure Case 2: 2nd image upload fails -> 1st promoted publicReviews object rolled back, staging untouched
+const failCase2 = buildReviewFailureHarness({ failPromoteIndex: 2 });
+let err2Caught = false;
+try {
+  await moderateProductReviewWorkflow(failCase2.deps, 'rev_test_fail', 'approved');
+} catch {
+  err2Caught = true;
+}
+const remainingPublic2 = Array.from(failCase2.storageObjects).filter(p => p.startsWith('publicReviews/'));
+assert(
+  err2Caught &&
+  failCase2.batchOps.length === 0 &&
+  remainingPublic2.length === 0 &&
+  failCase2.deletedCalls.some(p => p.startsWith('publicReviews/')) &&
+  failCase2.storageObjects.has('reviewUploads/cust_1/prod_1/stage1.png') &&
+  failCase2.storageObjects.has('reviewUploads/cust_1/prod_1/stage2.png'),
+  '19.2 Failure Case 2: 2nd upload fails -> 1st promoted publicReviews object deleted (rollback) & staging preserved'
+);
+
+// Failure Case 3: batch.commit() fails -> ALL promoted publicReviews objects rolled back, staging preserved
+const failCase3 = buildReviewFailureHarness({ failBatchCommit: true });
+let err3Caught = false;
+try {
+  await moderateProductReviewWorkflow(failCase3.deps, 'rev_test_fail', 'approved');
+} catch {
+  err3Caught = true;
+}
+const remainingPublic3 = Array.from(failCase3.storageObjects).filter(p => p.startsWith('publicReviews/'));
+assert(
+  err3Caught &&
+  remainingPublic3.length === 0 &&
+  failCase3.deletedCalls.filter(p => p.startsWith('publicReviews/')).length === 2 &&
+  failCase3.getReviewState().status === 'pending' &&
+  failCase3.storageObjects.has('reviewUploads/cust_1/prod_1/stage1.png'),
+  '19.3 Failure Case 3: batch.commit() fails -> all promoted publicReviews objects rolled back & review remains pending'
+);
+
+// Failure Case 4: Temp reviewUploads cleanup fails AFTER batch.commit() -> approval still succeeds cleanly
+const failCase4 = buildReviewFailureHarness({ failStagingDelete: true });
+const okAudit4 = await moderateProductReviewWorkflow(failCase4.deps, 'rev_test_fail', 'approved');
+await new Promise(r => setTimeout(r, 20));
+assert(
+  okAudit4.action === 'approved' &&
+  failCase4.getReviewState().status === 'approved' &&
+  Array.isArray(failCase4.getReviewState().images) && failCase4.getReviewState().images.length === 2 &&
+  failCase4.storageObjects.has('reviewUploads/cust_1/prod_1/stage1.png'),
+  '19.4 Failure Case 4: staging reviewUploads cleanup fails post-commit -> non-fatal, approval & publicReviews preserved'
+);
+
+// 19.5 Delete review emits deterministic revdel_{reviewId} audit log atomically
+const delCase = buildReviewFailureHarness({});
+const delLog = await deleteProductReviewWorkflow(delCase.deps, 'rev_test_fail', 'محتوى غير مطابق');
+assert(
+  delLog.id === 'revdel_rev_test_fail' &&
+  delCase.batchOps.some(op => op.op === 'delete' && op.path === 'reviews/rev_test_fail') &&
+  delCase.batchOps.some(op => op.op === 'set' && op.path === 'reviewAuditLogs/revdel_rev_test_fail'),
+  '19.5 deleteProductReviewWorkflow writes deterministic reviewAuditLogs/revdel_{reviewId} atomically with review delete'
+);
+
+// --- SECTION 20: Admin Media & Logo Upload Hardening + Storage Error Diagnosis ---
+console.log('\n--- 20. Admin Logo & Store Media Upload Engine (Validation, Progress, Errors & Preservation) ---');
+
+// 20.1 Validation rejects SVG, PHP, empty, and oversized files; accepts valid PNG/JPG/JPEG/WebP
+const svgReject = validateAdminImageMetadata({ name: 'logo.svg', type: 'image/svg+xml', size: 1024 });
+const exeReject = validateAdminImageMetadata({ name: 'shell.exe', type: 'application/octet-stream', size: 1024 });
+const bigLogoReject = validateAdminImageMetadata({ name: 'logo.png', type: 'image/png', size: DEFAULT_MAX_IMAGE_BYTES + 1 });
+const okLogoMeta = validateAdminImageMetadata({ name: 'flora.webp', type: 'image/webp', size: 512000 });
+const okBannerMeta = validateAdminImageMetadata({
+  name: 'hero.jpg',
+  type: 'image/jpeg',
+  size: BANNER_MAX_IMAGE_BYTES,
+  maxBytes: BANNER_MAX_IMAGE_BYTES
+});
+assert(
+  !svgReject.valid &&
+  !exeReject.valid &&
+  !bigLogoReject.valid &&
+  okLogoMeta.valid && okLogoMeta.extension === 'webp' &&
+  okBannerMeta.valid && okBannerMeta.extension === 'jpg',
+  '20.1 Strict PNG/JPG/JPEG/WebP + size validation rejects SVG/EXE/oversized uploads and accepts valid assets'
+);
+
+// 20.2 Error classification distinguishes storage/unknown Not Found vs storage/unauthorized vs timeout
+const errNotFound = classifyFirebaseStorageError({ code: 'storage/unknown', message: 'Not Found' }, 'demo-bucket');
+const errDenied = classifyFirebaseStorageError({ code: 'storage/unauthorized', message: 'Permission denied' }, 'demo-bucket');
+const errTimeout = classifyFirebaseStorageError({ code: 'storage/upload-timeout', message: 'timeout' }, 'demo-bucket');
+assert(
+  errNotFound.isBucketNotFoundError && !errNotFound.isPermissionError &&
+  errDenied.isPermissionError && !errDenied.isBucketNotFoundError &&
+  errTimeout.isNetworkOrTimeoutError && errTimeout.retryable,
+  '20.2 Error classifier accurately distinguishes Storage 404 Not Found, storage/unauthorized 403, and timeout errors with Arabic guidance'
+);
+
+// Helper to create PNG File-like object with real magic bytes
+const makeFakeImageFile = (name: string, type: string, bytes: Uint8Array): File => {
+  const blob = new Blob([bytes.slice()], { type });
+  return Object.assign(blob, { name, lastModified: Date.now() }) as unknown as File;
+};
+
+const realPngLogoFile = makeFakeImageFile('brand-logo.png', 'image/png', new Uint8Array(tinyPngBytes));
+const polyglotBadFile = makeFakeImageFile('bad.png', 'image/png', new TextEncoder().encode('<svg onload="alert(1)"></svg>'));
+
+const createMockTransport = (mode: 'success' | 'unauthorized' | 'not_found'): MediaUploadTransport => ({
+  bucketName: firebaseCfgJson.storageBucket,
+  uploadResumable: (storagePath) => ({
+    snapshot: { ref: { fullPath: storagePath } },
+    cancel: () => true,
+    on: (_ev, onProgress, onErr, onDone) => {
+      if (mode === 'success') {
+        onProgress({ bytesTransferred: 8, totalBytes: 16 });
+        onProgress({ bytesTransferred: 16, totalBytes: 16 });
+        onDone();
+      } else if (mode === 'unauthorized') {
+        onErr({ code: 'storage/unauthorized', message: 'User does not have permission' });
+      } else {
+        onErr({ code: 'storage/unknown', message: 'Firebase Storage: An unknown error occurred. Not Found' });
+      }
+    }
+  }),
+  getDownloadURL: async (refObj: any) =>
+    `https://firebasestorage.googleapis.com/v0/b/${firebaseCfgJson.storageBucket}/o/${encodeURIComponent(refObj.fullPath)}?alt=media&token=abc`,
+  compressForInlineFallback: async () => `data:image/webp;base64,${tinyPngB64}`
+});
+
+// 20.3 Successful upload via uploadResumable -> getDownloadURL with 0-100% progress
+const progressValues: number[] = [];
+const okUploadRes = await uploadStoreMediaAsset({
+  file: realPngLogoFile,
+  folder: 'store',
+  prefix: 'logo',
+  isAuthorizedStaff: true,
+  transport: createMockTransport('success'),
+  onProgress: (p) => progressValues.push(p.percent)
+});
+assert(
+  okUploadRes.storageProvider === 'firebase_storage' &&
+  okUploadRes.storagePath.startsWith('store/logo_') &&
+  okUploadRes.url.startsWith('https://firebasestorage.googleapis.com/') &&
+  progressValues.includes(50) &&
+  progressValues[progressValues.length - 1] === 100,
+  '20.3 Successful store logo upload uses uploadResumable -> getDownloadURL and tracks 0–100% progress'
+);
+
+// 20.4 Security: storage/unauthorized MUST ALWAYS fail closed (even for staff & with fallback flag enabled)
+let unauthCaught = '';
+try {
+  await uploadStoreMediaAsset({
+    file: realPngLogoFile,
+    folder: 'store',
+    prefix: 'logo',
+    isAuthorizedStaff: true,
+    allowInlineFallbackWhenBucketMissing: true,
+    transport: createMockTransport('unauthorized')
+  });
+} catch (err: any) {
+  unauthCaught = err?.message || '';
+}
+assert(
+  unauthCaught.includes('ليس لديك صلاحية'),
+  '20.4 storage/unauthorized strictly fails closed with Arabic permission error and zero inline fallback'
+);
+
+// 20.5 Missing bucket 404 Not Found with verified staff triggers safe compressed inline fallback with Arabic warning
+const fallbackRes = await uploadStoreMediaAsset({
+  file: realPngLogoFile,
+  folder: 'store',
+  prefix: 'logo',
+  isAuthorizedStaff: true,
+  allowInlineFallbackWhenBucketMissing: true,
+  transport: createMockTransport('not_found')
+});
+assert(
+  fallbackRes.storageProvider === 'firestore_inline_fallback' &&
+  fallbackRes.url.startsWith('data:image/') &&
+  Boolean(fallbackRes.warningAr),
+  '20.5 Storage 404 Not Found for verified staff saves compressed fallback image + warning so Admin UI continues working'
+);
+
+// 20.6 Spoofed magic bytes file (SVG pretending to be PNG) & non-staff upload are both strictly blocked
+let badMagicCaught = false;
+try {
+  await uploadStoreMediaAsset({
+    file: polyglotBadFile,
+    folder: 'products',
+    prefix: 'prod',
+    isAuthorizedStaff: true,
+    transport: createMockTransport('success')
+  });
+} catch {
+  badMagicCaught = true;
+}
+let nonStaffCaught = false;
+try {
+  await uploadStoreMediaAsset({
+    file: realPngLogoFile,
+    folder: 'banners',
+    prefix: 'banner',
+    isAuthorizedStaff: false,
+    transport: createMockTransport('success')
+  });
+} catch {
+  nonStaffCaught = true;
+}
+assert(
+  badMagicCaught && nonStaffCaught,
+  '20.6 Spoofed image magic bytes and unauthenticated/non-staff asset uploads are strictly rejected'
+);
+
+// 20.7 Logo UI, BrandLogo placements & StoreContext preserve existing logo on failure & sync across all placements
+const navbarContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/Navbar.tsx'), 'utf-8');
+const sideDrawerContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/SideDrawer.tsx'), 'utf-8');
+const footerContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/Footer.tsx'), 'utf-8');
+const orderEmailModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/checkout/OrderEmailPreviewModal.tsx'), 'utf-8');
+
+assert(
+  latestStoreContextContent.includes('uploadStoreMediaAsset') &&
+  latestStoreContextContent.includes('previousLogoStoragePath') &&
+  adminDashboardContent.includes('handleRetryLogoUpload') &&
+  adminDashboardContent.includes('logoUploadProgress') &&
+  navbarContent.includes('BrandLogo') &&
+  sideDrawerContent.includes('BrandLogo') &&
+  footerContent.includes('BrandLogo') &&
+  orderEmailModalContent.includes('settings.logoUrl'),
+  '20.7 AdminDashboard & StoreContext preserve previous logo on failure, expose Retry/progress, and sync dynamic logo across Navbar, SideDrawer, Footer & Invoices'
+);
+
+// --- 21. Hero Banners Firestore Serialization, Update Cleanup, Delete & Display ---
+console.log('\n--- 21. Hero Banners Lifecycle (Zero Undefined, Rules Compliance & Home Slider) ---');
+const {
+  BANNER_ALLOWED_FIELDS,
+  buildBannerCreatePayload,
+  buildBannerUpdatePayload,
+  formatBannerFirestoreErrorAr,
+  isBannerActiveAt,
+  normalizeBannerDoc
+} = await import('../src/lib/bannerUtils');
+
+// Helper matching Firestore SDK rejection of any `undefined` field value
+function assertNoUndefinedValuesDeep(obj: unknown, pathLabel = 'root'): boolean {
+  if (obj === undefined) return false;
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      if (v === undefined) return false;
+      if (v && typeof v === 'object' && !Array.isArray(v) && !assertNoUndefinedValuesDeep(v, `${pathLabel}.${k}`)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// 21.1 Create banner without optional startDate/endDate/mobileImageUrl -> zero undefined & strictly valid Firestore doc
+const createdBannerRes = buildBannerCreatePayload(
+  {
+    title: '  عروض الورد الطبيعي  ',
+    imageUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/banners%2Fhero.webp?alt=media',
+    altText: '',
+    linkType: 'category',
+    linkValue: 'pink-white-bouquets',
+    buttonText: 'تسوق الآن',
+    isActive: true,
+    order: 4,
+    objectFit: 'cover',
+    startDate: undefined,
+    endDate: undefined,
+    mobileImageUrl: undefined,
+    subtitle: ''
+  },
+  { id: 'banner_test_1', defaultOrder: 4, now: '2026-12-12T10:00:00.000Z' }
+);
+
+const bannerKeysAllowed = Object.keys(createdBannerRes.firestoreData).every((k) =>
+  (BANNER_ALLOWED_FIELDS as readonly string[]).includes(k)
+);
+assert(
+  assertNoUndefinedValuesDeep(createdBannerRes.firestoreData) &&
+  !('startDate' in createdBannerRes.firestoreData) &&
+  !('endDate' in createdBannerRes.firestoreData) &&
+  !('mobileImageUrl' in createdBannerRes.firestoreData) &&
+  !('subtitle' in createdBannerRes.firestoreData) &&
+  typeof createdBannerRes.firestoreData.title === 'string' &&
+  typeof createdBannerRes.firestoreData.imageUrl === 'string' &&
+  bannerKeysAllowed,
+  '21.1 Creating banner with omitted optional fields produces zero undefined values and satisfies Firestore rules allowlist'
+);
+
+// 21.2 Newly created active banner immediately displays on Home Page & handles endDate same-day visibility safely
+assert(
+  isBannerActiveAt(createdBannerRes.bannerState, new Date('2026-12-12T14:00:00Z')) &&
+  isBannerActiveAt(
+    { ...createdBannerRes.bannerState, startDate: '2026-12-12', endDate: '2026-12-12' },
+    new Date(2026, 11, 12, 18, 30, 0)
+  ) &&
+  !isBannerActiveAt(
+    { ...createdBannerRes.bannerState, startDate: '2099-01-01' },
+    new Date(2026, 11, 12, 18, 30, 0)
+  ) &&
+  !isBannerActiveAt({ ...createdBannerRes.bannerState, isActive: false }, new Date()) &&
+  !isBannerActiveAt({ ...createdBannerRes.bannerState, imageUrl: '' }, new Date()),
+  '21.2 Active newly saved banner renders on home page immediately and respects startDate/endDate scheduling boundaries'
+);
+
+// 21.3 Editing banner: clearing optional fields uses deleteField() in Firestore without leaking sentinel into React state
+const SENTINEL = { __type: 'deleteFieldSentinel' };
+const updatedBannerRes = buildBannerUpdatePayload(
+  {
+    title: 'عنوان محدث',
+    mobileImageUrl: '',
+    startDate: '',
+    endDate: undefined,
+    linkType: 'none',
+    linkValue: 'old-slug'
+  },
+  {
+    now: '2026-12-12T11:00:00.000Z',
+    deleteFieldSentinel: () => SENTINEL,
+    existingBanner: {
+      ...createdBannerRes.bannerState,
+      mobileImageUrl: 'https://example.com/mobile.jpg',
+      startDate: '2026-12-12',
+      endDate: '2026-12-20'
+    }
+  }
+);
+const nextBannerState = updatedBannerRes.applyToBannerState({
+  ...createdBannerRes.bannerState,
+  mobileImageUrl: 'https://example.com/mobile.jpg',
+  startDate: '2026-12-12',
+  endDate: '2026-12-20'
+});
+
+assert(
+  assertNoUndefinedValuesDeep(updatedBannerRes.firestoreUpdate) &&
+  updatedBannerRes.firestoreUpdate.mobileImageUrl === SENTINEL &&
+  updatedBannerRes.firestoreUpdate.startDate === SENTINEL &&
+  updatedBannerRes.firestoreUpdate.endDate === SENTINEL &&
+  updatedBannerRes.firestoreUpdate.linkValue === SENTINEL &&
+  !('mobileImageUrl' in nextBannerState) &&
+  !('startDate' in nextBannerState) &&
+  !('endDate' in nextBannerState) &&
+  !('linkValue' in nextBannerState) &&
+  nextBannerState.title === 'عنوان محدث',
+  '21.3 Editing banner clears removed optional fields via deleteField() in Firestore and removes them cleanly from React state'
+);
+
+// 21.4 Invalid schedule range (endDate < startDate) & empty imageUrl are rejected, and Firestore errors format cleanly in Arabic
+let rangeRejected = false;
+try {
+  buildBannerCreatePayload(
+    {
+      title: 'بنر خطأ',
+      imageUrl: 'https://example.com/b.jpg',
+      altText: 'alt',
+      linkType: 'none',
+      isActive: true,
+      order: 1,
+      startDate: '2026-12-20',
+      endDate: '2026-12-10'
+    },
+    { id: 'banner_bad_range', defaultOrder: 1 }
+  );
+} catch {
+  rangeRejected = true;
+}
+
+let missingImgRejected = false;
+try {
+  buildBannerCreatePayload(
+    {
+      title: 'بنر بلا صورة',
+      imageUrl: '   ',
+      altText: 'alt',
+      linkType: 'none',
+      isActive: true,
+      order: 1
+    },
+    { id: 'banner_no_img', defaultOrder: 1 }
+  );
+} catch {
+  missingImgRejected = true;
+}
+
+const formattedUndefinedErr = formatBannerFirestoreErrorAr(
+  new Error(JSON.stringify({ error: 'Function setDoc() called with invalid data. Unsupported field value: undefined (found in field startDate)' })),
+  'إضافة البنر'
+);
+const formattedPermErr = formatBannerFirestoreErrorAr(
+  new Error(JSON.stringify({ error: 'Missing or insufficient permissions (permission-denied)' })),
+  'حذف البنر'
+);
+
+assert(
+  rangeRejected &&
+  missingImgRejected &&
+  !formattedUndefinedErr.startsWith('{') &&
+  formattedUndefinedErr.includes('تعذر إضافة البنر') &&
+  formattedPermErr.includes('ليس لديك صلاحية'),
+  '21.4 Invalid banner schedule/image is blocked and Firestore errors render in clear Arabic instead of raw JSON'
+);
+
+// 21.5 BannerManager, StoreContext & HeroBannerSlider preserve existing banners and prevent double-submit/index-out-of-bounds
+const bannerManagerContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/BannerManager.tsx'), 'utf-8');
+const heroSliderContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/home/HeroBannerSlider.tsx'), 'utf-8');
+const freshStoreContextContent = fs.readFileSync(path.resolve(process.cwd(), 'src/context/StoreContext.tsx'), 'utf-8');
+const normalizedSample = normalizeBannerDoc('b_existing', { title: 'بنر حالي', imageUrl: 'https://example.com/a.jpg', isActive: true });
+
+assert(
+  !bannerManagerContent.includes('|| undefined') &&
+  bannerManagerContent.includes('confirmDeleteId') &&
+  bannerManagerContent.includes('isSaving') &&
+  freshStoreContextContent.includes('buildBannerCreatePayload') &&
+  freshStoreContextContent.includes('buildBannerUpdatePayload') &&
+  heroSliderContent.includes('currentIndex >= totalBanners') &&
+  normalizedSample.id === 'b_existing' &&
+  !('startDate' in normalizedSample),
+  '21.5 BannerManager, StoreContext & HeroBannerSlider eliminate undefined fields, keep existing banners intact, and guard deletion/index state'
+);
+
+// --- SECTION 22: Full Product Discount System (Pricing, Scheduling, Persistence & UI) ---
+console.log('\n--- 22. Product Discount System (Pricing, Scheduling, Validation & UI Integration) ---');
+
+const {
+  calculateDiscountPercent,
+  resolveProductDiscount,
+  validateProductDiscountInput,
+  mergeProductDiscountSchedule,
+  buildStoreProductDiscountConfig,
+  toLegacyRulesCompatibleProduct,
+  PRODUCT_RULES_ALLOWED_KEYS
+} = await import('../src/lib/discountUtils');
+
+// 22.1 19 SAR -> 10 SAR exact customer complaint scenario (47% discount, 9 SAR savings)
+const sample19To10 = resolveProductDiscount({
+  price: 19,
+  salePrice: 10,
+  discountEnabled: true,
+  discountNoEndDate: true
+});
+assert(
+  sample19To10.hasDiscount === true &&
+  sample19To10.status === 'active' &&
+  sample19To10.currentPrice === 10 &&
+  sample19To10.originalPrice === 19 &&
+  sample19To10.discountPercent === 47 &&
+  sample19To10.savingsAmount === 9 &&
+  calculateDiscountPercent(19, 10) === 47,
+  '22.1 Product with original price 19 SAR and sale price 10 SAR resolves to 47% discount and 9 SAR savings'
+);
+
+// 22.2 Disabled toggle hides discount completely even if salePrice remains stored
+const disabledDiscount = resolveProductDiscount({
+  price: 19,
+  salePrice: 10,
+  discountEnabled: false,
+  discountNoEndDate: true
+});
+assert(
+  disabledDiscount.hasDiscount === false &&
+  disabledDiscount.status === 'disabled' &&
+  disabledDiscount.currentPrice === 19 &&
+  disabledDiscount.originalPrice === null &&
+  disabledDiscount.discountPercent === 0 &&
+  disabledDiscount.savingsAmount === 0,
+  '22.2 Disabled discount (discountEnabled: false) hides badge and strikethrough and charges full 19 SAR'
+);
+
+// 22.3 Invalid discount prices never show false discounts or negative savings
+const equalPrice = resolveProductDiscount({ price: 19, salePrice: 19, discountEnabled: true });
+const higherSalePrice = resolveProductDiscount({ price: 19, salePrice: 25, discountEnabled: true });
+const zeroSalePrice = resolveProductDiscount({ price: 19, salePrice: 0, discountEnabled: true });
+const zeroOrigPrice = resolveProductDiscount({ price: 0, salePrice: 10, discountEnabled: true });
+assert(
+  !equalPrice.hasDiscount && equalPrice.currentPrice === 19 &&
+  !higherSalePrice.hasDiscount && higherSalePrice.currentPrice === 19 &&
+  !zeroSalePrice.hasDiscount && zeroSalePrice.currentPrice === 19 &&
+  !zeroOrigPrice.hasDiscount && zeroOrigPrice.currentPrice === 0,
+  '22.3 Invalid price configurations (salePrice <= 0 or salePrice >= price or price <= 0) never render discounts'
+);
+
+// 22.4 Start & end date boundaries and discountNoEndDate option
+const beforeStart = resolveProductDiscount(
+  {
+    price: 19,
+    salePrice: 10,
+    discountEnabled: true,
+    discountStartDate: '2026-12-20',
+    discountEndDate: '2026-12-25',
+    discountNoEndDate: false
+  },
+  new Date(2026, 11, 19, 23, 59, 0)
+);
+const sameDayEnd = resolveProductDiscount(
+  {
+    price: 19,
+    salePrice: 10,
+    discountEnabled: true,
+    discountStartDate: '2026-12-12',
+    discountEndDate: '2026-12-12',
+    discountNoEndDate: false
+  },
+  new Date(2026, 11, 12, 22, 30, 0)
+);
+const afterEnd = resolveProductDiscount(
+  {
+    price: 19,
+    salePrice: 10,
+    discountEnabled: true,
+    discountStartDate: '2026-12-10',
+    discountEndDate: '2026-12-11',
+    discountNoEndDate: false
+  },
+  new Date(2026, 11, 12, 0, 1, 0)
+);
+const noEndWithOldEndDate = resolveProductDiscount(
+  {
+    price: 19,
+    salePrice: 10,
+    discountEnabled: true,
+    discountStartDate: '2026-01-01',
+    discountEndDate: '2026-01-02',
+    discountNoEndDate: true
+  },
+  new Date(2026, 11, 12, 12, 0, 0)
+);
+assert(
+  beforeStart.status === 'scheduled' && !beforeStart.hasDiscount && beforeStart.currentPrice === 19 &&
+  sameDayEnd.status === 'active' && sameDayEnd.hasDiscount && sameDayEnd.currentPrice === 10 &&
+  afterEnd.status === 'expired' && !afterEnd.hasDiscount && afterEnd.currentPrice === 19 &&
+  noEndWithOldEndDate.status === 'active' && noEndWithOldEndDate.hasDiscount && noEndWithOldEndDate.currentPrice === 10,
+  '22.4 Schedule dates enforce local day start/end boundaries, future scheduled state, expiration, and discountNoEndDate'
+);
+
+// 22.5 Backward compatibility with legacy products + storeSettings.productDiscounts merge & legacy rules filter
+const legacyProduct: any = {
+  id: 'legacy_p1',
+  name: 'منتج قديم',
+  price: 200,
+  salePrice: 150,
+  updatedAt: '2026-12-01T10:00:00.000Z'
+};
+const legacyResolved = resolveProductDiscount(legacyProduct);
+const overriddenProduct = mergeProductDiscountSchedule(legacyProduct, {
+  legacy_p1: {
+    discountEnabled: true,
+    salePrice: 120,
+    discountStartDate: '2026-12-01',
+    discountNoEndDate: true,
+    updatedAt: '2026-12-12T10:00:00.000Z'
+  }
+});
+const fullPayloadCandidate: Record<string, any> = {
+  id: 'p_new_1',
+  name: 'وردة',
+  price: 19,
+  salePrice: 10,
+  discountEnabled: true,
+  discountStartDate: '2026-12-12',
+  discountNoEndDate: true,
+  updatedAt: '2026-12-12T10:00:00.000Z',
+  extraUndefinedField: undefined
+};
+const legacyCompatDoc = toLegacyRulesCompatibleProduct(fullPayloadCandidate);
+const compatKeysOk = Object.keys(legacyCompatDoc).every((k) => PRODUCT_RULES_ALLOWED_KEYS.has(k));
+assert(
+  legacyResolved.hasDiscount === true &&
+  legacyResolved.discountPercent === 25 &&
+  overriddenProduct.salePrice === 120 &&
+  resolveProductDiscount(overriddenProduct).discountPercent === 40 &&
+  compatKeysOk &&
+  !('discountEnabled' in legacyCompatDoc) &&
+  !('extraUndefinedField' in legacyCompatDoc),
+  '22.5 Legacy products remain compatible, storeSettings.productDiscounts merges properly, and fallback strips extra/undefined keys'
+);
+
+// 22.6 Admin discount validation guards + storeSettings config builder
+const vBadSaleZero = validateProductDiscountInput({ price: 19, salePrice: 0, discountEnabled: true, discountNoEndDate: true });
+const vBadSaleGteOrig = validateProductDiscountInput({ price: 19, salePrice: 19, discountEnabled: true, discountNoEndDate: true });
+const vBadMissingEnd = validateProductDiscountInput({ price: 19, salePrice: 10, discountEnabled: true, discountNoEndDate: false, discountEndDate: '' });
+const vBadDateOrder = validateProductDiscountInput({ price: 19, salePrice: 10, discountEnabled: true, discountNoEndDate: false, discountStartDate: '2026-12-20', discountEndDate: '2026-12-10' });
+const vValid = validateProductDiscountInput({ price: 19, salePrice: 10, discountEnabled: true, discountStartDate: '2026-12-12', discountNoEndDate: true });
+const storeDiscCfg = buildStoreProductDiscountConfig(vValid, '2026-12-12T12:00:00.000Z');
+assert(
+  !vBadSaleZero.valid &&
+  !vBadSaleGteOrig.valid &&
+  !vBadMissingEnd.valid &&
+  !vBadDateOrder.valid &&
+  vValid.valid &&
+  vValid.normalizedPrice === 19 &&
+  vValid.normalizedSalePrice === 10 &&
+  storeDiscCfg.discountEnabled === true &&
+  storeDiscCfg.salePrice === 10 &&
+  !('discountEndDate' in storeDiscCfg),
+  '22.6 Admin validation rejects invalid prices/dates and buildStoreProductDiscountConfig builds clean zero-undefined schedule'
+);
+
+// 22.7 Catalog price sorting uses effective discounted price & preserves original price separately
+const catalogItems: any[] = [
+  { id: 'c_no_disc', name: 'بدون خصم', nameEn: 'NoDisc', category: 'roses', price: 15, stock: 5, isActive: true, description: '' },
+  { id: 'c_active_disc', name: 'بخصم نشط', nameEn: 'ActiveDisc', category: 'roses', price: 19, salePrice: 10, discountEnabled: true, discountNoEndDate: true, stock: 5, isActive: true, description: '' },
+  { id: 'c_expired_disc', name: 'بخصم منتهي', nameEn: 'ExpiredDisc', category: 'roses', price: 18, salePrice: 9, discountEnabled: true, discountEndDate: '2020-01-01', discountNoEndDate: false, stock: 5, isActive: true, description: '' }
+];
+const sortedAsc = filterAndSortProducts({
+  products: catalogItems,
+  selectedCategory: 'all',
+  selectedOccasion: 'all',
+  selectedFlowerType: 'all',
+  searchQuery: '',
+  sortBy: 'price_asc',
+  orders: [],
+  reviews: []
+});
+assert(
+  sortedAsc.map((p) => p.id).join(',') === 'c_active_disc,c_no_disc,c_expired_disc' &&
+  catalogItems[1].price === 19,
+  '22.7 Catalog price_asc sorts by active selling price (10 < 15 < 18) while keeping original price 19 intact'
+);
+
+// 22.8 Code-level verification across UI, StoreContext, server.ts, serverSupport.ts, and proposed rules
+const searchModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/SearchModal.tsx'), 'utf-8');
+const cartDrawerContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/cart/CartDrawer.tsx'), 'utf-8');
+const checkoutModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/checkout/CheckoutModal.tsx'), 'utf-8');
+const proposedRulesContent = fs.readFileSync(path.resolve(process.cwd(), 'scripts/proposed-rules/firestore.rules'), 'utf-8');
+
+const bannerMgrContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/BannerManager.tsx'), 'utf-8');
+const supportWidgetContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/support/SupportChatWidget.tsx'), 'utf-8');
+
+assert(
+  adminDashboardContent.includes('إدارة الخصم والعروض الترويجية') &&
+  adminDashboardContent.includes('calculateDiscountPercent') &&
+  adminDashboardContent.includes('معاينة شكل السعر والخصم للعميل') &&
+  productCardContent.includes('resolveProductDiscount') &&
+  productModalContent.includes('وفّري') &&
+  searchModalContent.includes('resolveProductDiscount') &&
+  cartDrawerContent.includes('originalUnitPrice') &&
+  checkoutModalContent.includes('originalPrice') &&
+  bannerMgrContent.includes('resolveProductDiscount') &&
+  supportWidgetContent.includes('resolveProductDiscount') &&
+  serverTsContent.includes('resolveProductDiscount(prodData)') &&
+  serverTsContent.includes('resolvedDiscount.currentPrice') &&
+  serverSupportContent.includes('mergeProductDiscountSchedule') &&
+  freshStoreContextContent.includes('validateProductDiscountInput') &&
+  proposedRulesContent.includes("'discountEnabled'") &&
+  proposedRulesContent.includes("'discountNoEndDate'"),
+  '22.8 Admin UI, all storefront surfaces, StoreContext, server.ts, serverSupport.ts, and proposed rules integrate the unified discount engine'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);
@@ -1247,4 +2410,5 @@ console.log('====================================================');
 if (failedTests > 0) {
   process.exit(1);
 }
+
 

@@ -24,6 +24,11 @@ import { GiftPackage, OccasionInfo, PackageContentItem } from '../../types';
 import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
 import { AdminShareQrSection } from './AdminShareQrSection';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
+import {
+  DEFAULT_MAX_IMAGE_BYTES,
+  StoreMediaUploadResult,
+  validateAdminImageFile
+} from '../../lib/mediaUpload';
 
 export const PackagesManager: React.FC = () => {
   const {
@@ -49,8 +54,12 @@ export const PackagesManager: React.FC = () => {
   const [pkgShareTarget, setPkgShareTarget] = useState<ShareItemTarget | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [newImageUrl, setNewImageUrl] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFailedPackageFileRef = useRef<File | null>(null);
 
   // Builder state for adding linked product inside package modal
   const [selectedProdIdToAdd, setSelectedProdIdToAdd] = useState<string>(products[0]?.id || '');
@@ -128,25 +137,56 @@ export const PackagesManager: React.FC = () => {
     setIsModalOpen(true);
   };
 
+  const runPackageImageUpload = async (file: File) => {
+    if (!editingPkg) return;
+    setUploadError(null);
+    setUploadNotice(null);
+
+    const validation = await validateAdminImageFile(file, DEFAULT_MAX_IMAGE_BYTES);
+    if (!validation.valid) {
+      lastFailedPackageFileRef.current = null;
+      setUploadError(validation.error || 'يرجى اختيار ملف صورة صالح (PNG, JPG, JPEG, WebP).');
+      return;
+    }
+
+    lastFailedPackageFileRef.current = file;
+    try {
+      setIsUploadingImage(true);
+      setUploadProgress(0);
+      const outcomeBox: { current: StoreMediaUploadResult | null } = { current: null };
+      const url = await uploadPackageImage(file, {
+        onProgress: (info) => setUploadProgress(info.percent),
+        onResult: (res) => {
+          outcomeBox.current = res;
+        }
+      });
+      lastFailedPackageFileRef.current = null;
+      setEditingPkg(prev => {
+        if (!prev) return prev;
+        const currentImgs = prev.images || [];
+        const updatedImgs = Array.from(new Set([...currentImgs, url]));
+        return {
+          ...prev,
+          image: prev.image || url,
+          images: updatedImgs
+        };
+      });
+      if (outcomeBox.current?.warningAr) {
+        setUploadNotice(outcomeBox.current.warningAr);
+      }
+    } catch (err: any) {
+      setUploadError(err?.message || 'تعذر رفع صورة الباقة. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsUploadingImage(false);
+      setUploadProgress(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !editingPkg) return;
-    try {
-      setIsUploadingImage(true);
-      const url = await uploadPackageImage(file);
-      const currentImgs = editingPkg.images || [];
-      const updatedImgs = Array.from(new Set([...currentImgs, url]));
-      setEditingPkg({
-        ...editingPkg,
-        image: editingPkg.image || url,
-        images: updatedImgs
-      });
-    } catch (err: any) {
-      alert('تعذر رفع صورة الباقة: ' + (err?.message || ''));
-    } finally {
-      setIsUploadingImage(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
+    await runPackageImageUpload(file);
   };
 
   const handleAddImageUrl = () => {
@@ -717,7 +757,7 @@ export const PackagesManager: React.FC = () => {
               {/* Multi-image Upload & Gallery */}
               <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <label className="font-bold text-[#AD647D]">صور البكج (يمكنك رفع عدة صور)</label>
+                  <label className="font-bold text-[#AD647D]">صور البكج (PNG, JPG, JPEG, WebP)</label>
                   <button
                     type="button"
                     disabled={isUploadingImage}
@@ -725,16 +765,51 @@ export const PackagesManager: React.FC = () => {
                     className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {isUploadingImage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع صورة من جهازك</span>
+                    <span>
+                      {isUploadingImage && uploadProgress !== null
+                        ? `جاري الرفع ${uploadProgress}%`
+                        : 'رفع صورة من جهازك'}
+                    </span>
                   </button>
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                     onChange={handleImageFileUpload}
                   />
                 </div>
+
+                {isUploadingImage && uploadProgress !== null && (
+                  <div className="w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
+                    <div
+                      className="h-full bg-[#AD647D] transition-all duration-200"
+                      style={{ width: `${Math.max(4, Math.min(100, uploadProgress))}%` }}
+                    />
+                  </div>
+                )}
+
+                {uploadError && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
+                    <span>{uploadError}</span>
+                    {lastFailedPackageFileRef.current && (
+                      <button
+                        type="button"
+                        disabled={isUploadingImage}
+                        onClick={() => lastFailedPackageFileRef.current && runPackageImageUpload(lastFailedPackageFileRef.current)}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {uploadNotice && (
+                  <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+                    {uploadNotice}
+                  </div>
+                )}
 
                 <div className="flex gap-2">
                   <input

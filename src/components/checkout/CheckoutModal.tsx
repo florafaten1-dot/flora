@@ -23,6 +23,7 @@ import { useStore } from '../../context/StoreContext';
 import { PaymentMethod, Order } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
 import { OrderEmailPreviewModal } from './OrderEmailPreviewModal';
+import { roundCurrency } from '../../lib/discountUtils';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -129,6 +130,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   // Saudi 15% VAT included in gross price: extracted as Gross * 15 / 115
   const tax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
   const total = netProductsAmount + deliveryFee;
+  const checkoutProductSavings = roundCurrency(
+    cart.reduce((sum, item) => {
+      if (item.originalUnitPrice && item.originalUnitPrice > item.unitPrice) {
+        return sum + (item.originalUnitPrice - item.unitPrice) * item.quantity;
+      }
+      return sum;
+    }, 0)
+  );
 
   const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,7 +192,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      // Map cart items to order items
+      // Map cart items to order items (preserving unitPrice + originalPrice snapshot)
       const orderItems = cart.map(item => ({
         itemType: item.itemType || 'product',
         productId: item.itemType === 'package' ? (item.giftPackage?.id || item.product.id) : item.product.id,
@@ -191,6 +200,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         name: item.product.name,
         image: item.product.image,
         unitPrice: item.unitPrice,
+        ...(item.originalUnitPrice && item.originalUnitPrice > item.unitPrice
+          ? { originalPrice: item.originalUnitPrice }
+          : {}),
         quantity: item.quantity,
         ...(item.selectedSize ? { selectedSize: item.selectedSize } : {}),
         ...(item.selectedColor ? { selectedColor: item.selectedColor } : {}),
@@ -785,10 +797,36 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <span>({cart.length} منتجات)</span>
                     </div>
 
+                    {/* Itemized Checkout Breakdown */}
+                    <div className="space-y-1.5 py-1 border-b border-pink-100">
+                      {cart.map((item) => (
+                        <div key={item.id} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#4A2030] truncate">
+                            {item.quantity}× {item.product.name}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                            {item.originalUnitPrice && item.originalUnitPrice > item.unitPrice && (
+                              <span className="text-[10px] text-gray-400 line-through">
+                                {roundCurrency(item.originalUnitPrice * item.quantity)} ر.س
+                              </span>
+                            )}
+                            <span className="font-bold text-[#2D141E]">{item.totalPrice} ر.س</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
                     <div className="flex justify-between text-gray-600">
                       <span>المجموع الفرعي:</span>
                       <span className="font-semibold">{cartSubtotal} ر.س</span>
                     </div>
+
+                    {checkoutProductSavings > 0 && (
+                      <div className="flex justify-between text-emerald-700 font-semibold">
+                        <span>توفير عروض المنتجات:</span>
+                        <span>{checkoutProductSavings} ر.س</span>
+                      </div>
+                    )}
 
                     {discountAmount > 0 && (
                       <div className="flex justify-between text-emerald-600 font-semibold">

@@ -282,9 +282,12 @@ export const OrderTrackingView: React.FC = () => {
                         />
                         <div className="flex-1">
                           <h6 className="text-xs font-bold text-[#2D141E]">{item.name}</h6>
-                          <div className="text-[10px] text-gray-500">
-                            الكمية: {item.quantity} × {item.unitPrice} ر.س
-                            {item.selectedSize && ` (${item.selectedSize.name})`}
+                          <div className="text-[10px] text-gray-500 flex items-center gap-1.5 flex-wrap">
+                            <span>الكمية: {item.quantity} × {item.unitPrice} ر.س</span>
+                            {item.originalPrice && item.originalPrice > item.unitPrice && (
+                              <span className="line-through text-gray-400">{item.originalPrice} ر.س</span>
+                            )}
+                            {item.selectedSize && <span>({item.selectedSize.name})</span>}
                           </div>
                         </div>
                         <span className="text-xs font-bold text-[#AD647D]">{item.itemTotal} ر.س</span>

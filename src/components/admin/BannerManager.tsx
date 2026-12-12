@@ -22,7 +22,17 @@ import {
   Sparkles
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
-import { Banner, BannerLinkType, BannerSliderSettings } from '../../types';
+import { Banner, BannerLinkType } from '../../types';
+import {
+  BANNER_MAX_IMAGE_BYTES,
+  StoreMediaUploadResult,
+  validateAdminImageFile
+} from '../../lib/mediaUpload';
+import {
+  formatBannerFirestoreErrorAr,
+  validateBannerScheduleRange
+} from '../../lib/bannerUtils';
+import { formatCurrencyAmount, resolveProductDiscount } from '../../lib/discountUtils';
 
 export const BannerManager: React.FC = () => {
   const { 
@@ -42,9 +52,15 @@ export const BannerManager: React.FC = () => {
   const [editingBanner, setEditingBanner] = useState<Banner | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isUploadingMobile, setIsUploadingMobile] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [desktopUploadProgress, setDesktopUploadProgress] = useState<number | null>(null);
+  const [mobileUploadProgress, setMobileUploadProgress] = useState<number | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [bannerUploadNotice, setBannerUploadNotice] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
+  const lastFailedUploadRef = useRef<{ target: 'desktop' | 'mobile'; file: File } | null>(null);
 
   // Form State for Adding / Editing
   const [formData, setFormData] = useState<{
@@ -81,6 +97,8 @@ export const BannerManager: React.FC = () => {
   // Open Modal to Add
   const handleOpenAddModal = () => {
     setEditingBanner(null);
+    setBannerUploadNotice(null);
+    lastFailedUploadRef.current = null;
     setFormData({
       title: '',
       subtitle: '',
@@ -102,6 +120,8 @@ export const BannerManager: React.FC = () => {
   // Open Modal to Edit
   const handleOpenEditModal = (banner: Banner) => {
     setEditingBanner(banner);
+    setBannerUploadNotice(null);
+    lastFailedUploadRef.current = null;
     setFormData({
       title: banner.title || '',
       subtitle: banner.subtitle || '',
@@ -112,128 +132,169 @@ export const BannerManager: React.FC = () => {
       linkValue: banner.linkValue || '',
       buttonText: banner.buttonText || '',
       isActive: banner.isActive !== false,
-      startDate: banner.startDate || '',
-      endDate: banner.endDate || '',
+      startDate: banner.startDate ? banner.startDate.slice(0, 10) : '',
+      endDate: banner.endDate ? banner.endDate.slice(0, 10) : '',
       objectFit: banner.objectFit || 'cover'
     });
     setErrorMessage(null);
     setIsModalOpen(true);
   };
 
+  const runBannerUpload = async (file: File, target: 'desktop' | 'mobile') => {
+    setErrorMessage(null);
+    setBannerUploadNotice(null);
+
+    const validation = await validateAdminImageFile(file, BANNER_MAX_IMAGE_BYTES);
+    if (!validation.valid) {
+      lastFailedUploadRef.current = null;
+      setErrorMessage(validation.error || 'يرجى اختيار ملف صورة صالح (PNG, JPG, JPEG, WebP).');
+      return;
+    }
+
+    lastFailedUploadRef.current = { target, file };
+    const setBusy = target === 'desktop' ? setIsUploading : setIsUploadingMobile;
+    const setProg = target === 'desktop' ? setDesktopUploadProgress : setMobileUploadProgress;
+
+    try {
+      setBusy(true);
+      setProg(0);
+      const outcomeBox: { current: StoreMediaUploadResult | null } = { current: null };
+      const url = await uploadBannerImage(file, {
+        onProgress: (info) => setProg(info.percent),
+        onResult: (res) => {
+          outcomeBox.current = res;
+        }
+      });
+      lastFailedUploadRef.current = null;
+      setFormData(prev =>
+        target === 'desktop' ? { ...prev, imageUrl: url } : { ...prev, mobileImageUrl: url }
+      );
+      if (outcomeBox.current?.warningAr) {
+        setBannerUploadNotice(outcomeBox.current.warningAr);
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || (target === 'desktop' ? 'فشل رفع صورة البنر' : 'فشل رفع صورة الجوال'));
+    } finally {
+      setBusy(false);
+      setProg(null);
+      if (target === 'desktop' && desktopFileInputRef.current) {
+        desktopFileInputRef.current.value = '';
+      }
+      if (target === 'mobile' && mobileFileInputRef.current) {
+        mobileFileInputRef.current.value = '';
+      }
+    }
+  };
+
   // Handle Desktop Image File Upload
   const handleDesktopFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      setErrorMessage('يرجى اختيار ملف صورة صالح (JPG, PNG, WebP)');
-      return;
-    }
-
-    try {
-      setIsUploading(true);
-      setErrorMessage(null);
-      const url = await uploadBannerImage(file);
-      setFormData(prev => ({ ...prev, imageUrl: url }));
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'فشل رفع صورة البنر');
-    } finally {
-      setIsUploading(false);
-      if (desktopFileInputRef.current) desktopFileInputRef.current.value = '';
-    }
+    await runBannerUpload(file, 'desktop');
   };
 
   // Handle Mobile Image File Upload
   const handleMobileFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      setErrorMessage('يرجى اختيار ملف صورة صالح للجوال');
-      return;
-    }
-
-    try {
-      setIsUploadingMobile(true);
-      setErrorMessage(null);
-      const url = await uploadBannerImage(file);
-      setFormData(prev => ({ ...prev, mobileImageUrl: url }));
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'فشل رفع صورة الجوال');
-    } finally {
-      setIsUploadingMobile(false);
-      if (mobileFileInputRef.current) mobileFileInputRef.current.value = '';
-    }
+    await runBannerUpload(file, 'mobile');
   };
 
   // Handle Submit Banner Form
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.imageUrl.trim()) {
+    if (isSaving || isUploading || isUploadingMobile) return;
+
+    setErrorMessage(null);
+    const trimmedImageUrl = formData.imageUrl.trim();
+    if (!trimmedImageUrl) {
       setErrorMessage('يرجى رفع أو إدخال رابط صورة البنر للكمبيوتر');
       return;
     }
 
+    const cleanStartDate = formData.startDate.trim();
+    const cleanEndDate = formData.endDate.trim();
+    const rangeError = validateBannerScheduleRange(cleanStartDate, cleanEndDate);
+    if (rangeError) {
+      setErrorMessage(rangeError);
+      return;
+    }
+
+    const cleanTitle = formData.title.trim();
+    const cleanSubtitle = formData.subtitle.trim();
+    const cleanMobileUrl = formData.mobileImageUrl.trim();
+    const cleanAltText = formData.altText.trim() || cleanTitle || 'بنر فلورا فاتن';
+    const cleanLinkValue = formData.linkType === 'none' ? '' : formData.linkValue.trim();
+    const cleanButtonText = formData.buttonText.trim();
+
     try {
+      setIsSaving(true);
       if (editingBanner) {
         await updateBanner(editingBanner.id, {
-          title: formData.title.trim(),
-          subtitle: formData.subtitle.trim(),
-          imageUrl: formData.imageUrl.trim(),
-          mobileImageUrl: formData.mobileImageUrl.trim() || undefined,
-          altText: formData.altText.trim() || formData.title.trim() || 'بنر فلورا فاتن',
+          title: cleanTitle,
+          subtitle: cleanSubtitle,
+          imageUrl: trimmedImageUrl,
+          mobileImageUrl: cleanMobileUrl,
+          altText: cleanAltText,
           linkType: formData.linkType,
-          linkValue: formData.linkValue.trim(),
-          buttonText: formData.buttonText.trim(),
+          linkValue: cleanLinkValue,
+          buttonText: cleanButtonText,
           isActive: formData.isActive,
-          startDate: formData.startDate || undefined,
-          endDate: formData.endDate || undefined,
+          startDate: cleanStartDate,
+          endDate: cleanEndDate,
           objectFit: formData.objectFit
         });
         showFeedback('تم تحديث البنر بنجاح في قاعدة البيانات ✅');
       } else {
-        await addBanner({
-          title: formData.title.trim(),
-          subtitle: formData.subtitle.trim(),
-          imageUrl: formData.imageUrl.trim(),
-          mobileImageUrl: formData.mobileImageUrl.trim() || undefined,
-          altText: formData.altText.trim() || formData.title.trim() || 'بنر فلورا فاتن',
+        const nextOrder =
+          banners.reduce((max, b) => Math.max(max, Number(b.order) || 0), 0) + 1;
+        const newPayload: Omit<Banner, 'id' | 'createdAt' | 'updatedAt'> = {
+          title: cleanTitle,
+          imageUrl: trimmedImageUrl,
+          altText: cleanAltText,
           linkType: formData.linkType,
-          linkValue: formData.linkValue.trim(),
-          buttonText: formData.buttonText.trim(),
           isActive: formData.isActive,
-          order: banners.length + 1,
-          startDate: formData.startDate || undefined,
-          endDate: formData.endDate || undefined,
-          objectFit: formData.objectFit
-        });
+          order: Math.min(1000, nextOrder),
+          objectFit: formData.objectFit,
+          ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+          ...(cleanMobileUrl ? { mobileImageUrl: cleanMobileUrl } : {}),
+          ...(cleanLinkValue ? { linkValue: cleanLinkValue } : {}),
+          ...(cleanButtonText ? { buttonText: cleanButtonText } : {}),
+          ...(cleanStartDate ? { startDate: cleanStartDate } : {}),
+          ...(cleanEndDate ? { endDate: cleanEndDate } : {})
+        };
+        await addBanner(newPayload);
         showFeedback('تم إضافة البنر ونشره بنجاح في المتجر ✅');
       }
 
       setIsModalOpen(false);
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'حدث خطأ أثناء حفظ البنر');
+    } catch (err: unknown) {
+      setErrorMessage(formatBannerFirestoreErrorAr(err, editingBanner ? 'تحديث البنر' : 'إضافة البنر'));
+    } finally {
+      setIsSaving(false);
     }
   };
 
   // Handle Delete Banner
   const handleDeleteBanner = async (bannerId: string) => {
-    if (!confirm('هل أنت متأكد من رغبتك في حذف هذا البنر؟')) return;
+    setErrorMessage(null);
     try {
       await deleteBanner(bannerId);
+      setConfirmDeleteId(null);
       showFeedback('تم حذف البنر بنجاح');
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'فشل حذف البنر');
+    } catch (err: unknown) {
+      setErrorMessage(formatBannerFirestoreErrorAr(err, 'حذف البنر'));
     }
   };
 
   // Handle Toggle Active
   const handleToggleActive = async (banner: Banner) => {
+    setErrorMessage(null);
     try {
       await updateBanner(banner.id, { isActive: !banner.isActive });
       showFeedback(banner.isActive ? 'تم تعطيل البنر' : 'تم تفعيل البنر');
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'فشل تغيير حالة البنر');
+    } catch (err: unknown) {
+      setErrorMessage(formatBannerFirestoreErrorAr(err, 'تغيير حالة البنر'));
     }
   };
 
@@ -246,11 +307,12 @@ export const BannerManager: React.FC = () => {
     const [moved] = reordered.splice(index, 1);
     reordered.splice(targetIndex, 0, moved);
 
+    setErrorMessage(null);
     try {
       await reorderBanners(reordered);
       showFeedback('تم تحديث ترتيب البنرات');
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'فشل حفظ الترتيب');
+    } catch (err: unknown) {
+      setErrorMessage(formatBannerFirestoreErrorAr(err, 'تحديث ترتيب البنرات'));
     }
   };
 
@@ -266,6 +328,24 @@ export const BannerManager: React.FC = () => {
         <div className="fixed bottom-6 left-6 z-50 bg-emerald-700 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2 text-xs font-bold animate-fadeIn border border-emerald-500">
           <CheckCircle2 className="w-4 h-4 text-emerald-200" />
           <span>{saveSuccessMessage}</span>
+        </div>
+      )}
+
+      {/* Non-Modal Error Alert */}
+      {!isModalOpen && errorMessage && (
+        <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-red-500 hover:text-red-800 p-1 cursor-pointer"
+            aria-label="إغلاق التنبيه"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -512,15 +592,34 @@ export const BannerManager: React.FC = () => {
                     <Edit3 className="w-4 h-4" />
                   </button>
 
-                  {/* Delete */}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteBanner(banner.id)}
-                    className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-600 hover:bg-red-100 transition cursor-pointer"
-                    title="حذف البنر"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {/* Delete (inline safe confirmation) */}
+                  {confirmDeleteId === banner.id ? (
+                    <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-xl px-2 py-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBanner(banner.id)}
+                        className="px-2 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 cursor-pointer"
+                      >
+                        تأكيد الحذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 rounded-lg bg-white text-gray-600 text-[11px] font-bold border border-gray-200 hover:bg-gray-100 cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(banner.id)}
+                      className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-600 hover:bg-red-100 transition cursor-pointer"
+                      title="حذف البنر"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -553,9 +652,31 @@ export const BannerManager: React.FC = () => {
             {/* Body Form */}
             <form onSubmit={handleSaveBanner} className="p-4 sm:p-6 overflow-y-auto space-y-5">
               {errorMessage && (
-                <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{errorMessage}</span>
+                <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{errorMessage}</span>
+                  </div>
+                  {lastFailedUploadRef.current && (
+                    <button
+                      type="button"
+                      disabled={isUploading || isUploadingMobile}
+                      onClick={() => {
+                        const failed = lastFailedUploadRef.current;
+                        if (failed) void runBannerUpload(failed.file, failed.target);
+                      }}
+                      className="px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {bannerUploadNotice && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-[11px]">
+                  {bannerUploadNotice}
                 </div>
               )}
 
@@ -602,16 +723,29 @@ export const BannerManager: React.FC = () => {
                     className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {isUploading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع من جهازك</span>
+                    <span>
+                      {isUploading && desktopUploadProgress !== null
+                        ? `جاري الرفع ${desktopUploadProgress}%`
+                        : 'رفع من جهازك'}
+                    </span>
                   </button>
                   <input
                     type="file"
                     ref={desktopFileInputRef}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     onChange={handleDesktopFileChange}
                     className="hidden"
                   />
                 </div>
+
+                {isUploading && desktopUploadProgress !== null && (
+                  <div className="w-full h-1.5 rounded-full bg-pink-100 overflow-hidden">
+                    <div
+                      className="h-full bg-[#AD647D] transition-all duration-200"
+                      style={{ width: `${Math.max(4, Math.min(100, desktopUploadProgress))}%` }}
+                    />
+                  </div>
+                )}
 
                 <input
                   type="url"
@@ -638,16 +772,29 @@ export const BannerManager: React.FC = () => {
                     className="text-xs font-bold text-[#C9A46A] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {isUploadingMobile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                    <span>رفع صورة للجوال</span>
+                    <span>
+                      {isUploadingMobile && mobileUploadProgress !== null
+                        ? `جاري الرفع ${mobileUploadProgress}%`
+                        : 'رفع صورة للجوال'}
+                    </span>
                   </button>
                   <input
                     type="file"
                     ref={mobileFileInputRef}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     onChange={handleMobileFileChange}
                     className="hidden"
                   />
                 </div>
+
+                {isUploadingMobile && mobileUploadProgress !== null && (
+                  <div className="w-full h-1.5 rounded-full bg-amber-100 overflow-hidden">
+                    <div
+                      className="h-full bg-[#C9A46A] transition-all duration-200"
+                      style={{ width: `${Math.max(4, Math.min(100, mobileUploadProgress))}%` }}
+                    />
+                  </div>
+                )}
 
                 <input
                   type="url"
@@ -720,11 +867,17 @@ export const BannerManager: React.FC = () => {
                       className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#AD647D] focus:outline-hidden"
                     >
                       <option value="">-- اختر الباقة أو الهدية من المتجر --</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          🌸 {p.name} — {p.salePrice ? `${p.salePrice} ر.س (تخفيض)` : `${p.price} ر.س`}
-                        </option>
-                      ))}
+                      {products.map((p) => {
+                        const disc = resolveProductDiscount(p);
+                        return (
+                          <option key={p.id} value={p.id}>
+                            🌸 {p.name} —{' '}
+                            {disc.hasDiscount
+                              ? `${formatCurrencyAmount(disc.currentPrice)} ر.س (خصم ${disc.discountPercent}% بدل ${formatCurrencyAmount(p.price)})`
+                              : `${formatCurrencyAmount(p.price)} ر.س`}
+                          </option>
+                        );
+                      })}
                     </select>
                     {products.length === 0 && (
                       <span className="text-[10px] text-amber-600 block mt-1">
@@ -847,21 +1000,65 @@ export const BannerManager: React.FC = () => {
                 </div>
               )}
 
+              {/* Schedule Dates (Optional) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#FFF9FA] p-3.5 rounded-2xl border border-[#F8DDE6]">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#AD647D]" />
+                    <span>تاريخ بدء العرض (اختياري)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={formData.startDate}
+                    onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
+                    className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                    dir="ltr"
+                  />
+                  <span className="text-[10px] text-gray-400 block mt-1">
+                    اتركه فارغاً ليظهر البنر فور حفظه مباشرة.
+                  </span>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#C9A46A]" />
+                    <span>تاريخ انتهاء العرض (اختياري)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={formData.endDate}
+                    onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
+                    className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs focus:border-[#AD647D] focus:outline-hidden"
+                    dir="ltr"
+                  />
+                  <span className="text-[10px] text-gray-400 block mt-1">
+                    اتركه فارغاً لاستمرار العرض دون تاريخ انتهاء.
+                  </span>
+                </div>
+              </div>
+
               {/* Bottom Actions */}
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#F8DDE6]">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="py-2.5 px-5 rounded-xl border border-gray-300 text-xs font-bold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+                  disabled={isSaving}
+                  className="py-2.5 px-5 rounded-xl border border-gray-300 text-xs font-bold text-gray-700 hover:bg-gray-100 transition cursor-pointer disabled:opacity-50"
                 >
                   إلغاء
                 </button>
                 <button
                   type="submit"
-                  className="py-2.5 px-6 rounded-xl bg-[#AD647D] hover:bg-[#8C465F] text-xs font-bold text-white transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  disabled={isSaving || isUploading || isUploadingMobile}
+                  className="py-2.5 px-6 rounded-xl bg-[#AD647D] hover:bg-[#8C465F] text-xs font-bold text-white transition flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
                 >
-                  <Check className="w-4 h-4" />
-                  <span>{editingBanner ? 'حفظ التعديلات' : 'نشر البنر في المتجر'}</span>
+                  {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  <span>
+                    {isSaving
+                      ? 'جاري الحفظ...'
+                      : editingBanner
+                        ? 'حفظ التعديلات'
+                        : 'نشر البنر في المتجر'}
+                  </span>
                 </button>
               </div>
             </form>

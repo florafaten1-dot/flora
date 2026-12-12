@@ -12,6 +12,7 @@ import {
   Gift 
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { resolveProductDiscount, roundCurrency } from '../../lib/discountUtils';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -60,6 +61,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   }
 
   const finalSubtotal = Math.max(0, cartSubtotal - discountAmount);
+  const cartProductSavings = roundCurrency(
+    cart.reduce((sum, item) => {
+      if (item.originalUnitPrice && item.originalUnitPrice > item.unitPrice) {
+        return sum + (item.originalUnitPrice - item.unitPrice) * item.quantity;
+      }
+      return sum;
+    }, 0)
+  );
 
   // Complementary Upsell Items (Chocolates, Balloons, Vases not currently in cart)
   const cartProductIds = cart.map(i => i.product.id);
@@ -237,8 +246,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-pink-50">
-                      <div className="font-bold text-xs text-[#AD647D]">
-                        {item.totalPrice} ر.س
+                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                        <span className="font-bold text-xs text-[#AD647D]">
+                          {item.totalPrice} ر.س
+                        </span>
+                        {item.originalUnitPrice && item.originalUnitPrice > item.unitPrice && (
+                          <span className="text-[10px] text-gray-400 line-through">
+                            {roundCurrency(item.originalUnitPrice * item.quantity)} ر.س
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1 bg-white border border-[#F8DDE6] rounded-full p-0.5">
@@ -280,41 +296,51 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-                    {cartComplementaryItems.map((comp) => (
-                      <div 
-                        key={comp.id}
-                        className="min-w-[160px] max-w-[160px] bg-[#FFF9FA] border border-pink-100 rounded-xl p-2 flex flex-col justify-between shrink-0"
-                      >
-                        <div className="flex items-center gap-2 mb-1.5">
-                          {comp.image ? (
-                            <img 
-                              src={comp.image} 
-                              alt={comp.name} 
-                              className="w-9 h-9 rounded-lg object-cover border border-pink-100 shrink-0" 
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-lg bg-pink-50 border border-pink-100 shrink-0 flex items-center justify-center text-[#C9A46A]">
-                              <Sparkles className="w-4 h-4" />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <h6 className="text-[10px] font-bold text-[#2D141E] truncate">{comp.name}</h6>
-                            <span className="text-[10px] font-black text-[#AD647D]">
-                              {comp.salePrice ?? comp.price} ر.س
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => addToCart(comp, 1)}
-                          className="w-full py-1 px-2 rounded-lg bg-white border border-[#F8DDE6] hover:bg-[#AD647D] hover:text-white text-[#AD647D] text-[10px] font-bold transition flex items-center justify-center gap-1 shadow-2xs cursor-pointer"
+                    {cartComplementaryItems.map((comp) => {
+                      const compDisc = resolveProductDiscount(comp);
+                      return (
+                        <div 
+                          key={comp.id}
+                          className="min-w-[160px] max-w-[160px] bg-[#FFF9FA] border border-pink-100 rounded-xl p-2 flex flex-col justify-between shrink-0"
                         >
-                          <Plus className="w-2.5 h-2.5" />
-                          <span>إضافة للسلة</span>
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center gap-2 mb-1.5">
+                            {comp.image ? (
+                              <img 
+                                src={comp.image} 
+                                alt={comp.name} 
+                                className="w-9 h-9 rounded-lg object-cover border border-pink-100 shrink-0" 
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-lg bg-pink-50 border border-pink-100 shrink-0 flex items-center justify-center text-[#C9A46A]">
+                                <Sparkles className="w-4 h-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <h6 className="text-[10px] font-bold text-[#2D141E] truncate">{comp.name}</h6>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className="text-[10px] font-black text-[#AD647D]">
+                                  {compDisc.currentPrice} ر.س
+                                </span>
+                                {compDisc.hasDiscount && compDisc.originalPrice !== null && (
+                                  <span className="text-[9px] text-gray-400 line-through">
+                                    {compDisc.originalPrice} ر.س
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => addToCart(comp, 1)}
+                            className="w-full py-1 px-2 rounded-lg bg-white border border-[#F8DDE6] hover:bg-[#AD647D] hover:text-white text-[#AD647D] text-[10px] font-bold transition flex items-center justify-center gap-1 shadow-2xs cursor-pointer"
+                          >
+                            <Plus className="w-2.5 h-2.5" />
+                            <span>إضافة للسلة</span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -365,6 +391,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <span>المجموع الفرعي:</span>
                   <span className="font-bold">{cartSubtotal} ر.س</span>
                 </div>
+                {cartProductSavings > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>وفّرتِ من عروض المتجر:</span>
+                    <span>{cartProductSavings} ر.س</span>
+                  </div>
+                )}
                 {discountAmount > 0 && (
                   <div className="flex justify-between text-emerald-600">
                     <span>خصم الكوبون:</span>
