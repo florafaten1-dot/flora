@@ -1,4 +1,11 @@
-import type { Product, ProductDiscountConfig } from '../types/index.js';
+import type {
+  GiftPackage,
+  PackageCustomizationConfig,
+  Product,
+  ProductAddon,
+  ProductDiscountConfig,
+  ProductSize
+} from '../types/index.js';
 
 export type DiscountStatus =
   | 'active'
@@ -15,6 +22,15 @@ export interface ResolvedProductDiscount {
   discountPercent: number;
   savingsAmount: number;
   status: DiscountStatus;
+}
+
+export interface ResolvedSizeOptionPricing {
+  currentPrice: number;
+  originalPrice: number | null;
+  hasDiscount: boolean;
+  discountPercent: number;
+  savingsAmount: number;
+  isExplicitPrice: boolean;
 }
 
 export interface ProductDiscountValidationResult {
@@ -405,3 +421,286 @@ export function toLegacyRulesCompatibleProduct(fullProduct: Record<string, any>)
   }
   return safe;
 }
+
+/**
+ * Resolves authoritative selling price and before-discount original price for a selected size.
+ * - Supports explicit per-size pricing (`size.price` after discount + optional `size.originalPrice` before discount).
+ * - Preserves full backward compatibility with legacy delta-based sizes (`basePrice + size.priceDelta`).
+ */
+export function resolveSizeOptionDiscount(
+  baseCurrentPrice: number,
+  baseOriginalPrice: number | null,
+  size?: Partial<ProductSize> | null
+): ResolvedSizeOptionPricing {
+  const safeBaseCurrent = roundCurrency(Math.max(0, Number(baseCurrentPrice) || 0));
+  const safeBaseOrig =
+    typeof baseOriginalPrice === 'number' && Number.isFinite(baseOriginalPrice) && baseOriginalPrice > safeBaseCurrent
+      ? roundCurrency(baseOriginalPrice)
+      : null;
+
+  if (!size) {
+    const hasDiscount = safeBaseOrig !== null && safeBaseOrig > safeBaseCurrent;
+    return {
+      currentPrice: safeBaseCurrent,
+      originalPrice: hasDiscount ? safeBaseOrig : null,
+      hasDiscount,
+      discountPercent: hasDiscount && safeBaseOrig !== null ? calculateDiscountPercent(safeBaseOrig, safeBaseCurrent) : 0,
+      savingsAmount: hasDiscount && safeBaseOrig !== null ? roundCurrency(safeBaseOrig - safeBaseCurrent) : 0,
+      isExplicitPrice: false
+    };
+  }
+
+  const explicitPrice =
+    typeof size.price === 'number' && Number.isFinite(size.price) && size.price > 0
+      ? roundCurrency(size.price)
+      : null;
+
+  if (explicitPrice !== null) {
+    const explicitOriginal =
+      typeof size.originalPrice === 'number' && Number.isFinite(size.originalPrice) && size.originalPrice > explicitPrice
+        ? roundCurrency(size.originalPrice)
+        : null;
+    const hasDiscount = explicitOriginal !== null;
+    return {
+      currentPrice: explicitPrice,
+      originalPrice: explicitOriginal,
+      hasDiscount,
+      discountPercent: hasDiscount && explicitOriginal !== null ? calculateDiscountPercent(explicitOriginal, explicitPrice) : 0,
+      savingsAmount: hasDiscount && explicitOriginal !== null ? roundCurrency(explicitOriginal - explicitPrice) : 0,
+      isExplicitPrice: true
+    };
+  }
+
+  const delta =
+    typeof size.priceDelta === 'number' && Number.isFinite(size.priceDelta)
+      ? roundCurrency(Math.max(0, size.priceDelta))
+      : 0;
+  const currentPrice = roundCurrency(Math.max(0, safeBaseCurrent + delta));
+  const originalPrice = safeBaseOrig !== null ? roundCurrency(Math.max(0, safeBaseOrig + delta)) : null;
+  const hasDiscount = originalPrice !== null && originalPrice > currentPrice;
+
+  return {
+    currentPrice,
+    originalPrice: hasDiscount ? originalPrice : null,
+    hasDiscount,
+    discountPercent: hasDiscount && originalPrice !== null ? calculateDiscountPercent(originalPrice, currentPrice) : 0,
+    savingsAmount: hasDiscount && originalPrice !== null ? roundCurrency(originalPrice - currentPrice) : 0,
+    isExplicitPrice: false
+  };
+}
+
+/**
+ * Resolves representative / starting price & discount display across optional sizes for product/package cards.
+ */
+export function resolveItemPriceSummary(
+  baseCurrentPrice: number,
+  baseOriginalPrice: number | null,
+  sizes?: Partial<ProductSize>[] | null
+): {
+  currentPrice: number;
+  originalPrice: number | null;
+  hasDiscount: boolean;
+  discountPercent: number;
+  hasMultipleSizes: boolean;
+  hasExplicitSizePrices: boolean;
+} {
+  const list = Array.isArray(sizes) ? sizes : [];
+  if (list.length === 0) {
+    const base = resolveSizeOptionDiscount(baseCurrentPrice, baseOriginalPrice, null);
+    return {
+      currentPrice: base.currentPrice,
+      originalPrice: base.originalPrice,
+      hasDiscount: base.hasDiscount,
+      discountPercent: base.discountPercent,
+      hasMultipleSizes: false,
+      hasExplicitSizePrices: false
+    };
+  }
+
+  const resolvedOptions = list.map((s) => resolveSizeOptionDiscount(baseCurrentPrice, baseOriginalPrice, s));
+  const hasExplicitSizePrices = resolvedOptions.some((o) => o.isExplicitPrice);
+
+  // Pick lowest active size price (starting from) so discounted Small/Standard leads cleanly
+  let chosen = resolvedOptions[0];
+  for (const opt of resolvedOptions) {
+    if (opt.currentPrice < chosen.currentPrice) {
+      chosen = opt;
+    }
+  }
+
+  return {
+    currentPrice: chosen.currentPrice,
+    originalPrice: chosen.originalPrice,
+    hasDiscount: chosen.hasDiscount,
+    discountPercent: chosen.discountPercent,
+    hasMultipleSizes: list.length > 1,
+    hasExplicitSizePrices
+  };
+}
+
+/**
+ * Validates and sanitizes custom sizes before persisting to Firestore (strips undefined).
+ */
+export function validateCustomSizesInput(
+  sizes?: Partial<ProductSize>[] | null
+): { valid: boolean; error?: string; normalizedSizes: ProductSize[] } {
+  if (!Array.isArray(sizes) || sizes.length === 0) {
+    return { valid: true, normalizedSizes: [] };
+  }
+
+  const normalized: ProductSize[] = [];
+  for (let i = 0; i < sizes.length; i++) {
+    const s = sizes[i] || {};
+    const name = typeof s.name === 'string' ? s.name.trim() : '';
+    if (!name) {
+      return {
+        valid: false,
+        error: `يرجى كتابة اسم الحجم رقم ${i + 1} (مثال: صغير أو كبير).`,
+        normalizedSizes: []
+      };
+    }
+
+    const capacity = typeof s.capacity === 'string' ? s.capacity.trim() : '';
+    const hasExplicitPrice = typeof s.price === 'number' && Number.isFinite(s.price);
+    const hasExplicitOriginal =
+      typeof s.originalPrice === 'number' && Number.isFinite(s.originalPrice) && s.originalPrice > 0;
+
+    if (hasExplicitPrice) {
+      const price = roundCurrency(Number(s.price));
+      if (price <= 0) {
+        return {
+          valid: false,
+          error: `في الحجم "${name}": يجب أن يكون السعر بعد الخصم / السعر الحالي أكبر من 0 ر.س.`,
+          normalizedSizes: []
+        };
+      }
+      if (hasExplicitOriginal) {
+        const orig = roundCurrency(Number(s.originalPrice));
+        if (orig <= price) {
+          return {
+            valid: false,
+            error: `في الحجم "${name}": يجب أن يكون السعر قبل الخصم أكبر من السعر بعد الخصم.`,
+            normalizedSizes: []
+          };
+        }
+        normalized.push(
+          stripUndefinedDeep({
+            id: (typeof s.id === 'string' && s.id.trim()) || `sz_${Date.now()}_${i}`,
+            name,
+            ...(capacity ? { capacity } : {}),
+            price,
+            originalPrice: orig,
+            priceDelta: 0
+          })
+        );
+      } else {
+        normalized.push(
+          stripUndefinedDeep({
+            id: (typeof s.id === 'string' && s.id.trim()) || `sz_${Date.now()}_${i}`,
+            name,
+            ...(capacity ? { capacity } : {}),
+            price,
+            priceDelta: 0
+          })
+        );
+      }
+    } else if (typeof s.priceDelta === 'number' && Number.isFinite(s.priceDelta)) {
+      normalized.push(
+        stripUndefinedDeep({
+          id: (typeof s.id === 'string' && s.id.trim()) || `sz_${Date.now()}_${i}`,
+          name,
+          ...(capacity ? { capacity } : {}),
+          priceDelta: roundCurrency(Math.max(0, s.priceDelta))
+        })
+      );
+    } else {
+      return {
+        valid: false,
+        error: `في الحجم "${name}": يرجى إدخال سعر الحجم (أكبر من 0 ر.س).`,
+        normalizedSizes: []
+      };
+    }
+  }
+
+  return { valid: true, normalizedSizes: normalized };
+}
+
+/**
+ * Validates and sanitizes custom luxury add-ons & party favors before saving.
+ */
+export function validateCustomAddonsInput(
+  addons?: Partial<ProductAddon>[] | null
+): { valid: boolean; error?: string; normalizedAddons: ProductAddon[] } {
+  if (!Array.isArray(addons) || addons.length === 0) {
+    return { valid: true, normalizedAddons: [] };
+  }
+
+  const normalized: ProductAddon[] = [];
+  for (let i = 0; i < addons.length; i++) {
+    const a = addons[i] || {};
+    const name = typeof a.name === 'string' ? a.name.trim() : '';
+    if (!name) {
+      return {
+        valid: false,
+        error: `يرجى كتابة اسم الإضافة / التوزيعة رقم ${i + 1}.`,
+        normalizedAddons: []
+      };
+    }
+    const price = roundCurrency(Number(a.price));
+    if (!Number.isFinite(price) || price < 0) {
+      return {
+        valid: false,
+        error: `في الإضافة "${name}": يرجى إدخال سعر صالح (0 أو أكبر).`,
+        normalizedAddons: []
+      };
+    }
+    const icon = typeof a.icon === 'string' ? a.icon.trim() : '';
+    normalized.push(
+      stripUndefinedDeep({
+        id: (typeof a.id === 'string' && a.id.trim()) || `add_${Date.now()}_${i}`,
+        name,
+        price,
+        ...(icon ? { icon } : { icon: '🎁' })
+      })
+    );
+  }
+
+  return { valid: true, normalizedAddons: normalized };
+}
+
+/**
+ * Merges a GiftPackage document with optional packageCustomizations stored on storeSettings/general
+ * so sizes and luxury addons work seamlessly with live Firestore rules.
+ */
+export function mergePackageCustomizations<T extends GiftPackage>(
+  pkg: T,
+  packageCustomizations?: Record<string, PackageCustomizationConfig> | null
+): T {
+  const override = packageCustomizations?.[pkg.id];
+  if (!override) {
+    return {
+      ...pkg,
+      sizes: Array.isArray(pkg.sizes) ? pkg.sizes : [],
+      addons: Array.isArray(pkg.addons) ? pkg.addons : []
+    };
+  }
+
+  const pkgUpdatedMs = Date.parse(pkg.updatedAt || '') || 0;
+  const overrideUpdatedMs = Date.parse(override.updatedAt || '') || 0;
+  const hasExplicitDocFields = Array.isArray(pkg.sizes) || Array.isArray(pkg.addons);
+
+  if (hasExplicitDocFields && pkgUpdatedMs > overrideUpdatedMs) {
+    return {
+      ...pkg,
+      sizes: Array.isArray(pkg.sizes) ? pkg.sizes : [],
+      addons: Array.isArray(pkg.addons) ? pkg.addons : []
+    };
+  }
+
+  return {
+    ...pkg,
+    sizes: Array.isArray(override.sizes) ? override.sizes : (Array.isArray(pkg.sizes) ? pkg.sizes : []),
+    addons: Array.isArray(override.addons) ? override.addons : (Array.isArray(pkg.addons) ? pkg.addons : [])
+  };
+}
+

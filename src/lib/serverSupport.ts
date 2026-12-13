@@ -4,8 +4,10 @@ import { firebaseServerConfig as firebaseConfig } from './firebaseServerConfig.j
 import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData.js';
 import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate.js';
 import {
+  mergePackageCustomizations,
   mergeProductDiscountSchedule,
-  resolveProductDiscount
+  resolveProductDiscount,
+  resolveSizeOptionDiscount
 } from './discountUtils.js';
 import {
   DirectItemRouteMatch,
@@ -898,6 +900,10 @@ export async function handleSupportChat(params: {
     mergeProductDiscountSchedule(p, settings.productDiscounts)
   );
 
+  const hydratedPackages = catalog.packages.map((pkg) =>
+    mergePackageCustomizations(pkg, settings.packageCustomizations)
+  );
+
   const productNameById = new Map<string, string>();
   hydratedProducts.forEach((p) => productNameById.set(p.id, p.name));
 
@@ -922,7 +928,16 @@ export async function handleSupportChat(params: {
       colors: (p.colors || [])
         .filter((c) => c.isActive !== false)
         .map((c) => ({ name: c.name, nameEn: c.nameEn || '', stock: c.stock })),
-      sizes: (p.sizes || []).map((s) => ({ name: s.name, priceDelta: s.priceDelta })),
+      sizes: (p.sizes || []).map((s) => {
+        const sp = resolveSizeOptionDiscount(discount.currentPrice, discount.originalPrice, s);
+        return {
+          name: s.name,
+          capacity: s.capacity || '',
+          price: sp.currentPrice,
+          originalPrice: sp.hasDiscount ? sp.originalPrice : null,
+          discountPercent: sp.hasDiscount ? sp.discountPercent : 0
+        };
+      }),
       addons: (p.addons || []).map((a) => ({ name: a.name, price: a.price })),
       hasImages: Boolean(p.image || (p.images && p.images.length > 0)),
       imagesCount: (p.image ? 1 : 0) + (p.images?.length || 0),
@@ -930,7 +945,7 @@ export async function handleSupportChat(params: {
     };
   });
 
-  const compactPackages = catalog.packages.map((pkg) => ({
+  const compactPackages = hydratedPackages.map((pkg) => ({
     id: pkg.id,
     name: pkg.name,
     nameEn: pkg.nameEn || '',
@@ -939,6 +954,17 @@ export async function handleSupportChat(params: {
     occasions: (pkg.occasionIds || []).map((oid) => occasionNameById.get(oid) || oid),
     allowCardMessage: Boolean(pkg.allowCardMessage),
     description: (pkg.description || '').slice(0, 260),
+    sizes: (pkg.sizes || []).map((s) => {
+      const sp = resolveSizeOptionDiscount(pkg.price, pkg.originalPrice || null, s);
+      return {
+        name: s.name,
+        capacity: s.capacity || '',
+        price: sp.currentPrice,
+        originalPrice: sp.hasDiscount ? sp.originalPrice : null,
+        discountPercent: sp.hasDiscount ? sp.discountPercent : 0
+      };
+    }),
+    addons: (pkg.addons || []).map((a) => ({ name: a.name, price: a.price })),
     contents: (pkg.items || []).map((it) => ({
       productId: it.productId,
       productName: it.productName || productNameById.get(it.productId) || it.productId,

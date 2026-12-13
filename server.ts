@@ -10,8 +10,10 @@ import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
 import { parseDirectItemRoute } from './src/lib/shareLinks.js';
 import {
+  mergePackageCustomizations,
   mergeProductDiscountSchedule,
   resolveProductDiscount,
+  resolveSizeOptionDiscount,
   roundCurrency
 } from './src/lib/discountUtils.js';
 import {
@@ -981,6 +983,7 @@ app.post('/api/orders/create', async (req, res) => {
     let deliveryFeeDefault = 20;
     let storeCities: any[] = [];
     let productDiscountsMap: Record<string, any> = {};
+    let packageCustomizationsMap: Record<string, any> = {};
 
     const serverDb = getServerFirestore();
 
@@ -994,6 +997,9 @@ app.post('/api/orders/create', async (req, res) => {
         if (Array.isArray(sData.cities)) storeCities = sData.cities;
         if (sData.productDiscounts && typeof sData.productDiscounts === 'object') {
           productDiscountsMap = sData.productDiscounts;
+        }
+        if (sData.packageCustomizations && typeof sData.packageCustomizations === 'object') {
+          packageCustomizationsMap = sData.packageCustomizations;
         }
       }
     } catch {
@@ -1076,13 +1082,17 @@ app.post('/api/orders/create', async (req, res) => {
         if (!pkgSnap.exists()) {
           throw new Error(`عذراً، الباقة المطلوبة لم تعد متاحة في المتجر.`);
         }
-        const pkgData = pkgSnap.data();
-        if (pkgData.isActive !== true) {
-          throw new Error(`عذراً، الباقة "${pkgData.name}" غير متاحة حالياً للطلب.`);
+        const rawPkgData = pkgSnap.data();
+        if (rawPkgData.isActive !== true) {
+          throw new Error(`عذراً، الباقة "${rawPkgData.name}" غير متاحة حالياً للطلب.`);
         }
-        if (!Array.isArray(pkgData.items) || pkgData.items.length === 0) {
-          throw new Error(`بيانات مكونات الباقة "${pkgData.name}" غير مكتملة.`);
+        if (!Array.isArray(rawPkgData.items) || rawPkgData.items.length === 0) {
+          throw new Error(`بيانات مكونات الباقة "${rawPkgData.name}" غير مكتملة.`);
         }
+        const pkgData = mergePackageCustomizations(
+          { ...rawPkgData, id: pkgId } as any,
+          packageCustomizationsMap
+        );
         packageMap.set(pkgId, pkgData);
         for (const comp of pkgData.items) {
           if (!comp.productId || !comp.quantity || comp.quantity <= 0) {
@@ -1144,9 +1154,59 @@ app.post('/api/orders/create', async (req, res) => {
         if (item.itemType === 'package') {
           const pkgId = item.packageId || item.productId;
           const pkgData = packageMap.get(pkgId);
-          const pkgPrice = Number(pkgData.price);
-          const itemTotal = pkgPrice * qty;
-          verifiedSubtotal += itemTotal;
+          const pkgBasePrice = Number(pkgData.price);
+          const pkgBaseOrig =
+            typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > pkgBasePrice
+              ? Number(pkgData.originalPrice)
+              : null;
+
+          let verifiedSize: any = null;
+          if (item.selectedSize) {
+            const matchSize = (pkgData.sizes || []).find(
+              (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
+            );
+            if (matchSize) {
+              verifiedSize = {
+                id: matchSize.id,
+                name: matchSize.name,
+                ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+                ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+                ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                  ? { originalPrice: matchSize.originalPrice }
+                  : {}),
+                priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+              };
+            }
+          }
+
+          const verifiedAddons: any[] = [];
+          let addonsDelta = 0;
+          if (Array.isArray(item.selectedAddons)) {
+            for (const a of item.selectedAddons) {
+              const matchAddon = (pkgData.addons || []).find(
+                (addon: any) => addon.id === a.id || addon.name === a.name
+              );
+              if (matchAddon) {
+                const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+                verifiedAddons.push({
+                  id: matchAddon.id,
+                  name: matchAddon.name,
+                  price: addonPrice,
+                  icon: matchAddon.icon || ''
+                });
+                addonsDelta += addonPrice;
+              }
+            }
+          }
+
+          const sizePricing = resolveSizeOptionDiscount(pkgBasePrice, pkgBaseOrig, verifiedSize);
+          const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+          const verifiedOriginalPrice =
+            sizePricing.originalPrice !== null
+              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+              : undefined;
+          const itemTotal = roundCurrency(verifiedUnitPrice * qty);
+          verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
 
           const contentsSnapshot: any[] = [];
           for (const comp of pkgData.items) {
@@ -1186,13 +1246,12 @@ app.post('/api/orders/create', async (req, res) => {
             name: pkgData.name,
             image: pkgData.image || '',
             quantity: qty,
-            unitPrice: pkgPrice,
-            ...(typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > pkgPrice
-              ? { originalPrice: pkgData.originalPrice }
-              : {}),
+            unitPrice: verifiedUnitPrice,
+            ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
             itemTotal,
             packageContentsSnapshot: contentsSnapshot,
-            selectedAddons: [],
+            ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
+            selectedAddons: verifiedAddons,
             customRibbonText: item.customRibbonText || ''
           });
         } else {
@@ -1223,11 +1282,9 @@ app.post('/api/orders/create', async (req, res) => {
           addDemand(item.productId, qty, verifiedColor?.id);
 
           const resolvedDiscount = resolveProductDiscount(prodData);
-          const basePrice = resolvedDiscount.currentPrice;
 
-          // Authoritative size priceDelta
-          let verifiedSize = null;
-          let sizeDelta = 0;
+          // Authoritative size pricing (supports explicit size price + before-discount price OR legacy priceDelta)
+          let verifiedSize: any = null;
           if (item.selectedSize) {
             const matchSize = (prodData.sizes || []).find(
               (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
@@ -1236,13 +1293,17 @@ app.post('/api/orders/create', async (req, res) => {
               verifiedSize = {
                 id: matchSize.id,
                 name: matchSize.name,
+                ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+                ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+                ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                  ? { originalPrice: matchSize.originalPrice }
+                  : {}),
                 priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
               };
-              sizeDelta = verifiedSize.priceDelta;
             }
           }
 
-          // Authoritative addons pricing
+          // Authoritative addons pricing (strictly limited to product's enabled addons)
           const verifiedAddons: any[] = [];
           let addonsDelta = 0;
           if (Array.isArray(item.selectedAddons)) {
@@ -1263,10 +1324,15 @@ app.post('/api/orders/create', async (req, res) => {
             }
           }
 
-          const verifiedUnitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+          const sizePricing = resolveSizeOptionDiscount(
+            resolvedDiscount.currentPrice,
+            resolvedDiscount.originalPrice,
+            verifiedSize
+          );
+          const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
           const verifiedOriginalPrice =
-            resolvedDiscount.originalPrice !== null
-              ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+            sizePricing.originalPrice !== null
+              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
               : undefined;
           const itemTotal = roundCurrency(verifiedUnitPrice * qty);
           verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
@@ -1280,7 +1346,7 @@ app.post('/api/orders/create', async (req, res) => {
             unitPrice: verifiedUnitPrice,
             ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
             itemTotal,
-            selectedSize: verifiedSize,
+            ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
             ...(verifiedColor ? { selectedColor: verifiedColor } : {}),
             selectedAddons: verifiedAddons,
             customRibbonText: item.customRibbonText || ''

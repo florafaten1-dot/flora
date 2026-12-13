@@ -3,6 +3,7 @@ import { Gift, Eye, ShoppingBag, CheckCircle2, Sparkles, AlertCircle, Share2 } f
 import { GiftPackage } from '../../types';
 import { useStore } from '../../context/StoreContext';
 import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
+import { resolveItemPriceSummary } from '../../lib/discountUtils';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface PackageCardProps {
@@ -65,10 +66,13 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
     };
   }, [pkg.items, visibleProducts, language]);
 
-  const hasDiscount = typeof pkg.originalPrice === 'number' && pkg.originalPrice > pkg.price;
-  const discountPercent = hasDiscount
-    ? Math.round(((pkg.originalPrice! - pkg.price) / pkg.originalPrice!) * 100)
-    : 0;
+  const baseOrig =
+    typeof pkg.originalPrice === 'number' && pkg.originalPrice > pkg.price ? pkg.originalPrice : null;
+  const priceSummary = resolveItemPriceSummary(pkg.price, baseOrig, pkg.sizes);
+  const hasDiscount = priceSummary.hasDiscount;
+  const discountPercent = priceSummary.discountPercent;
+  const displayPrice = priceSummary.currentPrice;
+  const displayOrigPrice = priceSummary.originalPrice;
 
   const pkgOccasions = (pkg.occasionIds || [])
     .map((id) => occasions.find((o) => o.id === id))
@@ -80,7 +84,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
   const handleQuickAdd = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!stockAnalysis.isAvailable) return;
-    addPackageToCart(pkg, 1);
+    const defaultSize = pkg.sizes && pkg.sizes.length > 0 ? pkg.sizes[0] : undefined;
+    addPackageToCart(pkg, 1, undefined, defaultSize, []);
   };
 
   return (
@@ -187,15 +192,20 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
         {/* Footer Price & CTA */}
         <div className="pt-3 border-t border-[#F8DDE6]/70 flex items-center justify-between gap-2">
           <div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-lg font-black text-[#AD647D]">{pkg.price}</span>
+            <div className="flex items-baseline gap-1.5 flex-wrap">
+              <span className="text-lg font-black text-[#AD647D]">{displayPrice}</span>
               <span className="text-[11px] font-bold text-[#AD647D]">ر.س</span>
-              {hasDiscount && (
+              {hasDiscount && displayOrigPrice !== null && (
                 <span className="text-xs text-gray-400 line-through font-medium mr-1">
-                  {pkg.originalPrice} ر.س
+                  {displayOrigPrice} ر.س
                 </span>
               )}
             </div>
+            {pkg.sizes && pkg.sizes.length > 1 && (
+              <span className="text-[10px] text-[#C9A46A] font-semibold block">
+                متوفر بـ {pkg.sizes.length} أحجام
+              </span>
+            )}
             {stockAnalysis.isAvailable && (
               <span className="text-[10px] text-emerald-700 font-semibold block">
                 متاح ({stockAnalysis.availableCount} باقة)

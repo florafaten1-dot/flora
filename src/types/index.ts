@@ -72,7 +72,10 @@ export interface BottomNavSettings {
 export interface ProductSize {
   id: string;
   name: string;
-  priceDelta: number;
+  capacity?: string; // السعة والمواصفات (مثال: 25 وردة، 40×35 سم، 30 قطعة)
+  price?: number; // السعر الفعلي / بعد الخصم لهذا الحجم
+  originalPrice?: number; // السعر قبل الخصم لهذا الحجم (اختياري)
+  priceDelta: number; // توافق خلفي مع الأحجام القياسية
 }
 
 export interface ProductAddon {
@@ -167,6 +170,12 @@ export interface ProductDiscountConfig {
   updatedAt?: string;
 }
 
+export interface PackageCustomizationConfig {
+  sizes?: ProductSize[];
+  addons?: ProductAddon[];
+  updatedAt?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -221,6 +230,8 @@ export interface GiftPackage {
   originalPrice?: number;
   items: PackageContentItem[];
   occasionIds: string[];
+  sizes?: ProductSize[];
+  addons?: ProductAddon[];
   isActive: boolean;
   displayOrder: number;
   allowCardMessage?: boolean;
@@ -379,6 +390,7 @@ export interface StoreSettings {
   bottomNavSettings?: BottomNavSettings;
   supportSettings?: SupportSettings;
   productDiscounts?: Record<string, ProductDiscountConfig>;
+  packageCustomizations?: Record<string, PackageCustomizationConfig>;
   cities: CityOption[];
   updatedAt: string;
 }

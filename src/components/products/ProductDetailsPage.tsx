@@ -40,7 +40,7 @@ import {
   getPermanentProductUrl,
   resolveCurrentProductPrice
 } from '../../lib/shareLinks';
-import { resolveProductDiscount, roundCurrency } from '../../lib/discountUtils';
+import { resolveProductDiscount, resolveSizeOptionDiscount, roundCurrency } from '../../lib/discountUtils';
 import {
   computeApprovedProductReviewStats,
   getRatingDescriptionAr,
@@ -146,11 +146,26 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
   const [productLightboxIndex, setProductLightboxIndex] = useState<number | null>(null);
 
-  // Synchronize live color stock when liveProduct updates
+  // Synchronize live color, size, and addon options whenever liveProduct updates
   const resolvedSelectedColor = React.useMemo(() => {
     if (!selectedColor) return undefined;
     return activeColors.find((c) => c.id === selectedColor.id) || selectedColor;
   }, [activeColors, selectedColor]);
+
+  const liveSizes = liveProduct?.sizes || [];
+  const resolvedSelectedSize = React.useMemo(() => {
+    if (liveSizes.length === 0) return undefined;
+    return (selectedSize && liveSizes.find((s) => s.id === selectedSize.id)) || liveSizes[0];
+  }, [liveSizes, selectedSize]);
+
+  const liveAddons = liveProduct?.addons || [];
+  const resolvedSelectedAddons = React.useMemo(
+    () =>
+      selectedAddons
+        .map((a) => liveAddons.find((la) => la.id === a.id))
+        .filter((item): item is ProductAddon => Boolean(item)),
+    [selectedAddons, liveAddons]
+  );
 
   const availableStock = resolvedSelectedColor
     ? Math.max(0, Number(resolvedSelectedColor.stock || 0))
@@ -319,12 +334,16 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
     language
   });
 
-  // Authoritative live discount & pricing breakdown
+  // Authoritative live discount & pricing breakdown (including selected size's before/after discount price)
   const resolvedDiscount = resolveProductDiscount(liveProduct);
-  const basePrice = resolvedDiscount.currentPrice;
-  const sizeDelta = selectedSize?.priceDelta || 0;
-  const addonsTotal = selectedAddons.reduce((sum, item) => sum + item.price, 0);
-  const unitPrice = roundCurrency(basePrice + sizeDelta + addonsTotal);
+  const sizeDiscountPricing = resolveSizeOptionDiscount(
+    resolvedDiscount.currentPrice,
+    resolvedDiscount.originalPrice,
+    resolvedSelectedSize
+  );
+  const basePrice = sizeDiscountPricing.currentPrice;
+  const addonsTotal = resolvedSelectedAddons.reduce((sum, item) => sum + item.price, 0);
+  const unitPrice = roundCurrency(basePrice + addonsTotal);
   const totalPrice = roundCurrency(unitPrice * quantity);
 
   const inWishlist = isInWishlist(liveProduct.id);
@@ -388,8 +407,8 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
     addToCart(
       liveProduct,
       valid.safeQty,
-      selectedSize,
-      selectedAddons,
+      resolvedSelectedSize,
+      resolvedSelectedAddons,
       valid.fullCardText,
       resolvedSelectedColor
     );
@@ -407,8 +426,8 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
     addToCart(
       liveProduct,
       valid.safeQty,
-      selectedSize,
-      selectedAddons,
+      resolvedSelectedSize,
+      resolvedSelectedAddons,
       valid.fullCardText,
       resolvedSelectedColor
     );
@@ -839,26 +858,41 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-baseline gap-2 flex-wrap">
                 <span className="text-2xl sm:text-3xl font-black text-[#AD647D] tabular-nums">
-                  {resolvedDiscount.currentPrice}
+                  {sizeDiscountPricing.currentPrice}
                 </span>
                 <span className="text-xs sm:text-sm font-bold text-[#AD647D]">
                   {currencyLabel}
                 </span>
-                {resolvedDiscount.hasDiscount && resolvedDiscount.originalPrice !== null && (
+                {sizeDiscountPricing.hasDiscount && sizeDiscountPricing.originalPrice !== null && (
                   <span className="text-sm sm:text-base text-gray-400 line-through tabular-nums">
-                    {resolvedDiscount.originalPrice} {currencyLabel}
+                    {sizeDiscountPricing.originalPrice} {currencyLabel}
                   </span>
                 )}
               </div>
 
-              {resolvedDiscount.hasDiscount && (
+              {(sizeDiscountPricing.hasDiscount || resolvedSelectedSize?.capacity) && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="bg-[#A63A50] text-white text-[11px] font-black px-2.5 py-0.5 rounded-full tabular-nums">
-                    {isEn ? `Save ${resolvedDiscount.discountPercent}%` : `خصم ${resolvedDiscount.discountPercent}%`}
-                  </span>
-                  <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums">
-                    {isEn ? `You save ${resolvedDiscount.savingsAmount} SAR` : `وفّري ${resolvedDiscount.savingsAmount} ر.س`}
-                  </span>
+                  {sizeDiscountPricing.hasDiscount && (
+                    <>
+                      <span className="bg-[#A63A50] text-white text-[11px] font-black px-2.5 py-0.5 rounded-full tabular-nums">
+                        {isEn
+                          ? `Save ${sizeDiscountPricing.discountPercent}%`
+                          : `خصم ${sizeDiscountPricing.discountPercent}%`}
+                      </span>
+                      <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums">
+                        {isEn
+                          ? `You save ${sizeDiscountPricing.savingsAmount} SAR`
+                          : `وفّري ${sizeDiscountPricing.savingsAmount} ر.س`}
+                      </span>
+                    </>
+                  )}
+                  {resolvedSelectedSize?.capacity && (
+                    <span className="bg-white text-[#5D2B3D] border border-[#F8DDE6] text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                      {isEn
+                        ? `Capacity: ${resolvedSelectedSize.capacity}`
+                        : `السعة: ${resolvedSelectedSize.capacity}`}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -934,48 +968,79 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             </div>
           )}
 
-          {/* Sizes Selection */}
-          {liveProduct.sizes && liveProduct.sizes.length > 0 && (
+          {/* Sizes Selection (with Capacity & Per-Size Before/After Discount Price) */}
+          {liveSizes.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-bold text-[#AD647D]">
-                <span>{isEn ? 'Bouquet Size:' : 'اختر حجم الباقة أو التنسيق:'}</span>
+                <span>{isEn ? 'Choose Size & Capacity:' : 'اختر الحجم والسعة المناسبة:'}</span>
                 <span className="text-[11px] text-[#C9A46A] font-semibold">
-                  {selectedSize ? selectedSize.name : (isEn ? 'Standard' : 'الحجم الافتراضي')}
+                  {resolvedSelectedSize
+                    ? `${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` (${resolvedSelectedSize.capacity})` : ''}`
+                    : isEn
+                    ? 'Standard'
+                    : 'الحجم الافتراضي'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                {liveProduct.sizes.map((s) => {
-                  const isSelected = selectedSize?.id === s.id;
-                  const sizeTotalPrice = roundCurrency(basePrice + s.priceDelta);
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {liveSizes.map((s) => {
+                  const isSelected = resolvedSelectedSize?.id === s.id;
+                  const optPricing = resolveSizeOptionDiscount(
+                    resolvedDiscount.currentPrice,
+                    resolvedDiscount.originalPrice,
+                    s
+                  );
                   return (
                     <button
                       key={s.id}
                       type="button"
                       onClick={() => setSelectedSize(s)}
-                      className={`min-h-[60px] p-3 rounded-2xl border text-xs text-right transition-all flex flex-col justify-between gap-1 cursor-pointer ${
+                      className={`min-h-[68px] p-3 rounded-2xl border text-xs text-right transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
                         isSelected
                           ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold shadow-xs ring-2 ring-[#AD647D]/20'
                           : 'border-[#F8DDE6] bg-white hover:bg-pink-50/40 text-[#4A2030]'
                       }`}
                     >
-                      <div className="flex items-center justify-between w-full">
-                        <span className="font-bold">{s.name}</span>
-                        <div
-                          className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                            isSelected ? 'border-[#AD647D] bg-[#AD647D] text-white' : 'border-gray-300'
-                          }`}
-                        >
-                          {isSelected && <Check className="w-2.5 h-2.5" />}
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div className="min-w-0">
+                          <span className="font-extrabold block">{s.name}</span>
+                          {s.capacity && (
+                            <span className="text-[10px] font-semibold text-gray-500 block mt-0.5">
+                              {isEn ? `Capacity: ${s.capacity}` : `السعة: ${s.capacity}`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {optPricing.hasDiscount && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-[#A63A50] text-white text-[9px] font-black tabular-nums">
+                              {isEn ? `-${optPricing.discountPercent}%` : `خصم ${optPricing.discountPercent}%`}
+                            </span>
+                          )}
+                          <div
+                            className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                              isSelected ? 'border-[#AD647D] bg-[#AD647D] text-white' : 'border-gray-300'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-2.5 h-2.5" />}
+                          </div>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-pink-100/50 tabular-nums">
-                        <span className="text-gray-500 font-normal">
-                          {s.priceDelta > 0
-                            ? `+${s.priceDelta} ${currencyLabel}`
-                            : isEn ? 'Base size' : 'بدون زيادة'}
-                        </span>
+
+                      <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-pink-100/60 tabular-nums w-full">
+                        {optPricing.hasDiscount && optPricing.originalPrice !== null ? (
+                          <span className="text-gray-400 line-through font-normal">
+                            {optPricing.originalPrice} {currencyLabel}
+                          </span>
+                        ) : !optPricing.isExplicitPrice && s.priceDelta > 0 ? (
+                          <span className="text-gray-500 font-normal">
+                            +{s.priceDelta} {currencyLabel}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400 font-normal">
+                            {isEn ? 'Size price' : 'سعر الحجم'}
+                          </span>
+                        )}
                         <span className="font-black text-[#AD647D]">
-                          {sizeTotalPrice} {currencyLabel}
+                          {optPricing.currentPrice} {currencyLabel}
                         </span>
                       </div>
                     </button>
@@ -985,20 +1050,20 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             </div>
           )}
 
-          {/* Luxury Addons Selection */}
-          {liveProduct.addons && liveProduct.addons.length > 0 && (
+          {/* Luxury Addons Selection (Strictly only shown when enabled with addons) */}
+          {liveAddons.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-bold text-[#AD647D]">
-                <span>{isEn ? 'Luxury Add-ons:' : 'إضافات فاخرة وتوزيعات مع الباقة:'}</span>
+                <span>{isEn ? 'Luxury Add-ons & Party Favors:' : 'إضافات فاخرة وتوزيعات مع الباقة:'}</span>
                 <span className="text-[11px] text-gray-500 font-normal">
-                  {selectedAddons.length > 0
-                    ? isEn ? `${selectedAddons.length} selected` : `تم تحديد (${selectedAddons.length})`
+                  {resolvedSelectedAddons.length > 0
+                    ? isEn ? `${resolvedSelectedAddons.length} selected` : `تم تحديد (${resolvedSelectedAddons.length})`
                     : isEn ? 'Optional' : 'اختياري'}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {liveProduct.addons.map((addon) => {
-                  const isChecked = selectedAddons.some((a) => a.id === addon.id);
+                {liveAddons.map((addon) => {
+                  const isChecked = resolvedSelectedAddons.some((a) => a.id === addon.id);
                   return (
                     <button
                       key={addon.id}
@@ -1080,40 +1145,46 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
           {/* Transparent Unit Price Breakdown */}
           <div className="p-3.5 bg-white rounded-2xl border border-[#F8DDE6] text-xs space-y-1.5 shadow-2xs">
             <div className="flex items-center justify-between text-gray-500 text-[11px]">
-              <span>{isEn ? 'Base price:' : 'سعر الباقة الأساسي:'}</span>
+              <span>
+                {resolvedSelectedSize
+                  ? isEn
+                    ? `Selected size (${resolvedSelectedSize.name}):`
+                    : `سعر الحجم المختار (${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` — ${resolvedSelectedSize.capacity}` : ''}):`
+                  : isEn
+                  ? 'Base price:'
+                  : 'سعر الباقة الأساسي:'}
+              </span>
               <div className="flex items-center gap-1.5 tabular-nums">
-                {resolvedDiscount.hasDiscount && resolvedDiscount.originalPrice !== null && (
+                {sizeDiscountPricing.hasDiscount && sizeDiscountPricing.originalPrice !== null && (
                   <span className="text-[10px] text-gray-400 line-through">
-                    {resolvedDiscount.originalPrice} {currencyLabel}
+                    {sizeDiscountPricing.originalPrice} {currencyLabel}
                   </span>
                 )}
                 <span className="font-bold text-[#2D141E]">{basePrice} {currencyLabel}</span>
               </div>
             </div>
-            {resolvedDiscount.hasDiscount && (
+            {sizeDiscountPricing.hasDiscount && (
               <div className="flex items-center justify-between text-emerald-700 text-[11px] font-bold tabular-nums">
                 <span>
                   {isEn
-                    ? `Offer savings (${resolvedDiscount.discountPercent}% off):`
-                    : `التوفير من العرض (خصم ${resolvedDiscount.discountPercent}%):`}
+                    ? `Offer savings (${sizeDiscountPricing.discountPercent}% off):`
+                    : `التوفير من العرض (خصم ${sizeDiscountPricing.discountPercent}%):`}
                 </span>
-                <span>-{resolvedDiscount.savingsAmount} {currencyLabel}</span>
+                <span>-{sizeDiscountPricing.savingsAmount} {currencyLabel}</span>
               </div>
             )}
-            {selectedSize && selectedSize.priceDelta > 0 && (
+            {resolvedSelectedAddons.length > 0 && (
               <div className="flex items-center justify-between text-gray-500 text-[11px] tabular-nums">
-                <span>{isEn ? `Size (${selectedSize.name}):` : `فرق حجم الباقة (${selectedSize.name}):`}</span>
-                <span className="font-bold text-[#C9A46A]">+{selectedSize.priceDelta} {currencyLabel}</span>
-              </div>
-            )}
-            {selectedAddons.length > 0 && (
-              <div className="flex items-center justify-between text-gray-500 text-[11px] tabular-nums">
-                <span>{isEn ? `Add-ons (${selectedAddons.length}):` : `الإضافات الفاخرة (${selectedAddons.length}):`}</span>
+                <span>
+                  {isEn
+                    ? `Add-ons (${resolvedSelectedAddons.length}):`
+                    : `الإضافات الفاخرة والتوزيعات (${resolvedSelectedAddons.length}):`}
+                </span>
                 <span className="font-bold text-[#C9A46A]">+{addonsTotal} {currencyLabel}</span>
               </div>
             )}
             <div className="flex items-center justify-between text-[#AD647D] font-bold pt-1.5 border-t border-[#F8DDE6]/60 tabular-nums">
-              <span>{isEn ? 'Configured unit price:' : 'سعر الباقة المفردة بالتخصيص:'}</span>
+              <span>{isEn ? 'Configured unit price:' : 'سعر القطعة بالتخصيص:'}</span>
               <span>{unitPrice} {currencyLabel}</span>
             </div>
           </div>

@@ -237,7 +237,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <p className="text-xs sm:text-base text-[#5D2B3D]/80 leading-relaxed max-w-xl mx-auto lg:mx-0">
                 {isEn ? (
                   <>
-                    At <strong className="text-[#AD647D]">Flora Faten</strong> in Makkah, we craft feelings into timeless arrangements using fresh Dutch blooms, eternal satin roses, luxury leather gift boxes, balloons, and Belgian chocolates with scheduled 2–5 day delivery and Cash/Mada on delivery.
+                    At <strong className="text-[#AD647D]">Flora Faten</strong> in Makkah, we craft feelings into timeless arrangements using fresh Dutch blooms, eternal satin roses, luxury leather gift boxes, balloons, and Belgian chocolates with scheduled 2–5 day delivery and Cash on Delivery only.
                   </>
                 ) : (
                   <>

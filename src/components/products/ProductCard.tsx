@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Heart, ShoppingBag, Eye, Star, Sparkles, Flame, Scale, Share2 } from 'lucide-react';
 import { Product } from '../../types';
 import { useStore } from '../../context/StoreContext';
-import { resolveProductDiscount } from '../../lib/discountUtils';
+import { resolveItemPriceSummary, resolveProductDiscount } from '../../lib/discountUtils';
 import { computeApprovedProductReviewStats } from '../../lib/reviewUtils';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
@@ -24,12 +24,18 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
     ? reviewStats.averageRating
     : (displayCount > 0 ? Number(product.rating || 0) : 0);
 
+  const baseDiscount = resolveProductDiscount(product);
+  const priceSummary = resolveItemPriceSummary(
+    baseDiscount.currentPrice,
+    baseDiscount.originalPrice,
+    product.sizes
+  );
   const {
     currentPrice,
     originalPrice,
     hasDiscount,
     discountPercent
-  } = resolveProductDiscount(product);
+  } = priceSummary;
 
   const displayName = isEn && product.nameEn ? product.nameEn : product.name;
   const currencyLabel = isEn ? 'SAR' : 'ر.س';
@@ -234,9 +240,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
               )}
             </div>
 
-            {product.sizes && product.sizes.length > 1 && (
+            {product.sizes && product.sizes.length > 0 && (
               <span className="text-[9px] text-[#C9A46A] font-semibold">
-                {isEn ? 'Multiple sizes' : 'متوفر بعدة أحجام'}
+                {product.sizes.length > 1
+                  ? (isEn ? `Multiple sizes (${product.sizes.length})` : `متوفر بـ ${product.sizes.length} أحجام`)
+                  : product.sizes[0]?.capacity
+                  ? (isEn ? `Capacity: ${product.sizes[0].capacity}` : `السعة: ${product.sizes[0].capacity}`)
+                  : ''}
               </span>
             )}
           </div>

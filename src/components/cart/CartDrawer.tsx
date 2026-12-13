@@ -226,6 +226,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       {item.selectedSize && (
                         <div className="text-[10px] text-[#AD647D] mt-0.5 font-medium">
                           الحجم: {item.selectedSize.name}
+                          {item.selectedSize.capacity ? ` (${item.selectedSize.capacity})` : ''}
                         </div>
                       )}
 

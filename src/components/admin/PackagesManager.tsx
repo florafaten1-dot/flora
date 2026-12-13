@@ -23,7 +23,12 @@ import { useStore } from '../../context/StoreContext';
 import { GiftPackage, OccasionInfo, PackageContentItem } from '../../types';
 import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
 import { AdminShareQrSection } from './AdminShareQrSection';
+import { ItemCustomizationEditor } from './ItemCustomizationEditor';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
+import {
+  validateCustomAddonsInput,
+  validateCustomSizesInput
+} from '../../lib/discountUtils';
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   StoreMediaUploadResult,
@@ -115,6 +120,8 @@ export const PackagesManager: React.FC = () => {
       originalPrice: undefined,
       items: [],
       occasionIds: occasions[0]?.id ? [occasions[0].id] : [],
+      sizes: [],
+      addons: [],
       isActive: true,
       displayOrder: packages.length + 1,
       allowCardMessage: true
@@ -132,7 +139,9 @@ export const PackagesManager: React.FC = () => {
       ...pkg,
       images: pkg.images && pkg.images.length > 0 ? pkg.images : (pkg.image ? [pkg.image] : []),
       items: [...(pkg.items || [])],
-      occasionIds: [...(pkg.occasionIds || [])]
+      occasionIds: [...(pkg.occasionIds || [])],
+      sizes: [...(pkg.sizes || [])],
+      addons: [...(pkg.addons || [])]
     });
     setIsModalOpen(true);
   };
@@ -310,6 +319,18 @@ export const PackagesManager: React.FC = () => {
       return;
     }
 
+    const sizesValidation = validateCustomSizesInput(editingPkg.sizes || []);
+    if (!sizesValidation.valid) {
+      alert(sizesValidation.error || 'يرجى التحقق من بيانات الأحجام للباقة');
+      return;
+    }
+
+    const addonsValidation = validateCustomAddonsInput(editingPkg.addons || []);
+    if (!addonsValidation.valid) {
+      alert(addonsValidation.error || 'يرجى التحقق من بيانات الإضافات الفاخرة للباقة');
+      return;
+    }
+
     try {
       setIsSaving(true);
       const savedPkgId = await savePackage({
@@ -317,10 +338,21 @@ export const PackagesManager: React.FC = () => {
         name: editingPkg.name.trim(),
         price: Number(editingPkg.price),
         items: editingPkg.items,
-        occasionIds: editingPkg.occasionIds || []
+        occasionIds: editingPkg.occasionIds || [],
+        sizes: sizesValidation.normalizedSizes,
+        addons: addonsValidation.normalizedAddons
       });
       if (keepOpenForQr) {
-        setEditingPkg((prev) => (prev ? { ...prev, id: savedPkgId } : prev));
+        setEditingPkg((prev) =>
+          prev
+            ? {
+                ...prev,
+                id: savedPkgId,
+                sizes: sizesValidation.normalizedSizes,
+                addons: addonsValidation.normalizedAddons
+              }
+            : prev
+        );
         return;
       }
       setIsModalOpen(false);
@@ -971,6 +1003,26 @@ export const PackagesManager: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Package Sizes (Capacity + Before/After Discount) & Luxury Add-ons Toggle */}
+              <ItemCustomizationEditor
+                itemKey={editingPkg.id || 'new-package'}
+                itemLabel="الباقة"
+                baseCurrentPrice={Number(editingPkg.price || 0)}
+                baseOriginalPrice={
+                  typeof editingPkg.originalPrice === 'number' && editingPkg.originalPrice > Number(editingPkg.price || 0)
+                    ? editingPkg.originalPrice
+                    : null
+                }
+                sizes={editingPkg.sizes || []}
+                addons={editingPkg.addons || []}
+                onChangeSizes={(nextSizes) =>
+                  setEditingPkg((prev) => (prev ? { ...prev, sizes: nextSizes } : prev))
+                }
+                onChangeAddons={(nextAddons) =>
+                  setEditingPkg((prev) => (prev ? { ...prev, addons: nextAddons } : prev))
+                }
+              />
 
               {/* Occasions Assignment + Inline Custom Occasion */}
               <div className="p-3.5 rounded-2xl bg-white border border-[#F8DDE6] space-y-3">

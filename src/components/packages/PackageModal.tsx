@@ -6,6 +6,7 @@ import {
   Plus,
   Minus,
   CheckCircle2,
+  Check,
   Sparkles,
   Share2,
   QrCode,
@@ -13,13 +14,14 @@ import {
   AlertCircle,
   MessageSquareHeart
 } from 'lucide-react';
-import { GiftPackage } from '../../types';
+import { GiftPackage, ProductAddon, ProductSize } from '../../types';
 import { useStore } from '../../context/StoreContext';
 import {
   buildShareMessage,
   getPermanentPackageUrl,
   resolveCurrentPackagePrice
 } from '../../lib/shareLinks';
+import { resolveSizeOptionDiscount, roundCurrency } from '../../lib/discountUtils';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 
 interface PackageModalProps {
@@ -29,19 +31,42 @@ interface PackageModalProps {
 }
 
 export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpenCart }) => {
-  const { addPackageToCart, visibleProducts, occasions, language, settings } = useStore();
+  const { addPackageToCart, visibleProducts, visiblePackages, occasions, language, settings } = useStore();
+  const livePkg = visiblePackages.find((p) => p.id === pkg.id) || pkg;
+  const isEn = language === 'en';
+  const currencyLabel = isEn ? 'SAR' : 'ر.س';
+
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
+  const [selectedSize, setSelectedSize] = useState<ProductSize | undefined>(
+    livePkg.sizes && livePkg.sizes.length > 0 ? livePkg.sizes[0] : undefined
+  );
+  const [selectedAddons, setSelectedAddons] = useState<ProductAddon[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [giftCardMessage, setGiftCardMessage] = useState('');
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
 
+  const liveSizes = livePkg.sizes || [];
+  const resolvedSelectedSize = React.useMemo(() => {
+    if (liveSizes.length === 0) return undefined;
+    return (selectedSize && liveSizes.find((s) => s.id === selectedSize.id)) || liveSizes[0];
+  }, [liveSizes, selectedSize]);
+
+  const liveAddons = livePkg.addons || [];
+  const resolvedSelectedAddons = React.useMemo(
+    () =>
+      selectedAddons
+        .map((a) => liveAddons.find((la) => la.id === a.id))
+        .filter((item): item is ProductAddon => Boolean(item)),
+    [selectedAddons, liveAddons]
+  );
+
   const gallery = React.useMemo(() => {
-    const imgs = (pkg.images || []).filter(Boolean);
-    if (pkg.image && !imgs.includes(pkg.image)) {
-      return [pkg.image, ...imgs];
+    const imgs = (livePkg.images || []).filter(Boolean);
+    if (livePkg.image && !imgs.includes(livePkg.image)) {
+      return [livePkg.image, ...imgs];
     }
-    return imgs.length > 0 ? imgs : (pkg.image ? [pkg.image] : []);
-  }, [pkg.image, pkg.images]);
+    return imgs.length > 0 ? imgs : (livePkg.image ? [livePkg.image] : []);
+  }, [livePkg.image, livePkg.images]);
 
   const stockInfo = React.useMemo(() => {
     if (!pkg.items || pkg.items.length === 0) {
@@ -95,16 +120,24 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
     };
   }, [pkg.items, visibleProducts]);
 
-  const hasDiscount = typeof pkg.originalPrice === 'number' && pkg.originalPrice > pkg.price;
-  const pkgOccasions = (pkg.occasionIds || [])
+  const baseOriginal =
+    typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
+      ? livePkg.originalPrice
+      : null;
+  const sizePricing = resolveSizeOptionDiscount(livePkg.price, baseOriginal, resolvedSelectedSize);
+  const addonsTotal = resolvedSelectedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+  const unitPrice = roundCurrency(sizePricing.currentPrice + addonsTotal);
+  const totalPrice = roundCurrency(unitPrice * quantity);
+
+  const pkgOccasions = (livePkg.occasionIds || [])
     .map((id) => occasions.find((o) => o.id === id))
     .filter(Boolean);
 
-  const displayName = language === 'en' && pkg.nameEn ? pkg.nameEn : pkg.name;
-  const displayDesc = language === 'en' && pkg.descriptionEn ? pkg.descriptionEn : pkg.description;
+  const displayName = isEn && livePkg.nameEn ? livePkg.nameEn : livePkg.name;
+  const displayDesc = isEn && livePkg.descriptionEn ? livePkg.descriptionEn : livePkg.description;
 
-  const { currentPrice: liveSharePrice } = resolveCurrentPackagePrice(pkg);
-  const permanentPackageUrl = getPermanentPackageUrl(pkg.id, settings.publicSiteUrl);
+  const { currentPrice: liveSharePrice } = resolveCurrentPackagePrice(livePkg);
+  const permanentPackageUrl = getPermanentPackageUrl(livePkg.id, settings.publicSiteUrl);
   const pkgSharePayload = buildShareMessage({
     type: 'package',
     name: displayName,
@@ -117,17 +150,29 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
   const handleOpenShareModal = () => {
     setShareTarget({
       type: 'package',
-      id: pkg.id,
+      id: livePkg.id,
       name: displayName,
       description: displayDesc,
       currentPrice: liveSharePrice,
-      imageUrl: pkg.image
+      imageUrl: livePkg.image
     });
+  };
+
+  const handleToggleAddon = (addon: ProductAddon) => {
+    setSelectedAddons((prev) =>
+      prev.some((a) => a.id === addon.id) ? prev.filter((a) => a.id !== addon.id) : [...prev, addon]
+    );
   };
 
   const handleAddToCart = () => {
     if (!stockInfo.isAvailable) return;
-    addPackageToCart(pkg, quantity, giftCardMessage.trim() || undefined);
+    addPackageToCart(
+      livePkg,
+      quantity,
+      giftCardMessage.trim() || undefined,
+      resolvedSelectedSize,
+      resolvedSelectedAddons
+    );
     onClose();
     onOpenCart();
   };
@@ -236,21 +281,147 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
 
               <h2 className="text-xl sm:text-2xl font-black text-[#2D141E]">{displayName}</h2>
 
-              <div className="flex items-baseline gap-3">
-                <span className="text-2xl sm:text-3xl font-black text-[#AD647D]">
-                  {pkg.price} <span className="text-sm font-bold">ر.س</span>
-                </span>
-                {hasDiscount && (
-                  <>
-                    <span className="text-base text-gray-400 line-through">{pkg.originalPrice} ر.س</span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold border border-emerald-200">
-                      وفر {pkg.originalPrice! - pkg.price} ر.س
-                    </span>
-                  </>
+              <div className="space-y-1.5">
+                <div className="flex items-baseline gap-3 flex-wrap">
+                  <span className="text-2xl sm:text-3xl font-black text-[#AD647D] tabular-nums">
+                    {sizePricing.currentPrice} <span className="text-sm font-bold">{currencyLabel}</span>
+                  </span>
+                  {sizePricing.hasDiscount && sizePricing.originalPrice !== null && (
+                    <>
+                      <span className="text-base text-gray-400 line-through tabular-nums">
+                        {sizePricing.originalPrice} {currencyLabel}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#A63A50] text-white text-xs font-black tabular-nums">
+                        خصم {sizePricing.discountPercent}%
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold border border-emerald-200 tabular-nums">
+                        وفر {sizePricing.savingsAmount} {currencyLabel}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {resolvedSelectedSize?.capacity && (
+                  <span className="inline-block bg-[#FFF9FA] text-[#5D2B3D] border border-[#F8DDE6] text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                    السعة: {resolvedSelectedSize.capacity}
+                  </span>
                 )}
               </div>
 
               <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">{displayDesc}</p>
+
+              {/* Package Sizes Selector (Capacity + Before/After Discount Price) */}
+              {liveSizes.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#AD647D]">
+                    <span>{isEn ? 'Choose Package Size:' : 'اختر حجم وسعة الباقة:'}</span>
+                    <span className="text-[11px] text-[#C9A46A] font-semibold">
+                      {resolvedSelectedSize
+                        ? `${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` (${resolvedSelectedSize.capacity})` : ''}`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {liveSizes.map((s) => {
+                      const isSelected = resolvedSelectedSize?.id === s.id;
+                      const optPricing = resolveSizeOptionDiscount(livePkg.price, baseOriginal, s);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setSelectedSize(s)}
+                          className={`min-h-[66px] p-3 rounded-2xl border text-xs text-right transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold shadow-xs ring-2 ring-[#AD647D]/20'
+                              : 'border-[#F8DDE6] bg-white hover:bg-pink-50/40 text-[#4A2030]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 w-full">
+                            <div className="min-w-0">
+                              <span className="font-extrabold block">{s.name}</span>
+                              {s.capacity && (
+                                <span className="text-[10px] font-semibold text-gray-500 block mt-0.5">
+                                  السعة: {s.capacity}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {optPricing.hasDiscount && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-[#A63A50] text-white text-[9px] font-black tabular-nums">
+                                  خصم {optPricing.discountPercent}%
+                                </span>
+                              )}
+                              <div
+                                className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                                  isSelected ? 'border-[#AD647D] bg-[#AD647D] text-white' : 'border-gray-300'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-2.5 h-2.5" />}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] pt-1 border-t border-pink-100/60 tabular-nums w-full">
+                            {optPricing.hasDiscount && optPricing.originalPrice !== null ? (
+                              <span className="text-gray-400 line-through font-normal">
+                                {optPricing.originalPrice} {currencyLabel}
+                              </span>
+                            ) : (
+                              <span className="text-gray-400 font-normal">سعر الحجم</span>
+                            )}
+                            <span className="font-black text-[#AD647D]">
+                              {optPricing.currentPrice} {currencyLabel}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Luxury Add-ons & Party Favors (Strictly only when enabled on Package) */}
+              {liveAddons.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#AD647D]">
+                    <span>{isEn ? 'Luxury Add-ons & Party Favors:' : 'إضافات فاخرة وتوزيعات مع الباقة:'}</span>
+                    <span className="text-[11px] text-gray-500 font-normal">
+                      {resolvedSelectedAddons.length > 0
+                        ? `تم تحديد (${resolvedSelectedAddons.length})`
+                        : 'اختياري'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {liveAddons.map((addon) => {
+                      const isChecked = resolvedSelectedAddons.some((a) => a.id === addon.id);
+                      return (
+                        <button
+                          key={addon.id}
+                          type="button"
+                          onClick={() => handleToggleAddon(addon)}
+                          className={`min-h-[44px] p-2.5 rounded-2xl border text-xs flex items-center justify-between cursor-pointer transition-all text-start ${
+                            isChecked
+                              ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold shadow-2xs'
+                              : 'border-[#F8DDE6] bg-white hover:bg-[#FFF9FA] text-[#4A2030]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <div
+                              className={`w-5 h-5 rounded-lg flex items-center justify-center border transition shrink-0 ${
+                                isChecked ? 'bg-[#AD647D] border-[#AD647D] text-white' : 'border-gray-300 bg-white'
+                              }`}
+                            >
+                              {isChecked && <Check className="w-3.5 h-3.5" />}
+                            </div>
+                            <span>{addon.icon || '🎁'} {addon.name}</span>
+                          </div>
+                          <span className="font-black text-[#C9A46A] text-[11px] shrink-0 tabular-nums">
+                            +{addon.price} {currencyLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Included Products List */}
               <div className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-4 space-y-2.5">
@@ -333,7 +504,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
               ) : (
                 <div className="flex items-center justify-between text-xs text-emerald-700 font-bold">
                   <span>✅ متوفرة وجاهزة للتنسيق (الحد المتاح: {stockInfo.maxQty} باقة)</span>
-                  <span>المجموع: {pkg.price * quantity} ر.س</span>
+                  <span>المجموع: {totalPrice} {currencyLabel}</span>
                 </div>
               )}
 
@@ -371,7 +542,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                   }`}
                 >
                   <ShoppingBag className="w-4 h-4" />
-                  <span>إضافة الباقة إلى السلة — {pkg.price * quantity} ر.س</span>
+                  <span>إضافة الباقة إلى السلة — {totalPrice} {currencyLabel}</span>
                 </button>
               </div>
             </div>

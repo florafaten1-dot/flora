@@ -77,7 +77,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 {isEn ? 'Pay on Delivery Only' : 'الدفع عند الاستلام فقط'}
               </h4>
               <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
-                {isEn ? 'Cash or Mada POS with courier' : 'نقدًا أو شبكة (مدى) مع المندوب'}
+                {isEn ? 'Cash upon delivery with courier' : 'الدفع نقدًا (كاش) عند الاستلام مع المندوب'}
               </p>
             </div>
           </div>
@@ -205,9 +205,6 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               {isEn ? 'Payment on Delivery:' : 'طريقة الدفع عند الاستلام:'}
             </span>
             <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
-              <span className="px-2.5 py-1 bg-white rounded-md border border-[#F8DDE6] text-[10px] font-bold text-blue-900 shadow-2xs">
-                {isEn ? 'Mada POS' : 'مدى Mada (جهاز نقاط البيع)'}
-              </span>
               <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md text-[10px] font-bold shadow-2xs">
                 {isEn ? 'Cash on Delivery' : 'نقداً مع المندوب'}
               </span>

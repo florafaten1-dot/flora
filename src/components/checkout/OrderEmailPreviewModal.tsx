@@ -90,6 +90,19 @@ export const OrderEmailPreviewModal: React.FC<OrderEmailPreviewModalProps> = ({
                   <div key={idx} className="py-2 flex justify-between items-center">
                     <div>
                       <div className="font-bold text-gray-800">{item.name}</div>
+                      {(item.selectedSize || (item.selectedAddons && item.selectedAddons.length > 0)) && (
+                        <div className="text-[10px] text-[#AD647D] mt-0.5 space-y-0.5">
+                          {item.selectedSize && (
+                            <div>
+                              الحجم: {item.selectedSize.name}
+                              {item.selectedSize.capacity ? ` (${item.selectedSize.capacity})` : ''}
+                            </div>
+                          )}
+                          {item.selectedAddons && item.selectedAddons.length > 0 && (
+                            <div>الإضافات: {item.selectedAddons.map((a) => a.name).join('، ')}</div>
+                          )}
+                        </div>
+                      )}
                       <div className="text-[10px] text-gray-400 flex items-center gap-1.5">
                         <span>الكمية: {item.quantity} × {item.unitPrice} ر.س</span>
                         {item.originalPrice && item.originalPrice > item.unitPrice && (
@@ -129,7 +142,7 @@ export const OrderEmailPreviewModal: React.FC<OrderEmailPreviewModalProps> = ({
             <div className="text-xs space-y-1 border-t pt-3 text-gray-600">
               <div><strong>العنوان:</strong> {order.deliveryCity} - {order.deliveryDistrict}</div>
               <div><strong>موعد التسليم المختار:</strong> {order.deliveryDate} ({order.deliveryTimeSlot}) - خلال 2 إلى 5 أيام</div>
-              <div><strong>طريقة السداد:</strong> الدفع عند الاستلام فقط (نقدًا أو شبكة للمندوب)</div>
+              <div><strong>طريقة السداد:</strong> الدفع عند الاستلام فقط (نقدًا للمندوب)</div>
               {order.giftCardMessage && (
                 <div className="bg-[#FFF9FA] p-2.5 rounded-lg border border-dashed border-[#C9A46A] mt-2">
                   <strong className="text-[#AD647D] block">نص كرت الإهداء:</strong>

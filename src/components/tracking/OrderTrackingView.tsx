@@ -287,7 +287,17 @@ export const OrderTrackingView: React.FC = () => {
                             {item.originalPrice && item.originalPrice > item.unitPrice && (
                               <span className="line-through text-gray-400">{item.originalPrice} ر.س</span>
                             )}
-                            {item.selectedSize && <span>({item.selectedSize.name})</span>}
+                            {item.selectedSize && (
+                              <span>
+                                ({item.selectedSize.name}
+                                {item.selectedSize.capacity ? ` - ${item.selectedSize.capacity}` : ''})
+                              </span>
+                            )}
+                            {item.selectedAddons && item.selectedAddons.length > 0 && (
+                              <span className="text-[#AD647D]">
+                                • إضافات: {item.selectedAddons.map((a) => a.name).join('، ')}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <span className="text-xs font-bold text-[#AD647D]">{item.itemTotal} ر.س</span>

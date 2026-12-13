@@ -2597,6 +2597,199 @@ assert(
   '24.4 Cart, CheckoutModal, and SPA rewrites enforce live stock/color verification, live price reconciliation, and direct /product/:id reload support'
 );
 
+// --- SECTION 25: Per-Item Luxury Add-ons Toggle & Custom Sizes (Capacity + Before/After Discount Price) ---
+console.log('\n--- 25. Per-Item Luxury Add-ons & Custom Sizes (Products & Packages) ---');
+
+const {
+  resolveSizeOptionDiscount,
+  resolveItemPriceSummary,
+  validateCustomSizesInput,
+  validateCustomAddonsInput,
+  mergePackageCustomizations
+} = await import('../src/lib/discountUtils');
+
+// 25.1 resolveSizeOptionDiscount: explicit size pricing + discount vs no-discount vs legacy priceDelta
+const smallDiscountSize = resolveSizeOptionDiscount(150, null, {
+  id: 'sz_sm',
+  name: 'صغير',
+  capacity: '15 وردة - 25×30 سم',
+  price: 99,
+  originalPrice: 140,
+  priceDelta: 0
+});
+const largeNoOrigDiscountSize = resolveSizeOptionDiscount(150, 200, {
+  id: 'sz_lg_plain',
+  name: 'كبير',
+  capacity: '40 وردة',
+  price: 220,
+  priceDelta: 0
+});
+const invalidSizeOrigLteSale = resolveSizeOptionDiscount(150, null, {
+  id: 'sz_bad',
+  name: 'وسط',
+  price: 180,
+  originalPrice: 150,
+  priceDelta: 0
+});
+const legacyDeltaSize = resolveSizeOptionDiscount(100, 150, {
+  id: 'sz_legacy',
+  name: 'حجم فاخر',
+  priceDelta: 50
+});
+
+assert(
+  smallDiscountSize.isExplicitPrice === true &&
+  smallDiscountSize.hasDiscount === true &&
+  smallDiscountSize.currentPrice === 99 &&
+  smallDiscountSize.originalPrice === 140 &&
+  smallDiscountSize.discountPercent === 29 &&
+  smallDiscountSize.savingsAmount === 41 &&
+  largeNoOrigDiscountSize.isExplicitPrice === true &&
+  largeNoOrigDiscountSize.hasDiscount === false &&
+  largeNoOrigDiscountSize.currentPrice === 220 &&
+  largeNoOrigDiscountSize.originalPrice === null &&
+  invalidSizeOrigLteSale.hasDiscount === false &&
+  invalidSizeOrigLteSale.currentPrice === 180 &&
+  legacyDeltaSize.isExplicitPrice === false &&
+  legacyDeltaSize.currentPrice === 150 &&
+  legacyDeltaSize.originalPrice === 200 &&
+  legacyDeltaSize.hasDiscount === true,
+  '25.1 resolveSizeOptionDiscount accurately resolves explicit size discount prices, ignores invalid originalPrice, and preserves legacy priceDelta fallback'
+);
+
+// 25.2 resolveItemPriceSummary picks lowest active size price & discount info for cards
+const summaryMultiSizes = resolveItemPriceSummary(150, null, [
+  { id: 'sz_lg', name: 'كبير', capacity: '35 وردة', price: 249, originalPrice: 320, priceDelta: 0 },
+  { id: 'sz_sm', name: 'صغير', capacity: '12 وردة', price: 99, originalPrice: 140, priceDelta: 0 }
+]);
+const summaryNoSizes = resolveItemPriceSummary(10, 19, []);
+assert(
+  summaryMultiSizes.hasMultipleSizes === true &&
+  summaryMultiSizes.hasExplicitSizePrices === true &&
+  summaryMultiSizes.currentPrice === 99 &&
+  summaryMultiSizes.originalPrice === 140 &&
+  summaryMultiSizes.discountPercent === 29 &&
+  summaryNoSizes.hasMultipleSizes === false &&
+  summaryNoSizes.currentPrice === 10 &&
+  summaryNoSizes.originalPrice === 19 &&
+  summaryNoSizes.discountPercent === 47,
+  '25.2 resolveItemPriceSummary selects starting minimum size price & discount percentage across multiple sizes'
+);
+
+// 25.3 validateCustomSizesInput & validateCustomAddonsInput validation and undefined-stripping
+const validSizesCheck = validateCustomSizesInput([
+  { id: 's1', name: ' صغير ', capacity: ' 12 وردة ', price: 99, originalPrice: 139, priceDelta: 0 },
+  { id: 's2', name: 'كبير', capacity: '', price: 189, priceDelta: 0 }
+]);
+const badSizeOrigCheck = validateCustomSizesInput([
+  { id: 's3', name: 'كبير', price: 200, originalPrice: 180, priceDelta: 0 }
+]);
+const badSizeEmptyName = validateCustomSizesInput([
+  { id: 's4', name: '  ', price: 120, priceDelta: 0 }
+]);
+const validAddonsCheck = validateCustomAddonsInput([
+  { id: 'a1', icon: '🍫', name: ' شوكولاتة بلجيكية فاخرة ', price: 45 },
+  { id: 'a2', name: 'توزيعات مناسبات فاخرة', price: 0 }
+]);
+const badAddonEmptyName = validateCustomAddonsInput([{ id: 'a3', name: ' ', price: 20 }]);
+
+assert(
+  validSizesCheck.valid &&
+  validSizesCheck.normalizedSizes.length === 2 &&
+  validSizesCheck.normalizedSizes[0].name === 'صغير' &&
+  validSizesCheck.normalizedSizes[0].capacity === '12 وردة' &&
+  validSizesCheck.normalizedSizes[0].originalPrice === 139 &&
+  !('capacity' in validSizesCheck.normalizedSizes[1]) &&
+  !('originalPrice' in validSizesCheck.normalizedSizes[1]) &&
+  assertNoUndefinedValuesDeep(validSizesCheck.normalizedSizes) &&
+  !badSizeOrigCheck.valid &&
+  !badSizeEmptyName.valid &&
+  validAddonsCheck.valid &&
+  validAddonsCheck.normalizedAddons[1].icon === '🎁' &&
+  !badAddonEmptyName.valid,
+  '25.3 validateCustomSizesInput and validateCustomAddonsInput validate inputs cleanly and emit zero undefined fields'
+);
+
+// 25.4 mergePackageCustomizations merges per-package sizes & optional addons from storeSettings
+const rawSamplePkg: any = {
+  id: 'pkg_royal_1',
+  name: 'باقة الملكة',
+  price: 299,
+  originalPrice: 360,
+  isActive: true,
+  items: [],
+  updatedAt: '2026-12-12T10:00:00.000Z'
+};
+const mergedPkgEnabled = mergePackageCustomizations(rawSamplePkg, {
+  pkg_royal_1: {
+    sizes: [
+      { id: 'sz_p1', name: 'صغير', capacity: '15 وردة + عطر ميني', price: 199, originalPrice: 250, priceDelta: 0 },
+      { id: 'sz_p2', name: 'كبير', capacity: '40 وردة + فازة كريستال', price: 349, originalPrice: 450, priceDelta: 0 }
+    ],
+    addons: [
+      { id: 'add_p1', icon: '🎁', name: 'توزيعات مناسبات فاخرة', price: 55 }
+    ],
+    updatedAt: '2026-12-13T12:00:00.000Z'
+  }
+});
+const mergedPkgDisabledAddons = mergePackageCustomizations(rawSamplePkg, {
+  pkg_royal_1: {
+    sizes: [{ id: 'sz_p1', name: 'صغير', capacity: '15 وردة', price: 199, priceDelta: 0 }],
+    addons: [],
+    updatedAt: '2026-12-13T12:00:00.000Z'
+  }
+});
+
+assert(
+  mergedPkgEnabled.sizes?.length === 2 &&
+  mergedPkgEnabled.sizes[0].capacity === '15 وردة + عطر ميني' &&
+  mergedPkgEnabled.sizes[0].originalPrice === 250 &&
+  mergedPkgEnabled.addons?.length === 1 &&
+  mergedPkgDisabledAddons.sizes?.length === 1 &&
+  mergedPkgDisabledAddons.addons?.length === 0,
+  '25.4 mergePackageCustomizations hydrates custom package sizes/capacity/discounts and honors toggled-off empty addons'
+);
+
+// 25.5 End-to-end UI, StoreContext, and Server Order Verification Parity for Products & Packages
+const itemCustomizationEditorContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/admin/ItemCustomizationEditor.tsx'),
+  'utf-8'
+);
+const packagesManagerContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/admin/PackagesManager.tsx'),
+  'utf-8'
+);
+const packageModalContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/packages/PackageModal.tsx'),
+  'utf-8'
+);
+const packageCardContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/packages/PackageCard.tsx'),
+  'utf-8'
+);
+
+assert(
+  itemCustomizationEditorContent.includes('الأحجام والسعات والأسعار') &&
+  itemCustomizationEditorContent.includes('هل يوجد إضافات فاخرة وتوزيعات') &&
+  itemCustomizationEditorContent.includes('سعة الحجم') &&
+  itemCustomizationEditorContent.includes('السعر قبل الخصم') &&
+  itemCustomizationEditorContent.includes('السعر بعد الخصم') &&
+  adminDashboardContent.includes('ItemCustomizationEditor') &&
+  packagesManagerContent.includes('ItemCustomizationEditor') &&
+  productDetailsContent.includes('resolveSizeOptionDiscount') &&
+  productDetailsContent.includes('liveAddons.length > 0') &&
+  packageModalContent.includes('resolveSizeOptionDiscount') &&
+  packageModalContent.includes('liveAddons.length > 0') &&
+  packageCardContent.includes('resolveItemPriceSummary') &&
+  productCardContent.includes('resolveItemPriceSummary') &&
+  latestStoreContextContent.includes('packageCustomizations') &&
+  !latestStoreContextContent.includes("addons: productData.addons || [\n") &&
+  serverTsContent.includes('packageCustomizationsMap') &&
+  serverTsContent.includes('resolveSizeOptionDiscount') &&
+  serverSupportContent.includes('mergePackageCustomizations'),
+  '25.5 Admin Editors, Product & Package Storefront views, StoreContext, server.ts, and serverSupport.ts enforce per-item addons toggles & custom size discounts'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);

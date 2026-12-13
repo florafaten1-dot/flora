@@ -115,11 +115,15 @@ import {
 } from '../lib/bannerUtils';
 import {
   buildStoreProductDiscountConfig,
+  mergePackageCustomizations,
   mergeProductDiscountSchedule,
   resolveProductDiscount,
+  resolveSizeOptionDiscount,
   roundCurrency,
   stripUndefinedDeep,
   toLegacyRulesCompatibleProduct,
+  validateCustomAddonsInput,
+  validateCustomSizesInput,
   validateProductDiscountInput
 } from '../lib/discountUtils';
 
@@ -369,7 +373,9 @@ interface StoreContextType {
   addPackageToCart: (
     pkg: GiftPackage,
     quantity?: number,
-    giftCardMessage?: string
+    giftCardMessage?: string,
+    selectedSize?: ProductSize,
+    selectedAddons?: ProductAddon[]
   ) => void;
   removeFromCart: (cartItemId: string) => void;
   updateQuantity: (cartItemId: string, quantity: number) => void;
@@ -504,7 +510,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Firestore Real-time Collections
   const [rawProducts, setRawProducts] = useState<Product[]>([]);
-  const [packages, setPackages] = useState<GiftPackage[]>([]);
+  const [rawPackages, setRawPackages] = useState<GiftPackage[]>([]);
   const [customOccasions, setCustomOccasions] = useState<OccasionInfo[]>([]);
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [banners, setBanners] = useState<Banner[]>(INITIAL_BANNERS);
@@ -1263,7 +1269,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
       });
       pkgList.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
-      setPackages(pkgList);
+      setRawPackages(pkgList);
     }, (err) => console.warn('Packages snapshot:', err));
 
     const occasionsRef = isStaff
@@ -1290,24 +1296,85 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [rawProducts, settings.productDiscounts]
   );
 
-  // Keep cart item prices synchronized when product discounts start, end, or change
+  const packages = React.useMemo(
+    () => rawPackages.map((pkg) => mergePackageCustomizations(pkg, settings.packageCustomizations)),
+    [rawPackages, settings.packageCustomizations]
+  );
+
+  // Reconcile persisted cart items against live product prices/discounts, package sizes, and addons
   useEffect(() => {
-    if (products.length === 0) return;
+    if (products.length === 0 && packages.length === 0) return;
     setCart((prev) => {
       if (prev.length === 0) return prev;
       let changed = false;
       const next = prev.map((item) => {
-        if (item.itemType === 'package') return item;
+        if (item.itemType === 'package') {
+          const pkgId = item.giftPackage?.id || item.product.id;
+          const livePkg = packages.find((p) => p.id === pkgId);
+          if (!livePkg) return item;
+
+          const matchedSize = item.selectedSize
+            ? (livePkg.sizes || []).find((s) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+            : undefined;
+          const matchedAddons = (item.selectedAddons || [])
+            .map((a) => (livePkg.addons || []).find((la) => la.id === a.id || la.name === a.name))
+            .filter((x): x is ProductAddon => Boolean(x));
+
+          const baseOrig =
+            typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
+              ? livePkg.originalPrice
+              : null;
+          const sizePricing = resolveSizeOptionDiscount(livePkg.price, baseOrig, matchedSize);
+          const addonsDelta = matchedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+          const nextUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+          const nextOriginalUnitPrice =
+            sizePricing.originalPrice !== null
+              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+              : undefined;
+          const nextTotalPrice = roundCurrency(nextUnitPrice * item.quantity);
+
+          if (
+            item.unitPrice !== nextUnitPrice ||
+            item.originalUnitPrice !== nextOriginalUnitPrice ||
+            item.totalPrice !== nextTotalPrice ||
+            item.giftPackage?.updatedAt !== livePkg.updatedAt ||
+            matchedAddons.length !== (item.selectedAddons || []).length
+          ) {
+            changed = true;
+            const updatedItem: CartItem = {
+              ...item,
+              giftPackage: livePkg,
+              selectedSize: matchedSize,
+              selectedAddons: matchedAddons,
+              unitPrice: nextUnitPrice,
+              totalPrice: nextTotalPrice
+            };
+            if (nextOriginalUnitPrice !== undefined) {
+              updatedItem.originalUnitPrice = nextOriginalUnitPrice;
+            } else {
+              delete updatedItem.originalUnitPrice;
+            }
+            return updatedItem;
+          }
+          return item;
+        }
+
         const liveProd = products.find((p) => p.id === item.product.id);
         if (!liveProd) return item;
 
         const resolved = resolveProductDiscount(liveProd);
-        const sizeDelta = item.selectedSize?.priceDelta || 0;
-        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + (a.price || 0), 0);
-        const nextUnitPrice = roundCurrency(resolved.currentPrice + sizeDelta + addonsDelta);
+        const matchedSize = item.selectedSize
+          ? (liveProd.sizes || []).find((s) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+          : undefined;
+        const matchedAddons = (item.selectedAddons || [])
+          .map((a) => (liveProd.addons || []).find((la) => la.id === a.id || la.name === a.name))
+          .filter((x): x is ProductAddon => Boolean(x));
+        const sizePricing = resolveSizeOptionDiscount(resolved.currentPrice, resolved.originalPrice, matchedSize);
+        const addonsDelta = matchedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+        const nextUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
         const nextOriginalUnitPrice =
-          resolved.originalPrice !== null
-            ? roundCurrency(resolved.originalPrice + sizeDelta + addonsDelta)
+          sizePricing.originalPrice !== null
+            ? roundCurrency(sizePricing.originalPrice + addonsDelta)
             : undefined;
         const nextTotalPrice = roundCurrency(nextUnitPrice * item.quantity);
 
@@ -1317,12 +1384,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           item.totalPrice !== nextTotalPrice ||
           item.product.updatedAt !== liveProd.updatedAt ||
           item.product.discountEnabled !== liveProd.discountEnabled ||
-          item.product.salePrice !== liveProd.salePrice
+          item.product.salePrice !== liveProd.salePrice ||
+          matchedAddons.length !== (item.selectedAddons || []).length
         ) {
           changed = true;
           const updatedItem: CartItem = {
             ...item,
             product: liveProd,
+            selectedSize: matchedSize,
+            selectedAddons: matchedAddons,
             unitPrice: nextUnitPrice,
             totalPrice: nextTotalPrice
           };
@@ -1337,7 +1407,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       return changed ? next : prev;
     });
-  }, [products]);
+  }, [products, packages]);
 
   // Visible / Active catalog projections
   const visibleProducts = React.useMemo(
@@ -1771,15 +1841,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (maxStock <= 0) return;
 
     const requestedQty = Math.max(1, Math.min(Math.floor(quantity) || 1, maxStock));
-    const variationKey = `prod_${liveProd.id}_${matchedColor?.id || 'default'}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
+    const liveSizes = liveProd.sizes || [];
+    const matchedSize = selectedSize
+      ? liveSizes.find(s => s.id === selectedSize.id || s.name === selectedSize.name) || selectedSize
+      : liveSizes.length > 0
+      ? liveSizes[0]
+      : undefined;
+    const liveAddons = liveProd.addons || [];
+    const matchedAddons = selectedAddons
+      .map(a => liveAddons.find(la => la.id === a.id || la.name === a.name))
+      .filter((x): x is ProductAddon => Boolean(x));
+
+    const variationKey = `prod_${liveProd.id}_${matchedColor?.id || 'default'}_${matchedSize?.id || 'standard'}_${matchedAddons.map(a => a.id).sort().join('-')}`;
     const resolvedDiscount = resolveProductDiscount(liveProd);
-    const basePrice = resolvedDiscount.currentPrice;
-    const sizeDelta = selectedSize?.priceDelta || 0;
-    const addonsDelta = selectedAddons.reduce((sum, a) => sum + a.price, 0);
-    const unitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+    const sizePricing = resolveSizeOptionDiscount(
+      resolvedDiscount.currentPrice,
+      resolvedDiscount.originalPrice,
+      matchedSize
+    );
+    const addonsDelta = matchedAddons.reduce((sum, a) => sum + a.price, 0);
+    const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
     const originalUnitPrice =
-      resolvedDiscount.originalPrice !== null
-        ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+      sizePricing.originalPrice !== null
+        ? roundCurrency(sizePricing.originalPrice + addonsDelta)
         : undefined;
 
     setCart(prev => {
@@ -1791,6 +1875,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...updated[existingIndex],
           product: liveProd,
           ...(matchedColor ? { selectedColor: matchedColor } : {}),
+          selectedSize: matchedSize,
+          selectedAddons: matchedAddons,
           quantity: newQty,
           unitPrice,
           ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
@@ -1804,9 +1890,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           itemType: 'product',
           product: liveProd,
           quantity: requestedQty,
-          selectedSize,
+          selectedSize: matchedSize,
           selectedColor: matchedColor,
-          selectedAddons,
+          selectedAddons: matchedAddons,
           giftCardMessage,
           unitPrice,
           ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
@@ -1820,46 +1906,78 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const addPackageToCart = (
     pkg: GiftPackage,
     quantity = 1,
-    giftCardMessage?: string
+    giftCardMessage?: string,
+    selectedSize?: ProductSize,
+    selectedAddons: ProductAddon[] = []
   ) => {
-    if (!pkg.isActive) return;
-    const variationKey = `pkg_${pkg.id}`;
-    const unitPrice = pkg.price;
+    const livePkg = visiblePackages.find(p => p.id === pkg.id) || pkg;
+    if (!livePkg.isActive) return;
+
+    const liveSizes = livePkg.sizes || [];
+    const matchedSize = selectedSize
+      ? liveSizes.find(s => s.id === selectedSize.id || s.name === selectedSize.name) || selectedSize
+      : liveSizes.length > 0
+      ? liveSizes[0]
+      : undefined;
+    const liveAddons = livePkg.addons || [];
+    const matchedAddons = selectedAddons
+      .map(a => liveAddons.find(la => la.id === a.id || la.name === a.name))
+      .filter((x): x is ProductAddon => Boolean(x));
+
+    const safeQty = Math.max(1, Math.floor(quantity) || 1);
+    const variationKey = `pkg_${livePkg.id}_${matchedSize?.id || 'standard'}_${matchedAddons.map(a => a.id).sort().join('-')}`;
+
+    const baseOrig =
+      typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
+        ? livePkg.originalPrice
+        : null;
+    const sizePricing = resolveSizeOptionDiscount(livePkg.price, baseOrig, matchedSize);
+    const addonsDelta = matchedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+    const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+    const originalUnitPrice =
+      sizePricing.originalPrice !== null
+        ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+        : undefined;
 
     // Adapter product object so CartDrawer and Order rendering remain seamless
     const adapterProduct: Product = {
-      id: pkg.id,
-      name: pkg.name,
-      nameEn: pkg.nameEn,
-      description: pkg.description,
-      price: pkg.originalPrice && pkg.originalPrice > pkg.price ? pkg.originalPrice : pkg.price,
-      salePrice: pkg.originalPrice && pkg.originalPrice > pkg.price ? pkg.price : undefined,
+      id: livePkg.id,
+      name: livePkg.name,
+      nameEn: livePkg.nameEn,
+      description: livePkg.description,
+      price: sizePricing.originalPrice && sizePricing.originalPrice > sizePricing.currentPrice ? sizePricing.originalPrice : sizePricing.currentPrice,
+      salePrice: sizePricing.hasDiscount ? sizePricing.currentPrice : undefined,
       category: 'packages',
       categoryName: 'الباقات المنسقة',
-      image: pkg.image || '',
-      images: pkg.images || [],
+      image: livePkg.image || '',
+      images: livePkg.images || [],
       stock: 99,
-      isActive: pkg.isActive,
+      isActive: livePkg.isActive,
       featured: false,
       flowerType: 'mix',
-      sizes: [],
-      addons: [],
+      sizes: livePkg.sizes || [],
+      addons: livePkg.addons || [],
       rating: 5.0,
       reviewsCount: 0,
-      allowCardMessage: pkg.allowCardMessage ?? true,
-      createdAt: pkg.createdAt,
-      updatedAt: pkg.updatedAt
+      allowCardMessage: livePkg.allowCardMessage ?? true,
+      createdAt: livePkg.createdAt,
+      updatedAt: livePkg.updatedAt
     };
 
     setCart(prev => {
       const existingIndex = prev.findIndex(item => item.id === variationKey);
       if (existingIndex > -1) {
         const updated = [...prev];
-        const newQty = updated[existingIndex].quantity + quantity;
+        const newQty = updated[existingIndex].quantity + safeQty;
         updated[existingIndex] = {
           ...updated[existingIndex],
+          giftPackage: livePkg,
+          selectedSize: matchedSize,
+          selectedAddons: matchedAddons,
           quantity: newQty,
-          totalPrice: newQty * unitPrice,
+          unitPrice,
+          ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
+          totalPrice: roundCurrency(newQty * unitPrice),
           giftCardMessage: giftCardMessage || updated[existingIndex].giftCardMessage
         };
         return updated;
@@ -1868,12 +1986,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           id: variationKey,
           itemType: 'package',
           product: adapterProduct,
-          giftPackage: pkg,
-          quantity,
-          selectedAddons: [],
+          giftPackage: livePkg,
+          quantity: safeQty,
+          selectedSize: matchedSize,
+          selectedAddons: matchedAddons,
           giftCardMessage,
           unitPrice,
-          totalPrice: unitPrice * quantity
+          ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
+          totalPrice: roundCurrency(unitPrice * safeQty)
         };
         return [...prev, newItem];
       }
@@ -1894,11 +2014,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (item.id !== cartItemId) return [item];
         if (item.itemType === 'package') {
           const safeQty = Math.max(1, Math.floor(quantity) || 1);
-          return [{
+          const pkgId = item.giftPackage?.id || item.product.id;
+          const livePkg = visiblePackages.find(p => p.id === pkgId);
+          if (!livePkg) {
+            return [{
+              ...item,
+              quantity: safeQty,
+              totalPrice: roundCurrency(item.unitPrice * safeQty)
+            }];
+          }
+          const matchedSize = item.selectedSize
+            ? (livePkg.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+            : undefined;
+          const matchedAddons = (item.selectedAddons || [])
+            .map(a => (livePkg.addons || []).find(la => la.id === a.id || la.name === a.name))
+            .filter((x): x is ProductAddon => Boolean(x));
+          const baseOrig =
+            typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
+              ? livePkg.originalPrice
+              : null;
+          const sizePricing = resolveSizeOptionDiscount(livePkg.price, baseOrig, matchedSize);
+          const addonsDelta = matchedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+          const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+          const originalUnitPrice =
+            sizePricing.originalPrice !== null
+              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+              : undefined;
+          const nextItem: CartItem = {
             ...item,
+            giftPackage: livePkg,
+            selectedSize: matchedSize,
+            selectedAddons: matchedAddons,
             quantity: safeQty,
-            totalPrice: roundCurrency(item.unitPrice * safeQty)
-          }];
+            unitPrice,
+            totalPrice: roundCurrency(unitPrice * safeQty)
+          };
+          if (originalUnitPrice !== undefined) {
+            nextItem.originalUnitPrice = originalUnitPrice;
+          } else {
+            delete nextItem.originalUnitPrice;
+          }
+          return [nextItem];
         }
 
         const liveProd = visibleProducts.find(p => p.id === item.product.id);
@@ -1921,18 +2077,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         const safeQty = Math.min(Math.max(1, Math.floor(quantity) || 1), maxStock);
         const resolvedDiscount = resolveProductDiscount(liveProd);
-        const sizeDelta = item.selectedSize?.priceDelta || 0;
-        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + a.price, 0);
-        const unitPrice = roundCurrency(resolvedDiscount.currentPrice + sizeDelta + addonsDelta);
+        const matchedSize = item.selectedSize
+          ? (liveProd.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+          : undefined;
+        const matchedAddons = (item.selectedAddons || [])
+          .map(a => (liveProd.addons || []).find(la => la.id === a.id || la.name === a.name))
+          .filter((x): x is ProductAddon => Boolean(x));
+        const sizePricing = resolveSizeOptionDiscount(resolvedDiscount.currentPrice, resolvedDiscount.originalPrice, matchedSize);
+        const addonsDelta = matchedAddons.reduce((sum, a) => sum + a.price, 0);
+        const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
         const originalUnitPrice =
-          resolvedDiscount.originalPrice !== null
-            ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+          sizePricing.originalPrice !== null
+            ? roundCurrency(sizePricing.originalPrice + addonsDelta)
             : undefined;
 
         const nextItem: CartItem = {
           ...item,
           product: liveProd,
           ...(liveColor ? { selectedColor: liveColor } : {}),
+          selectedSize: matchedSize,
+          selectedAddons: matchedAddons,
           quantity: safeQty,
           unitPrice,
           totalPrice: roundCurrency(unitPrice * safeQty)
@@ -1947,24 +2111,77 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   };
 
-  // Reconcile persisted cart items against live product prices/discounts whenever visibleProducts refreshes
+  // Reconcile persisted cart items against live product/package prices whenever catalog refreshes
   useEffect(() => {
-    if (loadingData || visibleProducts.length === 0) return;
+    if (loadingData || (visibleProducts.length === 0 && visiblePackages.length === 0)) return;
     setCart(prev => {
       if (prev.length === 0) return prev;
       let changed = false;
       const next = prev.map(item => {
-        if (item.itemType === 'package') return item;
+        if (item.itemType === 'package') {
+          const pkgId = item.giftPackage?.id || item.product.id;
+          const livePkg = visiblePackages.find(p => p.id === pkgId);
+          if (!livePkg) return item;
+
+          const matchedSize = item.selectedSize
+            ? (livePkg.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+            : undefined;
+          const matchedAddons = (item.selectedAddons || [])
+            .map(a => (livePkg.addons || []).find(la => la.id === a.id || la.name === a.name))
+            .filter((x): x is ProductAddon => Boolean(x));
+          const baseOrig =
+            typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
+              ? livePkg.originalPrice
+              : null;
+          const sizePricing = resolveSizeOptionDiscount(livePkg.price, baseOrig, matchedSize);
+          const addonsDelta = matchedAddons.reduce((sum, a) => sum + (a.price || 0), 0);
+          const liveUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+          const liveOrigPrice =
+            sizePricing.originalPrice !== null
+              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+              : undefined;
+          const liveTotalPrice = roundCurrency(liveUnitPrice * item.quantity);
+
+          if (
+            item.unitPrice !== liveUnitPrice ||
+            item.originalUnitPrice !== liveOrigPrice ||
+            item.totalPrice !== liveTotalPrice
+          ) {
+            changed = true;
+            const updatedItem: CartItem = {
+              ...item,
+              giftPackage: livePkg,
+              selectedSize: matchedSize,
+              selectedAddons: matchedAddons,
+              unitPrice: liveUnitPrice,
+              totalPrice: liveTotalPrice
+            };
+            if (liveOrigPrice !== undefined) {
+              updatedItem.originalUnitPrice = liveOrigPrice;
+            } else {
+              delete updatedItem.originalUnitPrice;
+            }
+            return updatedItem;
+          }
+          return item;
+        }
+
         const liveProd = visibleProducts.find(p => p.id === item.product.id);
         if (!liveProd) return item;
 
         const resolvedDiscount = resolveProductDiscount(liveProd);
-        const sizeDelta = item.selectedSize?.priceDelta || 0;
-        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + a.price, 0);
-        const liveUnitPrice = roundCurrency(resolvedDiscount.currentPrice + sizeDelta + addonsDelta);
+        const matchedSize = item.selectedSize
+          ? (liveProd.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name)
+          : undefined;
+        const matchedAddons = (item.selectedAddons || [])
+          .map(a => (liveProd.addons || []).find(la => la.id === a.id || la.name === a.name))
+          .filter((x): x is ProductAddon => Boolean(x));
+        const sizePricing = resolveSizeOptionDiscount(resolvedDiscount.currentPrice, resolvedDiscount.originalPrice, matchedSize);
+        const addonsDelta = matchedAddons.reduce((sum, a) => sum + a.price, 0);
+        const liveUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
         const liveOrigPrice =
-          resolvedDiscount.originalPrice !== null
-            ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+          sizePricing.originalPrice !== null
+            ? roundCurrency(sizePricing.originalPrice + addonsDelta)
             : undefined;
         const liveTotalPrice = roundCurrency(liveUnitPrice * item.quantity);
 
@@ -1977,6 +2194,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const updatedItem: CartItem = {
             ...item,
             product: liveProd,
+            selectedSize: matchedSize,
+            selectedAddons: matchedAddons,
             unitPrice: liveUnitPrice,
             totalPrice: liveTotalPrice
           };
@@ -1991,7 +2210,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       return changed ? next : prev;
     });
-  }, [loadingData, visibleProducts]);
+  }, [loadingData, visibleProducts, visiblePackages]);
 
   const clearCart = () => {
     setCart([]);
@@ -2196,9 +2415,53 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!realPkg) {
           throw new Error(`الباقة "${item.name}" لم تعد متاحة حالياً في المتجر.`);
         }
-        const unitPrice = realPkg.price;
-        const itemTotal = unitPrice * item.quantity;
-        verifiedSubtotal += itemTotal;
+        let verifiedSize: ProductSize | undefined = undefined;
+        if (item.selectedSize) {
+          const matchSize = (realPkg.sizes || []).find(
+            s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
+          );
+          if (matchSize) {
+            verifiedSize = stripUndefinedDeep({
+              id: matchSize.id,
+              name: matchSize.name,
+              ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+              ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+              ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                ? { originalPrice: matchSize.originalPrice }
+                : {}),
+              priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+            });
+          }
+        }
+        const verifiedAddons: ProductAddon[] = [];
+        let addonsDelta = 0;
+        if (Array.isArray(item.selectedAddons)) {
+          for (const a of item.selectedAddons) {
+            const matchAddon = (realPkg.addons || []).find(addon => addon.id === a.id || addon.name === a.name);
+            if (matchAddon) {
+              const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+              verifiedAddons.push({
+                id: matchAddon.id,
+                name: matchAddon.name,
+                price: addonPrice,
+                icon: matchAddon.icon || ''
+              });
+              addonsDelta += addonPrice;
+            }
+          }
+        }
+        const pkgBaseOrig =
+          typeof realPkg.originalPrice === 'number' && realPkg.originalPrice > realPkg.price
+            ? realPkg.originalPrice
+            : null;
+        const sizePricing = resolveSizeOptionDiscount(realPkg.price, pkgBaseOrig, verifiedSize);
+        const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+        const originalPrice =
+          sizePricing.originalPrice !== null
+            ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+            : undefined;
+        const itemTotal = roundCurrency(unitPrice * item.quantity);
+        verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
         preparedItems.push({
           ...item,
           itemType: 'package',
@@ -2206,7 +2469,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           packageId: pkgId,
           name: realPkg.name,
           image: realPkg.image || item.image || '',
+          ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
+          selectedAddons: verifiedAddons,
           unitPrice,
+          ...(originalPrice !== undefined ? { originalPrice } : {}),
           itemTotal
         });
       } else {
@@ -2228,18 +2494,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           throw new Error(`عذراً، الكمية المطلوبة من "${realProduct.name}" غير متوفرة حالياً (المتاح: ${realProduct.stock}).`);
         }
         const discountInfo = resolveProductDiscount(realProduct);
-        const basePrice = discountInfo.currentPrice;
         let verifiedSize: ProductSize | undefined = undefined;
-        let sizeDelta = 0;
         if (item.selectedSize) {
           const matchSize = (realProduct.sizes || []).find(s => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name);
           if (matchSize) {
-            verifiedSize = {
+            verifiedSize = stripUndefinedDeep({
               id: matchSize.id,
               name: matchSize.name,
+              ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+              ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+              ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                ? { originalPrice: matchSize.originalPrice }
+                : {}),
               priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
-            };
-            sizeDelta = verifiedSize.priceDelta;
+            });
           }
         }
 
@@ -2261,10 +2529,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }
 
-        const unitPrice = roundCurrency(basePrice + sizeDelta + addonsDelta);
+        const sizePricing = resolveSizeOptionDiscount(
+          discountInfo.currentPrice,
+          discountInfo.originalPrice,
+          verifiedSize
+        );
+        const unitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
         const originalPrice =
-          discountInfo.originalPrice !== null
-            ? roundCurrency(discountInfo.originalPrice + sizeDelta + addonsDelta)
+          sizePricing.originalPrice !== null
+            ? roundCurrency(sizePricing.originalPrice + addonsDelta)
             : undefined;
         const itemTotal = roundCurrency(unitPrice * item.quantity);
         verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
@@ -2274,7 +2547,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           itemType: 'product',
           name: realProduct.name,
           image: realProduct.image || '',
-          selectedSize: verifiedSize,
+          ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
           selectedAddons: verifiedAddons,
           unitPrice,
           ...(originalPrice !== undefined ? { originalPrice } : {}),
@@ -2628,6 +2901,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ? normalizedColors.filter(c => c.isActive !== false).reduce((sum, c) => sum + c.stock, 0)
       : (productData.stock !== undefined ? Number(productData.stock) : 10);
 
+    const sizesValidation = validateCustomSizesInput(productData.sizes || []);
+    if (!sizesValidation.valid) {
+      throw new Error(sizesValidation.error || 'بيانات الأحجام غير صالحة.');
+    }
+
+    const addonsValidation = validateCustomAddonsInput(productData.addons || []);
+    if (!addonsValidation.valid) {
+      throw new Error(addonsValidation.error || 'بيانات الإضافات الفاخرة غير صالحة.');
+    }
+
     const fullProductRaw: Record<string, any> = {
       id: prodId,
       name: productData.name,
@@ -2647,14 +2930,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isBestSeller: productData.isBestSeller ?? false,
       isNew: productData.isNew ?? isNew,
       flowerType: productData.flowerType || 'natural',
-      sizes: productData.sizes || [
-        { id: 's1', name: 'الحجم القياسي', priceDelta: 0 },
-        { id: 's2', name: 'الحجم الكبير الملكي', priceDelta: 80 }
-      ],
-      addons: productData.addons || [
-        { id: 'a1', name: 'شوكولاتة بلجيكية فاخرة', price: 65, icon: '🍫' },
-        { id: 'a2', name: 'بالون هيليوم مميز', price: 30, icon: '🎈' }
-      ],
+      sizes: sizesValidation.normalizedSizes,
+      addons: addonsValidation.normalizedAddons,
       occasions: Array.isArray(productData.occasions) ? productData.occasions : [],
       rating: typeof productData.rating === 'number' ? productData.rating : 0,
       reviewsCount: typeof productData.reviewsCount === 'number' ? productData.reviewsCount : 0,
@@ -2778,10 +3055,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const pkgId = pkgData.id || `pkg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const timestamp = new Date().toISOString();
 
+    const sizesValidation = validateCustomSizesInput(pkgData.sizes || []);
+    if (!sizesValidation.valid) {
+      throw new Error(sizesValidation.error || 'بيانات الأحجام للباقة غير صالحة.');
+    }
+
+    const addonsValidation = validateCustomAddonsInput(pkgData.addons || []);
+    if (!addonsValidation.valid) {
+      throw new Error(addonsValidation.error || 'بيانات الإضافات الفاخرة للباقة غير صالحة.');
+    }
+
     const cleanImages = (pkgData.images || []).filter(Boolean);
     const mainImage = pkgData.image || cleanImages[0] || '';
 
-    const fullPackage: Record<string, any> = {
+    // Strictly conform to live firestore.rules `isValidPackage` allowlist,
+    // while storing custom sizes & luxury addons safely in `storeSettings/general.packageCustomizations`.
+    const fullPackageRaw: Record<string, any> = {
       id: pkgId,
       name: pkgData.name.trim(),
       nameEn: (pkgData.nameEn || '').trim(),
@@ -2807,11 +3096,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     if (typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > 0) {
-      fullPackage.originalPrice = Number(pkgData.originalPrice);
+      fullPackageRaw.originalPrice = Number(pkgData.originalPrice);
     }
+
+    const fullPackage = stripUndefinedDeep(fullPackageRaw);
+    const nextCustomizations = stripUndefinedDeep({
+      ...(settings.packageCustomizations || {}),
+      [pkgId]: {
+        sizes: sizesValidation.normalizedSizes,
+        addons: addonsValidation.normalizedAddons,
+        updatedAt: timestamp
+      }
+    });
 
     try {
       await setDoc(doc(db, 'packages', pkgId), fullPackage);
+      await setDoc(
+        doc(db, 'storeSettings', 'general'),
+        stripUndefinedDeep({
+          storeName: settings.storeName || INITIAL_SETTINGS.storeName,
+          packageCustomizations: nextCustomizations,
+          updatedAt: timestamp
+        }),
+        { merge: true }
+      );
+      setSettings((prev) => ({
+        ...prev,
+        packageCustomizations: nextCustomizations
+      }));
       return pkgId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `packages/${pkgId}`);
@@ -2834,6 +3146,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deletePackage = async (packageId: string) => {
     try {
       await deleteDoc(doc(db, 'packages', packageId));
+      if (settings.packageCustomizations?.[packageId]) {
+        const nextCustomizations = { ...(settings.packageCustomizations || {}) };
+        delete nextCustomizations[packageId];
+        await setDoc(
+          doc(db, 'storeSettings', 'general'),
+          {
+            storeName: settings.storeName || INITIAL_SETTINGS.storeName,
+            packageCustomizations: nextCustomizations,
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `packages/${packageId}`);
       throw error;

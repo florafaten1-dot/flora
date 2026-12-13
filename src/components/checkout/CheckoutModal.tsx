@@ -804,7 +804,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                               </span>
                             </div>
                             <p className="text-xs text-[#AD647D] font-medium pt-0.5">
-                              ادفع نقدًا (كاش) أو عبر جهاز نقاط البيع (مدى / بطاقة بنكية) مع المندوب عند استلام باقتك
+                              ادفع نقدًا (كاش) مع المندوب عند استلام باقتك
                             </p>
                           </div>
                         </div>

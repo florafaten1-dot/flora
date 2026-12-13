@@ -78,6 +78,8 @@ import {
   calculateDiscountPercent,
   formatCurrencyAmount,
   resolveProductDiscount,
+  validateCustomAddonsInput,
+  validateCustomSizesInput,
   validateProductDiscountInput
 } from '../../lib/discountUtils';
 import {
@@ -98,6 +100,7 @@ import { CategoriesFiltersManager } from './CategoriesFiltersManager';
 import { BottomNavManager } from './BottomNavManager';
 import { SupportManager } from './SupportManager';
 import { AdminShareQrSection } from './AdminShareQrSection';
+import { ItemCustomizationEditor } from './ItemCustomizationEditor';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 import { ReviewImageLightbox } from '../products/ReviewImageLightbox';
 
@@ -549,11 +552,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
+    const sizesValidation = validateCustomSizesInput(editingProduct.sizes || []);
+    if (!sizesValidation.valid) {
+      setProductModalError(sizesValidation.error || 'يرجى التحقق من بيانات الأحجام.');
+      return;
+    }
+
+    const addonsValidation = validateCustomAddonsInput(editingProduct.addons || []);
+    if (!addonsValidation.valid) {
+      setProductModalError(addonsValidation.error || 'يرجى التحقق من بيانات الإضافات الفاخرة والتوزيعات.');
+      return;
+    }
+
     setIsSavingProduct(true);
     try {
-      const savedId = await saveProduct(editingProduct as any);
+      const savedId = await saveProduct({
+        ...(editingProduct as any),
+        sizes: sizesValidation.normalizedSizes,
+        addons: addonsValidation.normalizedAddons
+      });
       if (keepOpenForQr) {
-        setEditingProduct((prev) => (prev ? { ...prev, id: savedId } : prev));
+        setEditingProduct((prev) =>
+          prev
+            ? {
+                ...prev,
+                id: savedId,
+                sizes: sizesValidation.normalizedSizes,
+                addons: addonsValidation.normalizedAddons
+              }
+            : prev
+        );
         return;
       }
       setIsProductModalOpen(false);
@@ -679,6 +707,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <button
             onClick={() => {
+              setProductModalError(null);
               setEditingProduct({
                 name: '',
                 description: '',
@@ -686,6 +715,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 category: categories[0]?.slug || 'pink-white-bouquets',
                 stock: 15,
                 flowerType: 'natural',
+                sizes: [],
+                addons: [],
                 image: '',
                 images: [],
                 featured: false
@@ -1450,6 +1481,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   category: categories[0]?.slug || 'pink-white-bouquets',
                   stock: 12,
                   colors: [],
+                  sizes: [],
+                  addons: [],
                   isActive: true,
                   flowerType: 'natural',
                   image: '',
@@ -3894,7 +3927,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* PRODUCT ADD / EDIT MODAL */}
       {isProductModalOpen && editingProduct && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white rounded-3xl border border-[#F8DDE6] w-full max-w-lg p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] w-full max-w-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center pb-3 border-b border-pink-100">
               <h3 className="font-bold text-sm text-[#2D141E]">
                 {editingProduct.id ? 'تعديل منتج' : 'إضافة منتج جديد'}
@@ -4311,6 +4344,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Custom Sizes (Capacity + Before/After Discount Prices) & Luxury Add-ons Toggle */}
+              {(() => {
+                const resolvedForSizes = resolveProductDiscount({
+                  price: Number(editingProduct.price || 0),
+                  salePrice: editingProduct.salePrice,
+                  discountEnabled: editingProduct.discountEnabled,
+                  discountStartDate: editingProduct.discountStartDate,
+                  discountEndDate: editingProduct.discountEndDate,
+                  discountNoEndDate: editingProduct.discountNoEndDate
+                });
+                return (
+                  <ItemCustomizationEditor
+                    itemKey={editingProduct.id || 'new-product'}
+                    itemLabel="المنتج"
+                    baseCurrentPrice={resolvedForSizes.currentPrice}
+                    baseOriginalPrice={resolvedForSizes.originalPrice}
+                    sizes={editingProduct.sizes || []}
+                    addons={editingProduct.addons || []}
+                    onChangeSizes={(nextSizes) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, sizes: nextSizes } : prev))
+                    }
+                    onChangeAddons={(nextAddons) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, addons: nextAddons } : prev))
+                    }
+                  />
+                );
+              })()}
 
               <div>
                 <div className="flex items-center justify-between mb-1">
