@@ -12,7 +12,7 @@ import { BottomNavSection } from './components/layout/BottomNavSection';
 import { Footer } from './components/layout/Footer';
 import { HomeView } from './components/home/HomeView';
 import { ProductsCatalogView } from './components/products/ProductsCatalogView';
-import { ProductModal } from './components/products/ProductModal';
+import { ProductDetailsPage } from './components/products/ProductDetailsPage';
 import { PackageModal } from './components/packages/PackageModal';
 import { ProductCompareModal } from './components/products/ProductCompareModal';
 import { CartDrawer } from './components/cart/CartDrawer';
@@ -35,6 +35,7 @@ import {
 } from './components/pages/StaticPages';
 import { Product, GiftPackage, Order } from './types';
 import {
+  findProductByIdOrSlug,
   getPermanentPackageUrl,
   getPermanentProductUrl,
   parseDirectItemRoute,
@@ -71,8 +72,9 @@ const MainAppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('home');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Modals & Direct route state
-  const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
+  // Page & Modal route state
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [previousTabBeforeProduct, setPreviousTabBeforeProduct] = useState<string>('home');
   const [selectedPackageForModal, setSelectedPackageForModal] = useState<GiftPackage | null>(null);
   const [unavailableDirectItem, setUnavailableDirectItem] = useState<{
     type: 'product' | 'package';
@@ -124,8 +126,12 @@ const MainAppContent: React.FC = () => {
     }
   };
 
-  // Navigate helper with strict guard for admin route & owner preview state
+  // Navigate helper with strict guard for admin route, owner preview state, and exiting product pages
   const handleNavigate = (tab: string) => {
+    setSelectedProduct(null);
+    setSelectedPackageForModal(null);
+    setUnavailableDirectItem(null);
+
     if (tab === 'admin') {
       ownerPausedAutoAdminRef.current = false;
       if (!isStaff) {
@@ -147,8 +153,15 @@ const MainAppContent: React.FC = () => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
+      const directMatch = parseDirectItemRoute(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
       if (urlParams.get('tab') === 'admin' || pathIsAdmin) {
         window.history.replaceState({}, '', buildUrlPreservingReferral('/'));
+      } else if (directMatch) {
+        window.history.pushState({ tab }, '', buildUrlPreservingReferral('/'));
       }
     } catch {}
     setCurrentTab(tab);
@@ -180,7 +193,7 @@ const MainAppContent: React.FC = () => {
         isOwner &&
         !ownerPausedAutoAdminRef.current &&
         !hasDirectItemUrl &&
-        !selectedProductForModal &&
+        !selectedProduct &&
         !selectedPackageForModal
       ) {
         if (currentTab !== 'admin') {
@@ -212,7 +225,7 @@ const MainAppContent: React.FC = () => {
     currentUser,
     isOwner,
     currentTab,
-    selectedProductForModal,
+    selectedProduct,
     selectedPackageForModal
   ]);
 
@@ -312,18 +325,20 @@ const MainAppContent: React.FC = () => {
 
         if (!match) {
           setUnavailableDirectItem(null);
+          setSelectedProduct(null);
+          setSelectedPackageForModal(null);
           return;
         }
 
         if (match.type === 'product') {
-          const activeProd = visibleProducts.find((p) => p.id === match.id);
+          const activeProd = findProductByIdOrSlug(visibleProducts, match.id);
           if (activeProd) {
             setUnavailableDirectItem(null);
             setSelectedPackageForModal(null);
-            setSelectedProductForModal(activeProd);
+            setSelectedProduct(activeProd);
           } else {
-            const rawProd = products.find((p) => p.id === match.id);
-            setSelectedProductForModal(null);
+            const rawProd = findProductByIdOrSlug(products, match.id);
+            setSelectedProduct(null);
             setSelectedPackageForModal(null);
             setUnavailableDirectItem({
               type: 'product',
@@ -338,11 +353,11 @@ const MainAppContent: React.FC = () => {
         const activePkg = visiblePackages.find((pkg) => pkg.id === match.id);
         if (activePkg) {
           setUnavailableDirectItem(null);
-          setSelectedProductForModal(null);
+          setSelectedProduct(null);
           setSelectedPackageForModal(activePkg);
         } else {
           const rawPkg = packages.find((pkg) => pkg.id === match.id);
-          setSelectedProductForModal(null);
+          setSelectedProduct(null);
           setSelectedPackageForModal(null);
           setUnavailableDirectItem({
             type: 'package',
@@ -369,11 +384,11 @@ const MainAppContent: React.FC = () => {
       if (el) el.setAttribute('content', content);
     };
 
-    if (selectedProductForModal && selectedProductForModal.isActive !== false) {
-      const { currentPrice } = resolveCurrentProductPrice(selectedProductForModal);
-      const url = getPermanentProductUrl(selectedProductForModal.id, settings.publicSiteUrl);
-      const desc = truncateDescription(selectedProductForModal.description, 150);
-      const title = `${selectedProductForModal.name} — ${currentPrice} ر.س | Flora Faten`;
+    if (selectedProduct && selectedProduct.isActive !== false) {
+      const { currentPrice } = resolveCurrentProductPrice(selectedProduct);
+      const url = getPermanentProductUrl(selectedProduct.id, settings.publicSiteUrl);
+      const desc = truncateDescription(selectedProduct.description, 150);
+      const title = `${selectedProduct.name} — ${currentPrice} ر.س | Flora Faten`;
       document.title = title;
       setMeta('meta[property="og:title"]', title);
       setMeta('meta[property="og:url"]', url);
@@ -403,22 +418,34 @@ const MainAppContent: React.FC = () => {
     }
 
     document.title = defaultTitle;
-  }, [selectedProductForModal, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl]);
+  }, [selectedProduct, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl]);
 
-  // Sync canonical /product/:id or /package/:id URL when opening or closing item details
+  // Open standalone Product Details Page with canonical /product/:id URL & history state
   const handleOpenProduct = (product: Product) => {
     if (product.isActive === false) return;
+    if (!selectedProduct) {
+      setPreviousTabBeforeProduct(currentTab === 'admin' ? 'home' : currentTab);
+    }
     setUnavailableDirectItem(null);
     setSelectedPackageForModal(null);
-    setSelectedProductForModal(product);
+    setSelectedProduct(product);
+    if (isOwner) {
+      ownerPausedAutoAdminRef.current = true;
+    }
     try {
-      const nextUrl = buildUrlPreservingReferral(`/product/${encodeURIComponent(product.id)}`);
-      window.history.pushState({ productId: product.id }, '', nextUrl);
+      const targetPathname = `/product/${encodeURIComponent(product.id)}`;
+      const nextUrl = buildUrlPreservingReferral(targetPathname);
+      if (window.location.pathname !== targetPathname) {
+        window.history.pushState({ productId: product.id }, '', nextUrl);
+      }
     } catch (e) {}
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleCloseProductModal = () => {
-    setSelectedProductForModal(null);
+  const handleBackFromProduct = () => {
+    const returnTab = previousTabBeforeProduct || 'home';
+    setSelectedProduct(null);
+    setCurrentTab(returnTab);
     try {
       const match = parseDirectItemRoute(
         window.location.pathname,
@@ -426,15 +453,16 @@ const MainAppContent: React.FC = () => {
         window.location.hash
       );
       if (match?.type === 'product') {
-        window.history.pushState({}, '', buildUrlPreservingReferral('/'));
+        window.history.pushState({ tab: returnTab }, '', buildUrlPreservingReferral('/'));
       }
     } catch (e) {}
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleOpenPackage = (pkg: GiftPackage) => {
     if (!pkg.isActive) return;
     setUnavailableDirectItem(null);
-    setSelectedProductForModal(null);
+    setSelectedProduct(null);
     setSelectedPackageForModal(pkg);
     try {
       const nextUrl = buildUrlPreservingReferral(`/package/${encodeURIComponent(pkg.id)}`);
@@ -466,7 +494,7 @@ const MainAppContent: React.FC = () => {
   };
 
   const handleSelectProduct = (productId: string) => {
-    const found = visibleProducts.find(p => p.id === productId);
+    const found = findProductByIdOrSlug(visibleProducts, productId);
     if (found) {
       handleOpenProduct(found);
     }
@@ -494,6 +522,34 @@ const MainAppContent: React.FC = () => {
           onBrowseCatalog={() =>
             handleExitUnavailableItem(unavailableDirectItem.type === 'package' ? 'packages' : 'products')
           }
+        />
+      );
+    }
+
+    if (selectedProduct) {
+      const isEn = language === 'en';
+      const backLabel =
+        previousTabBeforeProduct === 'categories' || previousTabBeforeProduct.startsWith('cat_')
+          ? isEn ? 'Back to Categories' : 'الرجوع للأقسام'
+          : previousTabBeforeProduct === 'products'
+          ? isEn ? 'Back to Products' : 'الرجوع للمنتجات'
+          : previousTabBeforeProduct === 'wishlist'
+          ? isEn ? 'Back to Wishlist' : 'الرجوع للمفضلة'
+          : isEn ? 'Back to Store' : 'الرجوع للمتجر';
+
+      return (
+        <ProductDetailsPage
+          product={selectedProduct}
+          previousTabLabel={backLabel}
+          onBack={handleBackFromProduct}
+          onNavigateHome={() => handleNavigate('home')}
+          onNavigateCategory={(catSlug) => handleNavigate(`cat_${catSlug}`)}
+          onOpenProduct={handleOpenProduct}
+          onOpenCart={() => setIsCartOpen(true)}
+          onBuyNow={() => {
+            setIsCartOpen(false);
+            setIsCheckoutOpen(true);
+          }}
         />
       );
     }
@@ -859,15 +915,6 @@ const MainAppContent: React.FC = () => {
 
       {/* Footer */}
       <Footer onNavigate={handleNavigate} />
-
-      {/* Product Customization & Order Modal */}
-      {selectedProductForModal && (
-        <ProductModal
-          product={selectedProductForModal}
-          onClose={handleCloseProductModal}
-          onOpenCart={() => setIsCartOpen(true)}
-        />
-      )}
 
       {/* Package Preview & Order Modal */}
       {selectedPackageForModal && (

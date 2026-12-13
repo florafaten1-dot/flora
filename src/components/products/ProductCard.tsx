@@ -12,7 +12,8 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails }) => {
-  const { reviews, isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare } = useStore();
+  const { reviews, isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare, language } = useStore();
+  const isEn = language === 'en';
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
   const inWishlist = isInWishlist(product.id);
   const inCompare = isInCompare(product.id);
@@ -30,6 +31,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
     discountPercent
   } = resolveProductDiscount(product);
 
+  const displayName = isEn && product.nameEn ? product.nameEn : product.name;
+  const currencyLabel = isEn ? 'SAR' : 'ر.س';
+
   return (
     <div 
       className="group bg-white rounded-2xl sm:rounded-3xl border border-[#F8DDE6]/90 hover:border-[#E7A0B4] shadow-[0_4px_20px_-4px_rgba(173,100,125,0.06)] hover:shadow-[0_14px_30px_-6px_rgba(173,100,125,0.18)] transition-all duration-300 overflow-hidden flex flex-col justify-between h-full"
@@ -43,7 +47,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           <>
             <img
               src={product.image}
-              alt={product.name}
+              alt={displayName}
               className="w-full h-full object-cover group-hover:scale-106 transition-transform duration-700 ease-out"
               loading="lazy"
             />
@@ -55,9 +59,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
             <div className="w-12 h-12 rounded-2xl bg-white/90 shadow-xs flex items-center justify-center mb-2 text-[#C9A46A] border border-pink-100">
               <Sparkles className="w-6 h-6" />
             </div>
-            <span className="text-xs font-bold text-[#4A2030] line-clamp-1">{product.name}</span>
+            <span className="text-xs font-bold text-[#4A2030] line-clamp-1">{displayName}</span>
             <span className="text-[10px] text-[#AD647D] mt-1.5 font-medium bg-white/80 px-2 py-0.5 rounded-full border border-pink-100/80 shadow-2xs">
-              بانتظار إضافة الصورة
+              {isEn ? 'Image coming soon' : 'بانتظار إضافة الصورة'}
             </span>
           </div>
         )}
@@ -65,19 +69,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
         {/* Floating Badges - Top Right */}
         <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 flex flex-col gap-1.5 z-10 items-end">
           {hasDiscount && (
-            <span className="bg-[#A63A50] text-white text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-full shadow-md tracking-tight flex items-center gap-0.5">
-              <span>خصم {discountPercent}%</span>
+            <span className="bg-[#A63A50] text-white text-[9px] sm:text-[10px] font-black px-2 py-0.5 rounded-full shadow-md tracking-tight flex items-center gap-0.5 tabular-nums">
+              <span>{isEn ? `-${discountPercent}%` : `خصم ${discountPercent}%`}</span>
             </span>
           )}
           {product.isBestSeller && (
             <span className="bg-gradient-to-r from-[#C9A46A] to-[#DFBA80] text-white text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full shadow-md flex items-center gap-1">
               <Sparkles className="w-2.5 h-2.5" />
-              <span>الأكثر طلباً</span>
+              <span>{isEn ? 'Best Seller' : 'الأكثر طلباً'}</span>
             </span>
           )}
           {product.isNew && !product.isBestSeller && (
             <span className="bg-[#4A2030] text-pink-100 text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full shadow-md">
-              جديد
+              {isEn ? 'New' : 'جديد'}
             </span>
           )}
         </div>
@@ -86,10 +90,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
         <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10">
           <span className="bg-white/95 backdrop-blur-md text-[#AD647D] text-[9px] sm:text-[10px] font-bold px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-[#F8DDE6] shadow-xs">
             {product.flowerType === 'natural' 
-              ? '🌸 طبيعي هولندي' 
+              ? isEn ? '🌸 Fresh Dutch' : '🌸 طبيعي هولندي' 
               : product.flowerType === 'artificial'
-              ? '✨ صناعي دائم'
-              : '🌿 تشكيلة مختارة'}
+              ? isEn ? '✨ Eternal Silk' : '✨ صناعي دائم'
+              : isEn ? '🌿 Curated Mix' : '🌿 تشكيلة مختارة'}
           </span>
         </div>
 
@@ -106,8 +110,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                 ? 'bg-rose-500 text-white scale-105'
                 : 'bg-white/90 backdrop-blur-xs text-[#AD647D] hover:bg-white hover:text-rose-500 hover:scale-110'
             }`}
-            title={inWishlist ? "إزالة من المفضلة" : "إضافة للمفضلة"}
-            aria-label="المفضلة"
+            title={inWishlist ? (isEn ? 'Remove from wishlist' : 'إزالة من المفضلة') : (isEn ? 'Add to wishlist' : 'إضافة للمفضلة')}
+            aria-label={isEn ? 'Wishlist' : 'المفضلة'}
           >
             <Heart className={`w-3.5 h-3.5 transition-transform ${inWishlist ? 'fill-current' : ''}`} />
           </button>
@@ -127,8 +131,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                 ? 'bg-[#C9A46A] text-white scale-105'
                 : 'bg-white/90 backdrop-blur-xs text-[#AD647D] hover:bg-white hover:text-[#C9A46A] hover:scale-110'
             }`}
-            title={inCompare ? "مضاف لجدول المقارنة (اضغط للإزالة)" : "مقارنة هذه الباقة ⚖️"}
-            aria-label="مقارنة المنتج"
+            title={inCompare ? (isEn ? 'Remove from compare' : 'مضاف لجدول المقارنة (اضغط للإزالة)') : (isEn ? 'Compare bouquet' : 'مقارنة هذه الباقة ⚖️')}
+            aria-label={isEn ? 'Compare product' : 'مقارنة المنتج'}
           >
             <Scale className="w-3.5 h-3.5" />
           </button>
@@ -140,15 +144,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
               setShareTarget({
                 type: 'product',
                 id: product.id,
-                name: product.name,
+                name: displayName,
                 description: product.description,
                 currentPrice,
                 imageUrl: product.image
               });
             }}
             className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-all shadow-md cursor-pointer bg-white/90 backdrop-blur-xs text-[#AD647D] hover:bg-white hover:text-[#2D141E] hover:scale-110"
-            title="مشاركة المنتج أو تحميل QR"
-            aria-label="مشاركة المنتج"
+            title={isEn ? 'Share or QR code' : 'مشاركة المنتج أو تحميل QR'}
+            aria-label={isEn ? 'Share product' : 'مشاركة المنتج'}
           >
             <Share2 className="w-3.5 h-3.5" />
           </button>
@@ -158,7 +162,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
         <div className="absolute inset-x-3 bottom-3 hidden sm:flex justify-end opacity-0 group-hover:opacity-100 transition-all duration-300 transform translate-y-2 group-hover:translate-y-0 z-10 pointer-events-none">
           <span className="bg-[#2D141E]/85 backdrop-blur-md hover:bg-[#2D141E] text-white text-[11px] font-bold px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5">
             <Eye className="w-3.5 h-3.5 text-[#E7A0B4]" />
-            <span>معاينة وتخصيص</span>
+            <span>{isEn ? 'View Details' : 'عرض التفاصيل'}</span>
           </span>
         </div>
       </div>
@@ -169,7 +173,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           {/* Category & Rating */}
           <div className="flex items-center justify-between text-xs mb-1">
             <span className="text-[#C9A46A] font-bold text-[10px] sm:text-[11px] tracking-wide">
-              {product.categoryName || 'فلورا فاتن'}
+              {product.categoryName || 'Flora Faten'}
             </span>
             <div className="flex items-center gap-1 text-[#2D141E]">
               <Star className={`w-3 h-3 ${displayCount > 0 ? 'fill-[#C9A46A] text-[#C9A46A]' : 'text-[#C9A46A]/60'}`} />
@@ -183,7 +187,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                   </span>
                 </>
               ) : (
-                <span className="text-[10px] text-[#5D2B3D]/65 font-semibold">جديد</span>
+                <span className="text-[10px] text-[#5D2B3D]/65 font-semibold">{isEn ? 'New' : 'جديد'}</span>
               )}
             </div>
           </div>
@@ -192,9 +196,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           <h3 
             onClick={() => onOpenDetails(product)}
             className="font-bold text-xs sm:text-sm text-[#2D141E] group-hover:text-[#AD647D] transition cursor-pointer line-clamp-1 leading-snug"
-            title={product.name}
+            title={displayName}
           >
-            {product.name}
+            {displayName}
           </h3>
 
           {/* Description snippet */}
@@ -204,9 +208,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
 
           {/* Low Stock Indicator */}
           {product.stock <= 5 && product.stock > 0 && (
-            <div className="mt-1.5 flex items-center gap-1 text-[10px] text-amber-700 bg-amber-50/80 px-2 py-0.5 rounded-md border border-amber-200/60 w-fit">
+            <div className="mt-1.5 flex items-center gap-1 text-[10px] text-amber-700 bg-amber-50/80 px-2 py-0.5 rounded-md border border-amber-200/60 w-fit tabular-nums">
               <Flame className="w-2.5 h-2.5 text-amber-600 fill-amber-500" />
-              <span>متبقي {product.stock} فقط في مكة</span>
+              <span>{isEn ? `Only ${product.stock} left` : `متبقي ${product.stock} فقط في مكة`}</span>
             </div>
           )}
         </div>
@@ -215,24 +219,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
         <div className="pt-2 sm:pt-3 border-t border-[#F8DDE6]/70 flex items-center justify-between gap-2 mt-auto">
           {/* Price */}
           <div className="flex flex-col">
-            <div className="flex items-baseline gap-1">
+            <div className="flex items-baseline gap-1 tabular-nums">
               <span className="text-base sm:text-lg font-black text-[#AD647D] tracking-tight">
                 {currentPrice}
               </span>
               <span className="text-[10px] sm:text-xs font-bold text-[#AD647D]">
-                ر.س
+                {currencyLabel}
               </span>
 
               {hasDiscount && originalPrice !== null && (
                 <span className="text-[10px] sm:text-xs text-gray-400 line-through mr-1">
-                  {originalPrice} ر.س
+                  {originalPrice} {currencyLabel}
                 </span>
               )}
             </div>
 
             {product.sizes && product.sizes.length > 1 && (
               <span className="text-[9px] text-[#C9A46A] font-semibold">
-                متوفر بعدة أحجام
+                {isEn ? 'Multiple sizes' : 'متوفر بعدة أحجام'}
               </span>
             )}
           </div>
@@ -241,11 +245,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           <button
             onClick={() => onOpenDetails(product)}
             className="bg-gradient-to-r from-[#FFF0F4] to-[#FFE8EF] hover:from-[#AD647D] hover:to-[#8C465F] text-[#AD647D] hover:text-white border border-[#F8DDE6] hover:border-transparent px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-2xs hover:shadow-md flex items-center gap-1 sm:gap-1.5 cursor-pointer active:scale-95 shrink-0"
-            aria-label={`تخصيص وطلب ${product.name}`}
+            aria-label={`${isEn ? 'View & customize' : 'عرض وتخصيص'} ${displayName}`}
           >
             <ShoppingBag className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">تخصيص وإهداء</span>
-            <span className="sm:hidden">طلب</span>
+            <span className="hidden sm:inline">{isEn ? 'View & Order' : 'تخصيص وإهداء'}</span>
+            <span className="sm:hidden">{isEn ? 'View' : 'طلب'}</span>
           </button>
         </div>
       </div>

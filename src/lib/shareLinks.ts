@@ -109,9 +109,31 @@ export interface DirectItemRouteMatch {
   id: string;
 }
 
+export function buildProductSlug(product: Pick<Product, 'id' | 'name' | 'nameEn'>): string {
+  const source = String(product.nameEn || product.name || product.id || '').trim().toLowerCase();
+  const normalized = source
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+    .trim()
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-');
+  return normalized || String(product.id || '').trim();
+}
+
+export function findProductByIdOrSlug<T extends Pick<Product, 'id' | 'name' | 'nameEn'>>(
+  products: T[],
+  idOrSlug: string
+): T | undefined {
+  const needle = String(idOrSlug || '').trim();
+  if (!needle) return undefined;
+  const byId = products.find((p) => p.id === needle);
+  if (byId) return byId;
+  const needleLower = needle.toLowerCase();
+  return products.find((p) => buildProductSlug(p).toLowerCase() === needleLower);
+}
+
 /**
  * Parses direct product or package routes across:
- * - Clean canonical paths: /product/:id, /package/:id
+ * - Clean canonical paths: /product/:id, /product/:slug, /package/:id
  * - Query params: ?product=:id, ?package=:id
  * - Legacy hash paths: #/product/:id, #/package/:id
  */
@@ -128,13 +150,19 @@ export function parseDirectItemRoute(
     }
   };
 
+  const isSafeRouteParam = (val: string): boolean => {
+    if (!val || val.length > 160) return false;
+    if (/[<>'"`\\/\s]/.test(val) || val.includes('..')) return false;
+    return /^[\p{L}\p{N}_-]+$/u.test(val);
+  };
+
   // 1. Canonical pathname (/product/:id or /package/:id)
   const cleanPath = (pathname || '').replace(/\/+$/, '');
   const pathMatch = cleanPath.match(/^\/(product|package)\/([^/?#]+)$/i);
   if (pathMatch) {
     const type = pathMatch[1].toLowerCase() as 'product' | 'package';
     const id = safeDecode(pathMatch[2]);
-    if (id && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+    if (isSafeRouteParam(id)) {
       return { type, id };
     }
   }
@@ -143,11 +171,11 @@ export function parseDirectItemRoute(
   try {
     const params = new URLSearchParams(search || '');
     const qProduct = params.get('product');
-    if (qProduct && /^[a-zA-Z0-9_-]{1,128}$/.test(qProduct.trim())) {
+    if (qProduct && isSafeRouteParam(qProduct.trim())) {
       return { type: 'product', id: qProduct.trim() };
     }
     const qPackage = params.get('package');
-    if (qPackage && /^[a-zA-Z0-9_-]{1,128}$/.test(qPackage.trim())) {
+    if (qPackage && isSafeRouteParam(qPackage.trim())) {
       return { type: 'package', id: qPackage.trim() };
     }
   } catch {
@@ -160,7 +188,7 @@ export function parseDirectItemRoute(
     if (hashMatch) {
       const type = hashMatch[1].toLowerCase() as 'product' | 'package';
       const id = safeDecode(hashMatch[2]);
-      if (id && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      if (isSafeRouteParam(id)) {
         return { type, id };
       }
     }

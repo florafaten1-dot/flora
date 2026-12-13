@@ -5,6 +5,7 @@ interface ReviewImageLightboxProps {
   images: string[];
   initialIndex: number;
   reviewerName?: string;
+  title?: string;
   onClose: () => void;
 }
 
@@ -12,6 +13,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
   images,
   initialIndex,
   reviewerName,
+  title,
   onClose
 }) => {
   const [activeIndex, setActiveIndex] = React.useState(
@@ -49,7 +51,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="معرض صور التقييم"
+      aria-label={title || 'معرض صور التقييم'}
     >
       <div
         className="relative w-full max-w-3xl bg-white rounded-3xl border border-[#F8DDE6] shadow-2xl overflow-hidden flex flex-col"
@@ -57,16 +59,16 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
       >
         {/* Header Bar */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#F8DDE6] bg-[#FFF9FA]">
-          <div className="flex items-center gap-2 text-xs text-[#2D141E]">
-            <span className="font-bold">صور تجربة العميل</span>
+          <div className="flex items-center gap-2 text-xs text-[#2D141E] min-w-0">
+            <span className="font-bold truncate">{title || 'صور تجربة العميل'}</span>
             {reviewerName && (
               <>
                 <span className="text-[#AD647D]/50" aria-hidden="true">·</span>
-                <span className="text-[#AD647D] font-semibold">{reviewerName}</span>
+                <span className="text-[#AD647D] font-semibold truncate">{reviewerName}</span>
               </>
             )}
             <span className="text-[#AD647D]/50" aria-hidden="true">·</span>
-            <span className="tabular-nums text-[#5D2B3D]/70 font-medium">
+            <span className="tabular-nums text-[#5D2B3D]/70 font-medium shrink-0">
               {activeIndex + 1} / {images.length}
             </span>
           </div>

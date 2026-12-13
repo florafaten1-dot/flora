@@ -1606,7 +1606,7 @@ try {
 }
 
 // 18.9 UI & StoreContext + reviewWorkflow code-level safeguards
-const productModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductModal.tsx'), 'utf-8');
+const productModalContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductDetailsPage.tsx'), 'utf-8');
 const productCardContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductCard.tsx'), 'utf-8');
 const productCompareContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/products/ProductCompareModal.tsx'), 'utf-8');
 const latestStoreContextContent = fs.readFileSync(path.resolve(process.cwd(), 'src/context/StoreContext.tsx'), 'utf-8');
@@ -2523,6 +2523,78 @@ assert(
   appTsxContent.includes("currentTab === 'categories'") &&
   appTsxContent.includes('showCategoriesShowcase={true}'),
   '23.5 Top Header includes AR/EN language dropdown + Account + Cart, and App renders Categories showcase view cleanly'
+);
+
+// --- SECTION 24: Dedicated Product Details Page, Slug/ID Routing, Buy Now & Stock Checks ---
+console.log('\n--- 24. Product Details Page Architecture, Routing & Buy Now Flow ---');
+const productDetailsContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/products/ProductDetailsPage.tsx'),
+  'utf-8'
+);
+const latestCheckoutModalContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/checkout/CheckoutModal.tsx'),
+  'utf-8'
+);
+const vercelJsonContent = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf-8');
+
+const shareLinksLib = await import('../src/lib/shareLinks');
+const sampleSlugProducts = [
+  { id: 'prod_velvet_1', name: 'بوكيه المخمل الوردي', nameEn: 'Velvet Rose Bouquet' },
+  { id: 'prod_grad_2', name: 'باقة التخرج الذهبية', nameEn: 'Golden Graduation Bouquet' }
+];
+const foundById = shareLinksLib.findProductByIdOrSlug(sampleSlugProducts, 'prod_velvet_1');
+const foundBySlug = shareLinksLib.findProductByIdOrSlug(sampleSlugProducts, 'velvet-rose-bouquet');
+const slugParsed = shareLinksLib.parseDirectItemRoute('/product/velvet-rose-bouquet');
+const arabicSlugParsed = shareLinksLib.parseDirectItemRoute('/product/%D8%A8%D9%88%D9%83%D9%8A%D9%87-%D8%A7%D9%84%D8%AA%D8%AE%D8%B1%D8%AC');
+const xssSlugParsed = shareLinksLib.parseDirectItemRoute('/product/<script>alert(1)</script>');
+
+assert(
+  foundById?.id === 'prod_velvet_1' &&
+  foundBySlug?.id === 'prod_velvet_1' &&
+  slugParsed?.id === 'velvet-rose-bouquet' &&
+  arabicSlugParsed?.id === 'بوكيه-التخرج' &&
+  xssSlugParsed === null,
+  '24.1 findProductByIdOrSlug and parseDirectItemRoute resolve permanent IDs and safe slugs while blocking XSS vectors'
+);
+
+assert(
+  !fs.existsSync(path.resolve(process.cwd(), 'src/components/products/ProductModal.tsx')) &&
+  !appTsxContent.includes('ProductModal') &&
+  appTsxContent.includes('<ProductDetailsPage') &&
+  appTsxContent.includes('setSelectedProduct(null)') &&
+  appTsxContent.includes('previousTabBeforeProduct') &&
+  appTsxContent.includes('handleBackFromProduct') &&
+  appTsxContent.includes('findProductByIdOrSlug'),
+  '24.2 ProductModal overlay is completely replaced by full-page ProductDetailsPage inside App view with popstate & tab cleanup'
+);
+
+assert(
+  productDetailsContent.includes('data-testid="product-details-page"') &&
+  productDetailsContent.includes('data-testid="product-back-button"') &&
+  productDetailsContent.includes('handlePrevImage') &&
+  productDetailsContent.includes('handleNextImage') &&
+  productDetailsContent.includes('ReviewImageLightbox') &&
+  productDetailsContent.includes('resolveProductDiscount') &&
+  productDetailsContent.includes('data-testid="qty-decrease"') &&
+  productDetailsContent.includes('data-testid="qty-increase"') &&
+  productDetailsContent.includes('data-testid="add-to-cart-button"') &&
+  productDetailsContent.includes('data-testid="buy-now-button"') &&
+  productDetailsContent.includes('الشراء الآن') &&
+  productDetailsContent.includes('Buy Now') &&
+  productDetailsContent.includes('toggleWishlist') &&
+  productDetailsContent.includes('id="product-reviews-section"') &&
+  productDetailsContent.includes('data-testid="related-products-section"') &&
+  productDetailsContent.includes('overflow-x-hidden'),
+  '24.3 ProductDetailsPage renders responsive gallery, zoom lightbox, discounts, stock status, quantity stepper, Add to Cart, Buy Now, wishlist, reviews, and related products'
+);
+
+assert(
+  latestStoreContextContent.includes('maxStock') &&
+  latestStoreContextContent.includes('liveColor') &&
+  latestStoreContextContent.includes('Reconcile persisted cart items against live product prices/discounts') &&
+  latestCheckoutModalContent.includes('liveColor.stock < item.quantity') &&
+  vercelJsonContent.includes('"/index.html"'),
+  '24.4 Cart, CheckoutModal, and SPA rewrites enforce live stock/color verification, live price reconciliation, and direct /product/:id reload support'
 );
 
 // --- SUMMARY ---

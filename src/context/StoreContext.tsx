@@ -1757,8 +1757,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     selectedColor?: ProductColor
   ) => {
     if (product.isActive === false) return;
-    const variationKey = `prod_${product.id}_${selectedColor?.id || 'default'}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
-    const resolvedDiscount = resolveProductDiscount(product);
+    const liveProd = visibleProducts.find(p => p.id === product.id) || product;
+    if (liveProd.isActive === false) return;
+
+    const activeColors = (liveProd.colors || []).filter(c => c.isActive !== false);
+    const matchedColor = selectedColor
+      ? activeColors.find(c => c.id === selectedColor.id) || selectedColor
+      : undefined;
+    if (activeColors.length > 0 && (!matchedColor || matchedColor.stock <= 0)) return;
+    const maxStock = matchedColor
+      ? Math.max(0, Number(matchedColor.stock || 0))
+      : Math.max(0, Number(liveProd.stock || 0));
+    if (maxStock <= 0) return;
+
+    const requestedQty = Math.max(1, Math.min(Math.floor(quantity) || 1, maxStock));
+    const variationKey = `prod_${liveProd.id}_${matchedColor?.id || 'default'}_${selectedSize?.id || 'standard'}_${selectedAddons.map(a => a.id).sort().join('-')}`;
+    const resolvedDiscount = resolveProductDiscount(liveProd);
     const basePrice = resolvedDiscount.currentPrice;
     const sizeDelta = selectedSize?.priceDelta || 0;
     const addonsDelta = selectedAddons.reduce((sum, a) => sum + a.price, 0);
@@ -1772,10 +1786,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const existingIndex = prev.findIndex(item => item.id === variationKey);
       if (existingIndex > -1) {
         const updated = [...prev];
-        const newQty = updated[existingIndex].quantity + quantity;
+        const newQty = Math.min(updated[existingIndex].quantity + requestedQty, maxStock);
         updated[existingIndex] = {
           ...updated[existingIndex],
-          product,
+          product: liveProd,
+          ...(matchedColor ? { selectedColor: matchedColor } : {}),
           quantity: newQty,
           unitPrice,
           ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
@@ -1787,15 +1802,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const newItem: CartItem = {
           id: variationKey,
           itemType: 'product',
-          product,
-          quantity,
+          product: liveProd,
+          quantity: requestedQty,
           selectedSize,
-          selectedColor,
+          selectedColor: matchedColor,
           selectedAddons,
           giftCardMessage,
           unitPrice,
           ...(originalUnitPrice !== undefined ? { originalUnitPrice } : {}),
-          totalPrice: roundCurrency(unitPrice * quantity)
+          totalPrice: roundCurrency(unitPrice * requestedQty)
         };
         return [...prev, newItem];
       }
@@ -1874,17 +1889,109 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       removeFromCart(cartItemId);
       return;
     }
-    setCart(prev => prev.map(item => {
-      if (item.id === cartItemId) {
-        return {
+    setCart(prev =>
+      prev.flatMap(item => {
+        if (item.id !== cartItemId) return [item];
+        if (item.itemType === 'package') {
+          const safeQty = Math.max(1, Math.floor(quantity) || 1);
+          return [{
+            ...item,
+            quantity: safeQty,
+            totalPrice: roundCurrency(item.unitPrice * safeQty)
+          }];
+        }
+
+        const liveProd = visibleProducts.find(p => p.id === item.product.id);
+        if (!liveProd || liveProd.isActive === false) {
+          return [{
+            ...item,
+            quantity,
+            totalPrice: roundCurrency(item.unitPrice * quantity)
+          }];
+        }
+
+        const liveColor = item.selectedColor
+          ? (liveProd.colors || []).find(c => c.id === item.selectedColor?.id && c.isActive !== false)
+          : undefined;
+        const maxStock = item.selectedColor
+          ? Math.max(0, Number(liveColor?.stock ?? 0))
+          : Math.max(0, Number(liveProd.stock ?? 0));
+        if (maxStock <= 0) {
+          return [];
+        }
+        const safeQty = Math.min(Math.max(1, Math.floor(quantity) || 1), maxStock);
+        const resolvedDiscount = resolveProductDiscount(liveProd);
+        const sizeDelta = item.selectedSize?.priceDelta || 0;
+        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + a.price, 0);
+        const unitPrice = roundCurrency(resolvedDiscount.currentPrice + sizeDelta + addonsDelta);
+        const originalUnitPrice =
+          resolvedDiscount.originalPrice !== null
+            ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+            : undefined;
+
+        const nextItem: CartItem = {
           ...item,
-          quantity,
-          totalPrice: item.unitPrice * quantity
+          product: liveProd,
+          ...(liveColor ? { selectedColor: liveColor } : {}),
+          quantity: safeQty,
+          unitPrice,
+          totalPrice: roundCurrency(unitPrice * safeQty)
         };
-      }
-      return item;
-    }));
+        if (originalUnitPrice !== undefined) {
+          nextItem.originalUnitPrice = originalUnitPrice;
+        } else {
+          delete nextItem.originalUnitPrice;
+        }
+        return [nextItem];
+      })
+    );
   };
+
+  // Reconcile persisted cart items against live product prices/discounts whenever visibleProducts refreshes
+  useEffect(() => {
+    if (loadingData || visibleProducts.length === 0) return;
+    setCart(prev => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next = prev.map(item => {
+        if (item.itemType === 'package') return item;
+        const liveProd = visibleProducts.find(p => p.id === item.product.id);
+        if (!liveProd) return item;
+
+        const resolvedDiscount = resolveProductDiscount(liveProd);
+        const sizeDelta = item.selectedSize?.priceDelta || 0;
+        const addonsDelta = (item.selectedAddons || []).reduce((sum, a) => sum + a.price, 0);
+        const liveUnitPrice = roundCurrency(resolvedDiscount.currentPrice + sizeDelta + addonsDelta);
+        const liveOrigPrice =
+          resolvedDiscount.originalPrice !== null
+            ? roundCurrency(resolvedDiscount.originalPrice + sizeDelta + addonsDelta)
+            : undefined;
+        const liveTotalPrice = roundCurrency(liveUnitPrice * item.quantity);
+
+        if (
+          item.unitPrice !== liveUnitPrice ||
+          item.originalUnitPrice !== liveOrigPrice ||
+          item.totalPrice !== liveTotalPrice
+        ) {
+          changed = true;
+          const updatedItem: CartItem = {
+            ...item,
+            product: liveProd,
+            unitPrice: liveUnitPrice,
+            totalPrice: liveTotalPrice
+          };
+          if (liveOrigPrice !== undefined) {
+            updatedItem.originalUnitPrice = liveOrigPrice;
+          } else {
+            delete updatedItem.originalUnitPrice;
+          }
+          return updatedItem;
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [loadingData, visibleProducts]);
 
   const clearCart = () => {
     setCart([]);
@@ -2107,7 +2214,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!realProduct) {
           throw new Error(`المنتج "${item.name}" لم يعد متاحاً حالياً في المتجر.`);
         }
-        if (realProduct.stock !== undefined && realProduct.stock < item.quantity) {
+        if (item.selectedColor) {
+          const liveColor = (realProduct.colors || []).find(
+            c => c.id === item.selectedColor?.id && c.isActive !== false
+          );
+          if (!liveColor) {
+            throw new Error(`اللون "${item.selectedColor.name}" للمنتج "${realProduct.name}" لم يعد متاحاً حالياً.`);
+          }
+          if (liveColor.stock < item.quantity) {
+            throw new Error(`عذراً، الكمية المطلوبة من "${realProduct.name} (${liveColor.name})" غير متوفرة حالياً (المتاح: ${liveColor.stock}).`);
+          }
+        } else if (realProduct.stock !== undefined && realProduct.stock < item.quantity) {
           throw new Error(`عذراً، الكمية المطلوبة من "${realProduct.name}" غير متوفرة حالياً (المتاح: ${realProduct.stock}).`);
         }
         const discountInfo = resolveProductDiscount(realProduct);

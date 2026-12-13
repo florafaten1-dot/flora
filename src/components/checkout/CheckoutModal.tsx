@@ -42,6 +42,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     settings, 
     appliedCoupon, 
     currentUser, 
+    visibleProducts,
+    visiblePackages,
     createOrder 
   } = useStore();
 
@@ -170,6 +172,45 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const handleSubmitOrder = async () => {
     if (isSubmitting) return; // Prevent duplicate order creation on double-click
     setErrorMessage(null);
+
+    if (cart.length === 0) {
+      setErrorMessage('سلة المشتريات فارغة حالياً.');
+      return;
+    }
+
+    // Verify live active status & stock before dispatching order
+    for (const item of cart) {
+      if (item.itemType === 'package') {
+        const pkgId = item.giftPackage?.id || item.product.id;
+        const livePkg = visiblePackages.find(p => p.id === pkgId);
+        if (!livePkg || !livePkg.isActive) {
+          setErrorMessage(`عذراً، الباقة "${item.product.name}" لم تعد متاحة حالياً في المتجر.`);
+          return;
+        }
+      } else {
+        const liveProd = visibleProducts.find(p => p.id === item.product.id);
+        if (!liveProd || liveProd.isActive === false) {
+          setErrorMessage(`عذراً، المنتج "${item.product.name}" لم يعد متاحاً حالياً في المتجر.`);
+          return;
+        }
+        if (item.selectedColor) {
+          const liveColor = (liveProd.colors || []).find(
+            c => c.id === item.selectedColor?.id && c.isActive !== false
+          );
+          if (!liveColor || liveColor.stock < item.quantity) {
+            setErrorMessage(
+              `عذراً، الكمية المتوفرة من "${liveProd.name} (${item.selectedColor.name})" لا تكفي لإتمام الطلب.`
+            );
+            return;
+          }
+        } else if (liveProd.stock < item.quantity) {
+          setErrorMessage(
+            `عذراً، الكمية المطلوبة من "${liveProd.name}" غير متوفرة حالياً (المتاح: ${liveProd.stock}).`
+          );
+          return;
+        }
+      }
+    }
 
     // Validate minimum order amount after discount
     const minAmount = settings.minOrderAmount ?? 20;
