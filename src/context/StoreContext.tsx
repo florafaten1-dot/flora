@@ -42,6 +42,7 @@ import {
   handleFirestoreError, 
   OperationType 
 } from '../lib/firebase';
+import type { FloraLoadingPhase } from '../components/common/FloraLoadingScreen';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { 
   Product, 
@@ -359,6 +360,10 @@ interface StoreContextType {
     clientSubmissionKey?: string;
   }) => Promise<ProductReview>;
   loadingData: boolean;
+  loadingPhase: FloraLoadingPhase;
+  packagesLoading: boolean;
+  connectionError: string | null;
+  retryStoreConnection: () => void;
 
   // Cart
   cart: CartItem[];
@@ -551,6 +556,46 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [affiliates, setAffiliates] = useState<AffiliateProfile[]>(INITIAL_AFFILIATES);
   const [payouts, setPayouts] = useState<PayoutRequest[]>(INITIAL_PAYOUTS);
   const [loadingData, setLoadingData] = useState(true);
+  const [loadingPhase, setLoadingPhase] = useState<FloraLoadingPhase>('connecting');
+  const [packagesLoading, setPackagesLoading] = useState(true);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionRetrySeq, setConnectionRetrySeq] = useState(0);
+  const hasLoadedCatalogRef = React.useRef(false);
+  const initialProductsArrivedRef = React.useRef(false);
+  const languageRef = React.useRef<'ar' | 'en'>(language);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  const retryStoreConnection = useCallback(() => {
+    setConnectionError(null);
+    setLoadingPhase(hasLoadedCatalogRef.current ? 'updating' : 'connecting');
+    if (!hasLoadedCatalogRef.current) {
+      initialProductsArrivedRef.current = false;
+      setLoadingData(true);
+    }
+    setPackagesLoading(true);
+    setConnectionRetrySeq((prev) => prev + 1);
+  }, []);
+
+  // Automatically resume connection if browser comes back online while waiting for initial load or after error
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      if (!hasLoadedCatalogRef.current || connectionError) {
+        setConnectionError(null);
+        setLoadingPhase('updating');
+        if (!hasLoadedCatalogRef.current) {
+          initialProductsArrivedRef.current = false;
+          setLoadingData(true);
+        }
+        setPackagesLoading(true);
+        setConnectionRetrySeq((prev) => prev + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [connectionError]);
 
   // Referral tracking state
   const [activeReferralCode, setActiveReferralCode] = useState<string | null>(() => {
@@ -748,6 +793,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
       await setDoc(userDocRef, newProfile);
       setUserProfile(newProfile);
+      if (auth.currentUser?.email) {
+        auth.currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch('/api/email/events/welcome', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({ displayName: newProfile.displayName, language })
+            })
+          )
+          .catch(() => {});
+      }
       return newProfile;
     })();
 
@@ -840,12 +897,44 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Real-time Firestore Listeners
   useEffect(() => {
     let unsubs: (() => void)[] = [];
+    let isCancelled = false;
+
+    const getConnectionFailureMessage = (isOffline: boolean) => {
+      if (languageRef.current === 'en') {
+        return isOffline
+          ? 'No internet connection detected. Please check your network and press Retry.'
+          : 'Unable to reach the Flora Faten cloud database in time. Please check your connection and retry.';
+      }
+      return isOffline
+        ? 'يبدو أنك غير متصل بالإنترنت حالياً. يرجى التحقق من الشبكة ثم الضغط على «إعادة المحاولة».'
+        : 'تعذر الاتصال بقاعدة بيانات Flora Faten السحابية في الوقت المتوقع. يرجى الضغط على «إعادة المحاولة».';
+    };
+
+    const isInitiallyOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
+    const watchdogMs = isInitiallyOffline ? 3500 : 12000;
+
+    const connectionWatchdog = setTimeout(() => {
+      if (isCancelled || initialProductsArrivedRef.current) return;
+      if (!hasLoadedCatalogRef.current) {
+        const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setConnectionError(getConnectionFailureMessage(offlineNow));
+      }
+      setLoadingData(false);
+    }, watchdogMs);
+
+    const markConnectedStoreHydrating = () => {
+      if (!initialProductsArrivedRef.current) {
+        setLoadingPhase((prev) => (prev === 'updating' ? 'updating' : 'loading_store'));
+      }
+    };
 
     const initAndSubscribe = async () => {
       try {
         // 1. Settings
         const settingsRef = doc(db, 'storeSettings', 'general');
         const unsubSettings = onSnapshot(settingsRef, async (docSnap) => {
+          markConnectedStoreHydrating();
           if (docSnap.exists()) {
             const data = docSnap.data() as StoreSettings;
             // Build rich announcement settings with backward compatibility
@@ -918,6 +1007,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // 2. Categories
         const categoriesRef = collection(db, 'categories');
         const unsubCategories = onSnapshot(categoriesRef, async (querySnap) => {
+          markConnectedStoreHydrating();
           if (!querySnap.empty) {
             const catList: Category[] = [];
             querySnap.forEach((d) => {
@@ -935,6 +1025,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // 3. Products (Preserve all images without stripping, no mock seeding)
         const productsRef = collection(db, 'products');
         const unsubProducts = onSnapshot(productsRef, async (querySnap) => {
+          initialProductsArrivedRef.current = true;
+          hasLoadedCatalogRef.current = true;
+          clearTimeout(connectionWatchdog);
+          setConnectionError(null);
+          setLoadingPhase('loading_store');
           if (!querySnap.empty) {
             const prodList: Product[] = [];
             querySnap.forEach((d) => {
@@ -953,6 +1048,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setLoadingData(false);
         }, (err) => {
           console.warn('Products snapshot:', err);
+          clearTimeout(connectionWatchdog);
+          if (!hasLoadedCatalogRef.current) {
+            const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+            setConnectionError(getConnectionFailureMessage(offlineNow));
+          }
           setLoadingData(false);
         });
         unsubs.push(unsubProducts);
@@ -989,6 +1089,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       } catch (err) {
         console.error('Firestore initialization error:', err);
+        clearTimeout(connectionWatchdog);
+        if (!hasLoadedCatalogRef.current) {
+          const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+          setConnectionError(getConnectionFailureMessage(offlineNow));
+        }
         setLoadingData(false);
       }
     };
@@ -996,9 +1101,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     initAndSubscribe();
 
     return () => {
+      isCancelled = true;
+      clearTimeout(connectionWatchdog);
       unsubs.forEach((unsub) => unsub());
     };
-  }, []);
+  }, [connectionRetrySeq]);
 
   // Strict Role resolution against Firestore user profile & verified SuperAdmin email
   const isEmailSuperAdmin = Boolean(
@@ -1251,11 +1358,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Role-aware Packages & Occasions Real-time Listeners
   useEffect(() => {
+    setPackagesLoading(true);
+    const pkgWatchdog = setTimeout(() => {
+      setPackagesLoading(false);
+    }, 12000);
+
     const packagesRef = isStaff
       ? collection(db, 'packages')
       : query(collection(db, 'packages'), where('isActive', '==', true));
 
     const unsubPackages = onSnapshot(packagesRef, (querySnap) => {
+      clearTimeout(pkgWatchdog);
       const pkgList: GiftPackage[] = [];
       querySnap.forEach((d) => {
         const data = d.data() as GiftPackage;
@@ -1270,7 +1383,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       pkgList.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
       setRawPackages(pkgList);
-    }, (err) => console.warn('Packages snapshot:', err));
+      setPackagesLoading(false);
+    }, (err) => {
+      clearTimeout(pkgWatchdog);
+      console.warn('Packages snapshot:', err);
+      setPackagesLoading(false);
+    });
 
     const occasionsRef = isStaff
       ? collection(db, 'occasions')
@@ -1286,10 +1404,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, (err) => console.warn('Occasions snapshot:', err));
 
     return () => {
+      clearTimeout(pkgWatchdog);
       unsubPackages();
       unsubOccasions();
     };
-  }, [isStaff]);
+  }, [isStaff, connectionRetrySeq]);
 
   const products = React.useMemo(
     () => rawProducts.map((p) => mergeProductDiscountSchedule(p, settings.productDiscounts)),
@@ -1740,6 +1859,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch (e) {
         console.warn('Verification email sending error:', e);
       }
+
+      // Non-blocking Welcome email via Flora Faten Email Center
+      user
+        .getIdToken()
+        .then((idToken) =>
+          fetch('/api/email/events/welcome', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({ displayName: fullName, language })
+          })
+        )
+        .catch(() => {});
     } catch (error: any) {
       console.error('Register error:', error);
       throw error;
@@ -2840,6 +2971,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       await updateDoc(orderRef, updates);
+
+      // Non-blocking customer status notification & completion review reminder
+      if (auth.currentUser) {
+        auth.currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch('/api/email/events/order-status', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({ orderId, language })
+            })
+          )
+          .catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
       throw error;
@@ -2976,6 +3121,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     try {
+      const notifyStockChange = () => {
+        if (auth.currentUser) {
+          auth.currentUser
+            .getIdToken()
+            .then((idToken) =>
+              fetch('/api/email/events/stock-check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+                body: JSON.stringify({ productId: prodId })
+              })
+            )
+            .catch(() => {});
+        }
+      };
+
       await setDoc(doc(db, 'products', prodId), fullProduct);
       if (settings.productDiscounts?.[prodId]) {
         const cleanedDiscounts = { ...(settings.productDiscounts || {}) };
@@ -2990,6 +3150,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           { merge: true }
         ).catch(() => {});
       }
+      notifyStockChange();
       return prodId;
     } catch (error: any) {
       const code = String(error?.code || '');
@@ -3002,6 +3163,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const rulesSafeProduct = toLegacyRulesCompatibleProduct(fullProduct);
           await setDoc(doc(db, 'products', prodId), rulesSafeProduct);
           await persistDiscountSettingsEntry();
+          if (auth.currentUser) {
+            auth.currentUser
+              .getIdToken()
+              .then((idToken) =>
+                fetch('/api/email/events/stock-check', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+                  body: JSON.stringify({ productId: prodId })
+                })
+              )
+              .catch(() => {});
+          }
           return prodId;
         } catch (fallbackErr) {
           handleFirestoreError(fallbackErr, OperationType.WRITE, `products/${prodId}`);
@@ -3573,7 +3746,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     clientSubmissionKey?: string;
   }): Promise<ProductReview> => {
     try {
-      return await addProductReviewWorkflow(buildReviewWorkflowDeps(), {
+      const createdReview = await addProductReviewWorkflow(buildReviewWorkflowDeps(), {
         productId: reviewData.productId,
         rating: reviewData.rating,
         comment: reviewData.comment,
@@ -3581,6 +3754,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         files: reviewData.files,
         clientSubmissionKey: reviewData.clientSubmissionKey
       });
+      if (createdReview?.id && auth.currentUser) {
+        auth.currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch('/api/email/events/review-submitted', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({ reviewId: createdReview.id })
+            })
+          )
+          .catch(() => {});
+      }
+      return createdReview;
     } catch (error: any) {
       if (error?.code && String(error.code).includes('firestore')) {
         handleFirestoreError(error, OperationType.CREATE, 'reviews');
@@ -4037,6 +4223,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       coupons,
       orders,
       loadingData,
+      loadingPhase,
+      packagesLoading,
+      connectionError,
+      retryStoreConnection,
       cart,
       addToCart,
       addPackageToCart,

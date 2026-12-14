@@ -55,7 +55,8 @@ import {
   Store,
   Ban,
   History,
-  Calendar
+  Calendar,
+  Mail
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { 
@@ -99,6 +100,7 @@ import { PackagesManager } from './PackagesManager';
 import { CategoriesFiltersManager } from './CategoriesFiltersManager';
 import { BottomNavManager } from './BottomNavManager';
 import { SupportManager } from './SupportManager';
+import { EmailCenterManager } from './EmailCenterManager';
 import { AdminShareQrSection } from './AdminShareQrSection';
 import { ItemCustomizationEditor } from './ItemCustomizationEditor';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
@@ -157,14 +159,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearAllMockImages
   } = useStore();
 
-  type AdminTabId = 'overview' | 'orders' | 'support' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
+  type AdminTabId = 'overview' | 'orders' | 'support' | 'email_center' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
   const [activeTab, setActiveTab] = useState<AdminTabId>(
-    initialAdminTab === 'support' ? 'support' : 'overview'
+    initialAdminTab === 'support'
+      ? 'support'
+      : initialAdminTab === 'email_center'
+      ? 'email_center'
+      : 'overview'
   );
 
   React.useEffect(() => {
     if (initialAdminTab === 'support') {
       setActiveTab('support');
+    } else if (initialAdminTab === 'email_center') {
+      setActiveTab('email_center');
     }
   }, [initialAdminTab]);
 
@@ -937,6 +945,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {newSupportTicketsCount}
             </span>
           )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('email_center')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+            activeTab === 'email_center'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <Mail className="w-4 h-4 text-[#C9A46A]" />
+          <span>مركز البريد الإلكتروني</span>
         </button>
 
         <button
@@ -3663,6 +3683,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {activeTab === 'support' && (
         <SupportManager initialTicketId={initialTicketId} />
       )}
+
+      {/* TAB: FLORA FATEN EMAIL CENTER (RESEND) */}
+      {activeTab === 'email_center' && <EmailCenterManager />}
 
       {/* APPROVE AFFILIATE MODAL */}
       {selectedAffiliateForApproval && (

@@ -192,6 +192,10 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
     index: number;
     reviewerName?: string;
   } | null>(null);
+  const [stockAlertEmail, setStockAlertEmail] = useState<string>(() => currentUser?.email || '');
+  const [stockAlertLoading, setStockAlertLoading] = useState(false);
+  const [stockAlertSuccess, setStockAlertSuccess] = useState<string | null>(null);
+  const [stockAlertError, setStockAlertError] = useState<string | null>(null);
 
   const reviewPreviewsRef = useRef<ReviewPhotoPreview[]>([]);
   reviewPreviewsRef.current = reviewPreviews;
@@ -1295,6 +1299,89 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 <span>{isEn ? 'Buy Now' : 'الشراء الآن'}</span>
               </button>
             </div>
+
+            {availableStock <= 0 && (
+              <div className="p-4 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] space-y-2.5 animate-fadeIn">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#AD647D]">
+                  <Sparkles className="w-4 h-4 text-[#C9A46A]" />
+                  <span>
+                    {isEn ? 'Notify me when back in stock' : 'أخبرني عند توفر المنتج مجددًا'}
+                  </span>
+                </div>
+                {stockAlertSuccess ? (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{stockAlertSuccess}</span>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!stockAlertEmail.trim() || stockAlertLoading) return;
+                      setStockAlertLoading(true);
+                      setStockAlertError(null);
+                      try {
+                        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                        if (currentUser) {
+                          const idToken = await currentUser.getIdToken().catch(() => null);
+                          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+                        }
+                        const res = await fetch('/api/email/stock-alerts/subscribe', {
+                          method: 'POST',
+                          headers,
+                          body: JSON.stringify({
+                            email: stockAlertEmail.trim(),
+                            productId: liveProduct.id,
+                            name: userProfile?.displayName || currentUser?.displayName || undefined,
+                            language
+                          })
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok || !data.success) {
+                          throw new Error(data.error || 'تعذر تسجيل التنبيه.');
+                        }
+                        setStockAlertSuccess(
+                          isEn
+                            ? 'Subscribed! We will email you once it returns to stock.'
+                            : data.message || 'تم تسجيل بريدك وسنخبرك فور توفر المنتج.'
+                        );
+                      } catch (err: any) {
+                        setStockAlertError(err?.message || 'حدث خطأ أثناء التسجيل.');
+                      } finally {
+                        setStockAlertLoading(false);
+                      }
+                    }}
+                    className="flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="email"
+                      required
+                      dir="ltr"
+                      value={stockAlertEmail}
+                      onChange={(e) => setStockAlertEmail(e.target.value)}
+                      placeholder={isEn ? 'Enter your email...' : 'أدخل بريدك الإلكتروني...'}
+                      className="flex-1 bg-white border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs text-right focus:outline-hidden focus:border-[#AD647D]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={stockAlertLoading}
+                      className="px-4 py-2 rounded-xl bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold transition shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      {stockAlertLoading
+                        ? isEn
+                          ? 'Saving...'
+                          : 'جاري الحفظ...'
+                        : isEn
+                        ? 'Notify Me'
+                        : 'نبّهني عند التوفر'}
+                    </button>
+                  </form>
+                )}
+                {stockAlertError && (
+                  <p className="text-[11px] text-rose-600 font-semibold">{stockAlertError}</p>
+                )}
+              </div>
+            )}
 
             {addedSuccess && (
               <button

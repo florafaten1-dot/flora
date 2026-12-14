@@ -16,6 +16,7 @@ import { ProductCard } from '../products/ProductCard';
 import { PackageCard } from '../packages/PackageCard';
 import { HeroBannerSlider } from './HeroBannerSlider';
 import { OccasionsSection } from './OccasionsSection';
+import { FloraLoadingScreen } from '../common/FloraLoadingScreen';
 import { Product, GiftPackage } from '../../types';
 
 interface HomeViewProps {
@@ -38,7 +39,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     settings,
     getBestSellerProducts,
     orders,
-    language
+    language,
+    packagesLoading
   } = useStore();
 
   const isEn = language === 'en';
@@ -174,7 +176,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        {visiblePackages.length === 0 ? (
+        {visiblePackages.length === 0 && packagesLoading ? (
+          <FloraLoadingScreen
+            variant="inline"
+            isLoading={true}
+            phase="loading_store"
+            language={language}
+            testId="home-packages-loading-screen"
+          />
+        ) : visiblePackages.length === 0 ? (
           <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 sm:p-10 text-center text-gray-500 max-w-md mx-auto space-y-2 shadow-xs">
             <Gift className="w-8 h-8 text-[#C9A46A] mx-auto opacity-70" />
             <h4 className="text-sm font-bold text-[#2D141E]">

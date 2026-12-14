@@ -24,6 +24,7 @@ import { UserAccountView } from './components/account/UserAccountView';
 import { AffiliatePortalView } from './components/affiliate/AffiliatePortalView';
 import { WishlistView } from './components/wishlist/WishlistView';
 import { UnavailableItemView } from './components/common/UnavailableItemView';
+import { FloraLoadingScreen } from './components/common/FloraLoadingScreen';
 import {
   AboutView,
   ContactView,
@@ -33,6 +34,7 @@ import {
   TermsView,
   DeliveryReturnPolicyView
 } from './components/pages/StaticPages';
+import { UnsubscribeView } from './components/pages/UnsubscribeView';
 import { Product, GiftPackage, Order } from './types';
 import {
   findProductByIdOrSlug,
@@ -43,7 +45,7 @@ import {
   resolveCurrentProductPrice,
   truncateDescription
 } from './lib/shareLinks';
-import { Flower2, ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
+import { ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
   const {
@@ -57,6 +59,10 @@ const MainAppContent: React.FC = () => {
     interactiveAuthSeq,
     authLoading,
     loadingData,
+    loadingPhase,
+    packagesLoading,
+    connectionError,
+    retryStoreConnection,
     products,
     packages,
     visibleProducts,
@@ -238,8 +244,14 @@ const MainAppContent: React.FC = () => {
       const ticketIdParam = urlParams.get('ticketId');
       const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
       const hashIsAdmin = window.location.hash.toLowerCase().includes('/admin');
+      const pathIsUnsubscribe = window.location.pathname.toLowerCase().includes('/unsubscribe');
       if (adminTabParam) setInitialAdminTab(adminTabParam);
       if (ticketIdParam) setInitialTicketId(ticketIdParam);
+      if (pathIsUnsubscribe || tabParam === 'unsubscribe') {
+        ownerPausedAutoAdminRef.current = true;
+        setCurrentTab('unsubscribe');
+        return;
+      }
       if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
         ownerPausedAutoAdminRef.current = false;
         setCurrentTab('admin');
@@ -349,7 +361,10 @@ const MainAppContent: React.FC = () => {
           return;
         }
 
-        // Package route
+        // Package route: wait cleanly until packages listener resolves before marking unavailable
+        if (packagesLoading && packages.length === 0) {
+          return;
+        }
         const activePkg = visiblePackages.find((pkg) => pkg.id === match.id);
         if (activePkg) {
           setUnavailableDirectItem(null);
@@ -374,7 +389,7 @@ const MainAppContent: React.FC = () => {
 
     window.addEventListener('popstate', parseItemFromUrl);
     return () => window.removeEventListener('popstate', parseItemFromUrl);
-  }, [loadingData, products, packages, visibleProducts, visiblePackages]);
+  }, [loadingData, packagesLoading, products, packages, visibleProducts, visiblePackages]);
 
   // Keep browser tab <title> & dynamic Open Graph metadata synchronized when viewing an item directly
   React.useEffect(() => {
@@ -513,6 +528,25 @@ const MainAppContent: React.FC = () => {
 
   // Determine current view component
   const renderCurrentView = () => {
+    const directRouteMatch =
+      typeof window !== 'undefined'
+        ? parseDirectItemRoute(window.location.pathname, window.location.search, window.location.hash)
+        : null;
+
+    if (directRouteMatch?.type === 'package' && packagesLoading && packages.length === 0) {
+      return (
+        <div className="max-w-3xl mx-auto px-4 py-8">
+          <FloraLoadingScreen
+            variant="inline"
+            isLoading={true}
+            phase="loading_store"
+            language={language}
+            testId="package-route-loading-screen"
+          />
+        </div>
+      );
+    }
+
     if (unavailableDirectItem) {
       return (
         <UnavailableItemView
@@ -675,45 +709,33 @@ const MainAppContent: React.FC = () => {
           : 'الخطوة 2/2: الاتصال بخادم التطبيق عبر POST /api/admin/verify...';
 
         return (
-          <div
-            data-testid="admin-verifying-state"
-            className="flex flex-col items-center justify-center py-24 px-4 space-y-4 text-center"
-          >
-            <div className="w-12 h-12 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
-              <Flower2 className="w-6 h-6 text-[#AD647D]" />
-            </div>
-            <span className="text-xs font-bold text-[#AD647D]">
-              {language === 'en'
-                ? 'Verifying administrator permissions...'
-                : 'جاري التحقق من صلاحيات الإدارة...'}
-            </span>
-            <span className="text-[11px] text-gray-500 max-w-md">
-              {diagnosticStage}
-              {adminWaitSeconds >= 3 ? ` (${adminWaitSeconds}s)` : ''}
-            </span>
-            {adminWaitSeconds >= 5 && (
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdminWatchdogTimedOut(false);
-                    setAdminWaitSeconds(0);
-                    setAdminCheckLoading(true);
-                    verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
-                  }}
-                  className="min-h-[40px] py-2 px-4 bg-[#C9A46A] hover:bg-[#b59157] text-white rounded-xl text-xs font-bold cursor-pointer transition"
-                >
-                  {language === 'en' ? 'Retry Now' : 'إعادة المحاولة الآن'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('home')}
-                  className="min-h-[40px] py-2 px-4 bg-white border border-[#F8DDE6] text-[#4A2030] rounded-xl text-xs font-bold cursor-pointer transition"
-                >
-                  {language === 'en' ? 'Back to Store' : 'العودة للمتجر'}
-                </button>
-              </div>
-            )}
+          <div data-testid="admin-verifying-state" className="max-w-3xl mx-auto px-4 py-8">
+            <FloraLoadingScreen
+              variant="inline"
+              isLoading={true}
+              phase="connecting"
+              language={language}
+              message={
+                language === 'en'
+                  ? 'Verifying administrator permissions'
+                  : 'جاري التحقق من صلاحيات الإدارة'
+              }
+              subtext={`${diagnosticStage}${adminWaitSeconds >= 3 ? ` (${adminWaitSeconds}s)` : ''}`}
+              onRetry={
+                adminWaitSeconds >= 5
+                  ? () => {
+                      setAdminWatchdogTimedOut(false);
+                      setAdminWaitSeconds(0);
+                      setAdminCheckLoading(true);
+                      verifyAdminAccess(true).finally(() => setAdminCheckLoading(false));
+                    }
+                  : undefined
+              }
+              retryLabel={language === 'en' ? 'Retry Now' : 'إعادة المحاولة الآن'}
+              onSecondaryAction={adminWaitSeconds >= 5 ? () => handleNavigate('home') : undefined}
+              secondaryActionLabel={language === 'en' ? 'Back to Store' : 'العودة للمتجر'}
+              testId="admin-flora-loading-screen"
+            />
           </div>
         );
       }
@@ -823,6 +845,10 @@ const MainAppContent: React.FC = () => {
       return <DeliveryReturnPolicyView />;
     }
 
+    if (currentTab === 'unsubscribe') {
+      return <UnsubscribeView onBackToStore={() => handleNavigate('home')} />;
+    }
+
     return (
       <HomeView
         onNavigate={handleNavigate}
@@ -886,22 +912,25 @@ const MainAppContent: React.FC = () => {
         </div>
       )}
 
+      {/* Branded Full-Screen Loading Overlay (Initial Load, Reload, Cloud DB Connect & Recovery) */}
+      <FloraLoadingScreen
+        variant="fullscreen"
+        isLoading={loadingData || Boolean(connectionError)}
+        phase={loadingPhase}
+        message={
+          language === 'en'
+            ? 'Moments away from opening the doors of elegance'
+            : 'لحظات ونفتح لك أبواب الأناقة'
+        }
+        language={language}
+        errorMessage={connectionError}
+        onRetry={retryStoreConnection}
+        testId="flora-main-loading-screen"
+      />
+
       {/* Main Content Area */}
       <main className="flex-1 pb-12 w-full max-w-full overflow-x-hidden">
-        {loadingData ? (
-          <div className="flex flex-col items-center justify-center py-24 space-y-4 text-center">
-            <div className="w-14 h-14 rounded-full bg-[#FFF0F4] border-2 border-[#E7A0B4] flex items-center justify-center animate-spin">
-              <Flower2 className="w-8 h-8 text-[#AD647D]" />
-            </div>
-            <span className="text-xs font-bold text-[#AD647D] animate-pulse">
-              {language === 'en'
-                ? 'Loading Flora Faten Boutique...'
-                : 'جاري الاتصال بقاعدة بيانات Flora Faten السحابية...'}
-            </span>
-          </div>
-        ) : (
-          renderCurrentView()
-        )}
+        {!loadingData && !connectionError && renderCurrentView()}
       </main>
 
       {/* Bottom Navigation Links Section (Directly before Footer) */}

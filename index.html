@@ -22,9 +22,35 @@
     <meta name="twitter:title" content="Flora Faten | فلورا فاتن - بوكيهات ورد ساتان وهدايا فاخرة في مكة المكرمة" />
     <meta name="twitter:description" content="متجر فلورا فاتن (Flora Faten) بمكة المكرمة | بوكيهات ورد ساتان فاخر مصنوع يدويًا وتوزيعات راقية لا تذبل لهدايا التخرج والحب وتنسيقات المناسبات مع توصيل داخل مكة المكرمة." />
     
+    <link rel="preload" as="image" href="/flora-faten-logo.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet">
+    <style>
+      @keyframes floraPreSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes floraPreDot {
+        0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+        40% { opacity: 1; transform: translateY(-2px); }
+      }
+      .flora-pre-ring {
+        animation: floraPreSpin 1.5s linear infinite;
+        transform-origin: center center;
+      }
+      .flora-pre-dot {
+        display: inline-block;
+        animation: floraPreDot 1.4s ease-in-out infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .flora-pre-ring,
+        .flora-pre-dot {
+          animation: none !important;
+          transform: none !important;
+        }
+      }
+    </style>
     
     <!-- Structured Data (JSON-LD) for Local Florist Store in Makkah -->
     <script type="application/ld+json">
@@ -71,8 +97,46 @@
     }
     </script>
   </head>
-  <body class="bg-[#FFFDFC] text-[#332228] antialiased selection:bg-[#E7A0B4] selection:text-white">
-    <div id="root"></div>
+  <body class="bg-[#FFF7FA] text-[#332228] antialiased selection:bg-[#E7A0B4] selection:text-white">
+    <div id="root">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-label="لحظات ونفتح لك أبواب الأناقة..."
+        style="min-height:100vh;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;background:linear-gradient(155deg,#FFFFFF 0%,#FFF7FA 48%,#FCEEF3 100%);font-family:'Cairo',system-ui,-apple-system,sans-serif;text-align:center;"
+      >
+        <div style="position:relative;width:164px;height:164px;display:flex;align-items:center;justify-content:center;">
+          <div aria-hidden="true" style="position:absolute;inset:4px;border-radius:9999px;background:radial-gradient(circle,rgba(201,164,106,0.28) 0%,rgba(231,160,180,0.16) 54%,rgba(255,247,250,0) 74%);pointer-events:none;"></div>
+          <svg aria-hidden="true" viewBox="0 0 180 180" class="flora-pre-ring" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;">
+            <defs>
+              <linearGradient id="floraPreGradA" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#E7A0B4" />
+                <stop offset="50%" stop-color="#AD647D" />
+                <stop offset="100%" stop-color="#C9A46A" />
+              </linearGradient>
+              <linearGradient id="floraPreGradB" x1="100%" y1="100%" x2="0%" y2="0%">
+                <stop offset="0%" stop-color="#C9A46A" />
+                <stop offset="52%" stop-color="#DFBE86" />
+                <stop offset="100%" stop-color="#E7A0B4" />
+              </linearGradient>
+            </defs>
+            <circle cx="90" cy="90" r="81" fill="none" stroke="rgba(201,164,106,0.18)" stroke-width="1.25" />
+            <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M 12.96 64.97 A 81 81 0 0 1 167.04 64.97" stroke="url(#floraPreGradA)" stroke-width="2.8" />
+              <path d="M 169.83 56.70 L 167.30 65.80 L 159.93 59.92" stroke="#C9A46A" stroke-width="2.8" />
+              <path d="M 167.04 115.03 A 81 81 0 0 1 12.96 115.03" stroke="url(#floraPreGradB)" stroke-width="2.8" />
+              <path d="M 10.17 123.30 L 12.70 114.20 L 20.07 120.08" stroke="#E7A0B4" stroke-width="2.8" />
+            </g>
+          </svg>
+          <div style="position:relative;z-index:1;width:108px;height:108px;border-radius:9999px;background:#FFFFFF;overflow:hidden;border:1px solid #F5DCE4;box-shadow:0 8px 28px rgba(173,100,125,0.12);display:flex;align-items:center;justify-content:center;">
+            <img src="/flora-faten-logo.jpg" alt="Flora Faten | فلورا فاتن" style="width:100%;height:100%;object-fit:cover;object-position:center;display:block;" />
+          </div>
+        </div>
+        <p style="margin-top:28px;font-size:16px;font-weight:700;letter-spacing:0.01em;color:#5D2B3D;line-height:1.7;text-shadow:0 1px 0 rgba(255,255,255,0.85);">
+          <span>لحظات ونفتح لك أبواب الأناقة</span><span aria-hidden="true" style="color:#C9A46A;font-weight:900;margin-inline-start:2px;"><span class="flora-pre-dot" style="animation-delay:0ms">.</span><span class="flora-pre-dot" style="animation-delay:240ms">.</span><span class="flora-pre-dot" style="animation-delay:480ms">.</span></span>
+        </p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

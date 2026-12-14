@@ -59,6 +59,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [customerName, setCustomerName] = useState(currentUser?.displayName || '');
   const [customerPhone, setCustomerPhone] = useState('05');
   const [customerEmail, setCustomerEmail] = useState(currentUser?.email || '');
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   // Delivery & Gift
   const [isGift, setIsGift] = useState(true);
@@ -283,6 +284,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setCompletedOrder(newOrder);
       onOrderCompleted(newOrder);
 
+      if (marketingOptIn && currentUser && customerEmail.trim()) {
+        currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch('/api/email/preferences', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({
+                marketingOptIn: true,
+                email: customerEmail.trim(),
+                language: 'ar'
+              })
+            })
+          )
+          .catch(() => {});
+      }
+
       // Trigger Confetti
       try {
         confetti({
@@ -491,6 +509,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         onChange={(e) => setCustomerEmail(e.target.value)}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4] focus:outline-hidden"
                       />
+                      <label className="mt-2.5 flex items-center gap-2 text-[11px] text-[#5D2B3D] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={marketingOptIn}
+                          onChange={(e) => setMarketingOptIn(e.target.checked)}
+                          className="rounded text-[#AD647D]"
+                        />
+                        <span>أوافق على استلام العروض والخصومات الموسمية من Flora Faten عبر البريد الإلكتروني (اختياري)</span>
+                      </label>
                     </div>
                   </div>
 

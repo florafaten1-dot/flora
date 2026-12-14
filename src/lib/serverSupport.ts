@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { Firestore, collection, doc, getDoc, getDocs } from 'firebase/firestore/lite';
+import { Resend } from 'resend';
 import { firebaseServerConfig as firebaseConfig } from './firebaseServerConfig.js';
 import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData.js';
 import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate.js';
@@ -630,40 +631,35 @@ export async function sendTransactionalEmail(params: {
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const sendgridKey = process.env.SENDGRID_API_KEY?.trim();
   const fromEmail =
+    process.env.RESEND_FROM_EMAIL?.trim() ||
     process.env.EMAIL_FROM?.trim() ||
-    (resendKey ? 'Flora Faten Support <onboarding@resend.dev>' : 'support@florafaten.store');
+    (resendKey ? 'Flora Faten Support <support@mail.florafaten.store>' : 'support@florafaten.store');
+  const resolvedReplyTo = params.replyTo || process.env.RESEND_REPLY_TO?.trim() || undefined;
 
   if (resendKey) {
     try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${resendKey}`
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [params.to],
-          subject: params.subject,
-          html: params.html,
-          text: params.text,
-          ...(params.replyTo ? { reply_to: params.replyTo } : {})
-        })
+      const resendClient = new Resend(resendKey);
+      const res = await resendClient.emails.send({
+        from: fromEmail,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+        ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {})
       });
 
-      const data = (await response.json().catch(() => ({}))) as { id?: string; message?: string };
-      if (!response.ok) {
+      if (res.error) {
         return {
           sent: false,
           provider: 'resend',
-          error: data.message || `Resend HTTP ${response.status}`
+          error: res.error.message || 'Resend API error'
         };
       }
 
       return {
         sent: true,
         provider: 'resend',
-        messageId: data.id,
+        messageId: res.data?.id,
         sentAt: new Date().toISOString()
       };
     } catch (err: any) {

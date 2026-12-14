@@ -242,11 +242,12 @@ class FirestoreRulesSimulator {
     if (ctx.auth && ctx.auth.uid === userId) {
       const allowedKeys = [
         'displayName', 'phone', 'addresses', 'defaultAddress',
-        'district', 'photoURL', 'wishlist', 'emailVerified', 'updatedAt'
+        'district', 'photoURL', 'wishlist', 'emailVerified', 'marketingOptIn', 'updatedAt'
       ];
       const attemptedKeys = Object.keys(updatedFields);
       const isAllowed = attemptedKeys.every((k) => allowedKeys.includes(k));
       if (!isAllowed) return false;
+      if ('marketingOptIn' in updatedFields && typeof updatedFields.marketingOptIn !== 'boolean') return false;
       if ('role' in updatedFields || 'isStaff' in updatedFields || 'permissions' in updatedFields || 'status' in updatedFields) {
         return false;
       }
@@ -413,6 +414,32 @@ class FirestoreRulesSimulator {
   }
 
   canMutateOrDeleteReviewAuditLog(): boolean {
+    return false;
+  }
+
+  // 12. Flora Faten Email Center Collections (Staff-Only + Immutable emailAuditLogs)
+  canReadEmailCenterCollection(ctx: SecurityContext): boolean {
+    return this.isStaff(ctx);
+  }
+
+  canWriteEmailCenterCollection(ctx: SecurityContext, collection: string): boolean {
+    if (collection === 'emailAuditLogs') return false; // only create allowed with actorUid check
+    return this.isStaff(ctx);
+  }
+
+  canCreateEmailAuditLog(ctx: SecurityContext, log: { id: string; actorUid: string; action: string }): boolean {
+    return (
+      this.isStaff(ctx) &&
+      ctx.auth !== null &&
+      typeof log.id === 'string' &&
+      log.id.length > 0 &&
+      log.actorUid === ctx.auth.uid &&
+      typeof log.action === 'string' &&
+      log.action.length > 0
+    );
+  }
+
+  canMutateOrDeleteEmailAuditLog(): boolean {
     return false;
   }
 }
@@ -803,6 +830,69 @@ assertTest('SEC-9.4', 'Attack: Customer CANNOT edit review after submission; Sta
 assertTest('SEC-9.5', 'Staff moderation verifies completed order + product membership in itemProductIds and promotes stagingImages', sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_200', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_100_other_item', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: ['still-here'], verifiedPurchase: true, verifiedOrderId: 'ord_100', lastAuditLogId: 'l1' }) === false && sim.canUpdateReview(staffCtx, 'rev_pending_1', { ...mockState.reviews['rev_pending_1'], status: 'approved', stagingImages: [], verifiedPurchase: true, verifiedOrderId: 'ord_100', lastAuditLogId: 'l1' }) === true);
 assertTest('SEC-9.6', 'Audit Logs: strictly append-only (update/delete=false), atomic revdel_ required on delete, bound to reviewId', sim.canMutateOrDeleteReviewAuditLog() === false && sim.canCreateReviewAuditLog(staffCtx, { id: 'l1', reviewId: 'rev_pending_1', action: 'approved', moderatorUid: 'staff_emp' }, { status: 'pending' }) === false && sim.canCreateReviewAuditLog(staffCtx, { id: 'l2', reviewId: 'rev_pending_1', action: 'approved', moderatorUid: 'staff_emp' }, { status: 'approved' }) === true && sim.canDeleteReview(staffCtx, 'rev_pending_1') === false && sim.canDeleteReview(staffCtx, 'rev_pending_1', { id: 'wrong_id', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }) === false && sim.canDeleteReview(staffCtx, 'rev_pending_1', { id: 'revdel_rev_pending_1', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }) === true && sim.canCreateReviewAuditLog(staffCtx, { id: 'revdel_rev_pending_1', reviewId: 'rev_pending_1', action: 'deleted', moderatorUid: 'staff_emp' }, null) === true);
 assertTest('SEC-9.7', 'Storage Review Isolation & Named-DB Fail-Closed: Guests/customers/forged-claims blocked from publicReviews; SuperAdmin & owner staging deletes allowed', storageSim.canRead(guestCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === false && storageSim.canRead(customerCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canWrite(customerCtx, 'reviewUploads/cust_123/prod_red_roses/xss.svg', 1024, 'image/svg+xml') === false && storageSim.canWrite(customerCtx, 'publicReviews/prod_red_roses/hack.jpg', 1024, 'image/jpeg') === false && storageSim.canWrite(staffWithoutClaimCtx, 'publicReviews/prod_red_roses/no_claim.jpg', 1024, 'image/jpeg') === false && storageSim.canWrite(superAdminCtx, 'publicReviews/prod_red_roses/owner.jpg', 1024, 'image/jpeg') === true && storageSim.canDelete(customerCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canDelete(superAdminCtx, 'reviewUploads/cust_123/prod_red_roses/img.jpg') === true && storageSim.canDelete(customerCtx, 'publicReviews/prod_red_roses/ok.jpg') === false && storageSim.canDelete(superAdminCtx, 'publicReviews/prod_red_roses/ok.jpg') === true && storageSim.canRead(guestCtx, 'publicReviews/prod_red_roses/ok.jpg') === true);
+
+// ----------------------------------------------------
+// SECTION 10: Email Center Staff-Only Isolation, Immutable Audit Logs & marketingOptIn
+// ----------------------------------------------------
+console.log('\n--- SECTION 10: Flora Faten Email Center Security & Audit Log Immutability ---');
+const emailCollections = [
+  'emailSettings',
+  'emailTemplates',
+  'emailLogs',
+  'emailQueue',
+  'emailInbound',
+  'emailSubscribers',
+  'emailCampaigns',
+  'emailAuditLogs'
+];
+assertTest(
+  'SEC-10.1',
+  'Guest, Customer & Suspended Staff CANNOT read or write any of the 8 Email Center collections (BLOCKED)',
+  emailCollections.every(
+    (col) =>
+      sim.canReadEmailCenterCollection(guestCtx) === false &&
+      sim.canReadEmailCenterCollection(customerCtx) === false &&
+      sim.canReadEmailCenterCollection(suspendedStaffCtx) === false &&
+      sim.canWriteEmailCenterCollection(customerCtx, col) === false
+  )
+);
+assertTest(
+  'SEC-10.2',
+  'Active Staff & SuperAdmin CAN read/manage operational Email Center collections (ALLOWED)',
+  ['emailSettings', 'emailTemplates', 'emailLogs', 'emailQueue', 'emailInbound', 'emailSubscribers', 'emailCampaigns'].every(
+    (col) =>
+      sim.canReadEmailCenterCollection(staffCtx) === true &&
+      sim.canWriteEmailCenterCollection(staffCtx, col) === true &&
+      sim.canWriteEmailCenterCollection(superAdminCtx, col) === true
+  )
+);
+assertTest(
+  'SEC-10.3',
+  'emailAuditLogs is strictly append-only (no update/delete even for SuperAdmin) and actorUid must match caller',
+  sim.canMutateOrDeleteEmailAuditLog() === false &&
+    sim.canCreateEmailAuditLog(customerCtx, { id: 'aud_1', actorUid: 'cust_123', action: 'settings_updated' }) === false &&
+    sim.canCreateEmailAuditLog(staffCtx, { id: 'aud_2', actorUid: 'admin_owner', action: 'settings_updated' }) === false &&
+    sim.canCreateEmailAuditLog(staffCtx, { id: 'aud_3', actorUid: 'staff_emp', action: 'settings_updated' }) === true
+);
+assertTest(
+  'SEC-10.4',
+  'Customer CAN update own marketingOptIn boolean, CANNOT pass non-boolean or escalate role alongside it',
+  sim.canUpdateUser(customerCtx, 'cust_123', { marketingOptIn: true }) === true &&
+    sim.canUpdateUser(customerCtx, 'cust_123', { marketingOptIn: 'yes' as any }) === false &&
+    sim.canUpdateUser(customerCtx, 'cust_123', { marketingOptIn: true, role: 'admin' }) === false
+);
+
+import fs from 'node:fs';
+import path from 'node:path';
+const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf-8');
+assertTest(
+  'SEC-10.5',
+  'firestore.rules & firebase-blueprint.json define all 8 Email Center collections with immutable emailAuditLogs & marketingOptIn',
+  emailCollections.every((col) => rulesSrc.includes(`match /${col}/`) && blueprintSrc.includes(`"/${col}/`)) &&
+    rulesSrc.includes("'marketingOptIn'") &&
+    rulesSrc.includes('allow update, delete: if false;')
+);
 
 console.log('\n================================================================');
 console.log(`🎯 POLICY SIMULATION SUMMARY: Total Tests: ${passed + failed} | Passed: ${passed} | Failed: ${failed}`);

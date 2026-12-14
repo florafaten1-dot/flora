@@ -161,6 +161,7 @@
         "phone": { "type": "string" },
         "role": { "type": "string" },
         "status": { "type": "string" },
+        "marketingOptIn": { "type": "boolean" },
         "createdAt": { "type": "string" }
       },
       "required": ["email", "role"]
@@ -280,6 +281,219 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "ticketId", "authorUid", "authorName", "note", "createdAt"]
+    },
+    "EmailSettings": {
+      "title": "EmailSettings",
+      "description": "إعدادات مركز البريد الإلكتروني Resend والحدود اليومية والشهرية وإشعارات الإدارة",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["mock", "test", "live"] },
+        "replyTo": { "type": "string", "maxLength": 200 },
+        "adminNotificationEmail": { "type": "string", "maxLength": 200 },
+        "senderDisplayName": { "type": "string", "maxLength": 120 },
+        "senderAddresses": { "type": "object" },
+        "adminNotifications": { "type": "object" },
+        "lowStockThreshold": { "type": "number" },
+        "dailyLimit": { "type": "number" },
+        "monthlyLimit": { "type": "number" },
+        "reservedCriticalQuota": { "type": "number" },
+        "bounceAlertThresholdPercent": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 150 },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "enabled", "mode", "replyTo", "adminNotificationEmail", "updatedAt"]
+    },
+    "EmailTemplate": {
+      "title": "EmailTemplate",
+      "description": "قوالب رسائل البريد الإلكتروني القابلة للتخصيص للعملاء والإدارة",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "templateKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "audience": { "type": "string", "enum": ["customer", "admin"] },
+        "nameAr": { "type": "string", "maxLength": 200 },
+        "nameEn": { "type": "string", "maxLength": 200 },
+        "descriptionAr": { "type": "string", "maxLength": 500 },
+        "senderAlias": { "type": "string", "enum": ["orders", "support", "welcome", "offers", "notifications"] },
+        "enabled": { "type": "boolean" },
+        "subjectAr": { "type": "string", "maxLength": 300 },
+        "subjectEn": { "type": "string", "maxLength": 300 },
+        "headlineAr": { "type": "string", "maxLength": 300 },
+        "headlineEn": { "type": "string", "maxLength": 300 },
+        "bodyAr": { "type": "string", "maxLength": 10000 },
+        "bodyEn": { "type": "string", "maxLength": 10000 },
+        "ctaLabelAr": { "type": "string", "maxLength": 120 },
+        "ctaLabelEn": { "type": "string", "maxLength": 120 },
+        "placeholders": { "type": "array" },
+        "isCustomized": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 150 },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "templateKey", "audience", "senderAlias", "enabled", "subjectAr", "subjectEn", "bodyAr", "bodyEn", "updatedAt"]
+    },
+    "EmailLog": {
+      "title": "EmailLog",
+      "description": "سجل جميع رسائل البريد الصادرة وحالات التسليم والارتداد",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "resendEmailId": { "type": "string", "maxLength": 160 },
+        "provider": { "type": "string", "enum": ["resend", "mock", "none"] },
+        "templateKey": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["transactional", "support", "admin_alert", "marketing", "manual"] },
+        "priority": { "type": "string", "enum": ["high", "normal", "low"] },
+        "toEmail": { "type": "string", "maxLength": 254 },
+        "recipientName": { "type": "string", "maxLength": 160 },
+        "fromEmail": { "type": "string", "maxLength": 254 },
+        "replyTo": { "type": "string", "maxLength": 254 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "status": { "type": "string", "enum": ["queued", "sent", "delivered", "delivery_delayed", "bounced", "complained", "failed"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 64 },
+        "ticketId": { "type": "string", "maxLength": 128 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "bounceType": { "type": "string", "maxLength": 16 },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "attempts": { "type": "number" },
+        "processedEventIds": { "type": "array" },
+        "lastEventAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "idempotencyKey", "provider", "templateKey", "category", "priority", "toEmail", "fromEmail", "subject", "language", "status", "attempts", "createdAt", "updatedAt"]
+    },
+    "EmailQueue": {
+      "title": "EmailQueue",
+      "description": "قائمة انتظار وإعادة محاولة الرسائل الفاشلة مؤقتاً",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "templateKey": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["transactional", "support", "admin_alert", "marketing", "manual"] },
+        "priority": { "type": "string", "enum": ["high", "normal", "low"] },
+        "toEmail": { "type": "string", "maxLength": 254 },
+        "fromEmail": { "type": "string", "maxLength": 254 },
+        "replyTo": { "type": "string", "maxLength": 254 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "html": { "type": "string", "maxLength": 200000 },
+        "text": { "type": "string", "maxLength": 50000 },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 64 },
+        "ticketId": { "type": "string", "maxLength": 128 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "processing", "completed", "dead_letter"] },
+        "attempts": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "nextAttemptAt": { "type": "string", "maxLength": 64 },
+        "lastError": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "idempotencyKey", "templateKey", "category", "priority", "toEmail", "subject", "html", "text", "language", "status", "attempts", "maxAttempts", "nextAttemptAt", "createdAt", "updatedAt"]
+    },
+    "EmailInbound": {
+      "title": "EmailInbound",
+      "description": "الرسائل الواردة إلى متجر فلورا فاتن بعد التعقيم الكامل",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resendEmailId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fromEmail": { "type": "string", "maxLength": 254 },
+        "fromName": { "type": "string", "maxLength": 160 },
+        "toAddresses": { "type": "array" },
+        "replyTo": { "type": "string", "maxLength": 254 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "textBody": { "type": "string", "maxLength": 40000 },
+        "htmlSanitized": { "type": "string", "maxLength": 100000 },
+        "attachmentsMeta": { "type": "array" },
+        "isRead": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "linkedTicketId": { "type": "string", "maxLength": 128 },
+        "linkedTicketNumber": { "type": "string", "maxLength": 64 },
+        "replies": { "type": "array" },
+        "lastRepliedAt": { "type": "string", "maxLength": 64 },
+        "receivedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "resendEmailId", "fromEmail", "toAddresses", "subject", "textBody", "htmlSanitized", "isRead", "isArchived", "receivedAt", "createdAt", "updatedAt"]
+    },
+    "EmailSubscriber": {
+      "title": "EmailSubscriber",
+      "description": "تفضيلات المشتركين وقائمة الحظر وإشعارات توفر المنتجات",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "marketingOptIn": { "type": "boolean" },
+        "marketingOptInAt": { "type": "string", "maxLength": 64 },
+        "unsubscribed": { "type": "boolean" },
+        "unsubscribedAt": { "type": "string", "maxLength": 64 },
+        "stockAlertProductIds": { "type": "array" },
+        "suppressedReason": { "type": "string", "maxLength": 32 },
+        "suppressedAt": { "type": "string", "maxLength": 64 },
+        "hasCompletedOrder": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "email", "marketingOptIn", "unsubscribed", "createdAt", "updatedAt"]
+    },
+    "EmailCampaign": {
+      "title": "EmailCampaign",
+      "description": "الحملات البريدية التسويقية المعتمدة إدارياً",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "subjectAr": { "type": "string", "maxLength": 300 },
+        "subjectEn": { "type": "string", "maxLength": 300 },
+        "headlineAr": { "type": "string", "maxLength": 300 },
+        "headlineEn": { "type": "string", "maxLength": 300 },
+        "bodyAr": { "type": "string", "maxLength": 20000 },
+        "bodyEn": { "type": "string", "maxLength": 20000 },
+        "ctaLabelAr": { "type": "string", "maxLength": 120 },
+        "ctaUrl": { "type": "string", "maxLength": 400 },
+        "targetSegment": { "type": "string", "enum": ["all_opted_in", "past_buyers", "new_subscribers"] },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "status": { "type": "string", "enum": ["draft", "pending_approval", "approved", "scheduled", "sending", "completed", "cancelled"] },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedByEmail": { "type": "string", "maxLength": 254 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "scheduledFor": { "type": "string", "maxLength": 64 },
+        "sentAt": { "type": "string", "maxLength": 64 },
+        "stats": { "type": "object" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "subjectAr", "subjectEn", "headlineAr", "headlineEn", "bodyAr", "bodyEn", "targetSegment", "language", "status", "stats", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "EmailAuditLog": {
+      "title": "EmailAuditLog",
+      "description": "سجل التدقيق غير القابل للتعديل أو الحذف لإجراءات مركز البريد",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "actorUid", "action", "createdAt"]
     }
   },
   "firestore": {
@@ -338,6 +552,38 @@
     "/supportTickets/{ticketId}/internalNotes/{noteId}": {
       "schema": "SupportInternalNote",
       "description": "ملاحظات الموظفين الداخلية لتذاكر الدعم (سري للإدارة فقط)"
+    },
+    "/emailSettings/{settingId}": {
+      "schema": "EmailSettings",
+      "description": "إعدادات مركز البريد الإلكتروني Resend"
+    },
+    "/emailTemplates/{templateKey}": {
+      "schema": "EmailTemplate",
+      "description": "قوالب رسائل البريد الإلكتروني"
+    },
+    "/emailLogs/{logId}": {
+      "schema": "EmailLog",
+      "description": "سجل البريد الصادر وحالات التسليم"
+    },
+    "/emailQueue/{queueId}": {
+      "schema": "EmailQueue",
+      "description": "قائمة انتظار إعادة إرسال البريد"
+    },
+    "/emailInbound/{inboundId}": {
+      "schema": "EmailInbound",
+      "description": "صندوق الوارد المعقّم للإدارة"
+    },
+    "/emailSubscribers/{subscriberId}": {
+      "schema": "EmailSubscriber",
+      "description": "المشتركون وتفضيلات التسويق وإشعارات المخزون"
+    },
+    "/emailCampaigns/{campaignId}": {
+      "schema": "EmailCampaign",
+      "description": "الحملات التسويقية المعتمدة"
+    },
+    "/emailAuditLogs/{auditId}": {
+      "schema": "EmailAuditLog",
+      "description": "سجل تدقيق إجراءات البريد غير القابل للتعديل"
     }
   }
 }

@@ -34,8 +34,71 @@ import {
   MAX_SERVER_REVIEW_IMAGE_BYTES,
   validateReviewImageBuffer
 } from './src/lib/serverImageValidation.js';
-import type { SupportIssueType, SupportMessage, SupportTicket, SupportTicketStatus } from './src/types/index.js';
+import type {
+  EmailCampaignRecord,
+  EmailInboundRecord,
+  EmailLogRecord,
+  EmailSettings,
+  EmailSubscriberRecord,
+  EmailTemplateKey,
+  EmailTemplateRecord,
+  Order,
+  Product,
+  ProductReview,
+  StoreSettings,
+  SupportIssueType,
+  SupportMessage,
+  SupportTicket,
+  SupportTicketStatus
+} from './src/types/index.js';
 import { firebaseServerConfig as firebaseConfig } from './src/lib/firebaseServerConfig.js';
+import {
+  buildSubscriberDocId,
+  escapeEmailHtml,
+  sanitizeEmailAddress,
+  sanitizeEmailHtml,
+  sanitizeHeaderText,
+  stripHtmlToText
+} from './src/lib/emailSanitizer.js';
+import {
+  buildManualOrCampaignEmail,
+  buildTemplatedEmail,
+  DEFAULT_EMAIL_TEMPLATES,
+  FLORA_OFFICIAL_SITE
+} from './src/lib/emailTemplates.js';
+import {
+  buildSignedUnsubscribeUrl,
+  checkEmailRateLimit,
+  computeEmailOverviewStats,
+  createOfficialResendTransport,
+  DEFAULT_EMAIL_SETTINGS,
+  dispatchEmailWithCenter,
+  executeMarketingCampaign,
+  hashIdempotencyDocId,
+  loadEmailSettingsServer,
+  loadEmailTemplateServer,
+  processEmailQueueBatch,
+  processResendWebhookEvent,
+  redactSensitiveError,
+  resolveRuntimeEnvSummary,
+  triggerNewReviewAdminNotification,
+  triggerOrderCreatedEmails,
+  triggerOrderStatusChangeEmails,
+  triggerProductStockAlerts,
+  triggerSupportTicketCreatedCustomerEmail,
+  triggerWelcomeEmail,
+  verifyUnsubscribeToken,
+  WebhookVerificationError,
+  writeEmailAuditLog
+} from './src/lib/serverEmailService.js';
+import {
+  getFirestoreDocServer,
+  hasServerFirestorePrivilege,
+  listFirestoreCollectionServer,
+  patchFirestoreDocServer,
+  setFirestoreDocServer,
+  type ServerAuthContext
+} from './src/lib/serverFirestoreAdmin.js';
 
 let dbInstance: Firestore | null = null;
 try {
@@ -60,7 +123,14 @@ const PORT = process.env.PORT || 3000;
 
 const jsonBody1mb = express.json({ limit: '1mb' });
 const jsonBody8mb = express.json({ limit: '8mb' });
+const rawWebhook2mb = express.raw({ type: 'application/json', limit: '2mb' });
 app.use((req, res, next) => {
+  if (req.path === '/api/email/webhook') {
+    if (Buffer.isBuffer(req.body) || typeof req.body === 'string') {
+      return next();
+    }
+    return rawWebhook2mb(req, res, next);
+  }
   if (req.path.startsWith('/api/reviews/')) {
     return jsonBody8mb(req, res, next);
   }
@@ -987,10 +1057,12 @@ app.post('/api/orders/create', async (req, res) => {
 
     const serverDb = getServerFirestore();
 
+    let storeSettingsObj: Partial<StoreSettings> = {};
     try {
       const settingsSnap = await getDoc(doc(serverDb, 'storeSettings', 'general'));
       if (settingsSnap.exists()) {
         const sData = settingsSnap.data();
+        storeSettingsObj = sData as Partial<StoreSettings>;
         if (typeof sData.minOrderAmount === 'number') minOrderAmount = sData.minOrderAmount;
         if (typeof sData.freeDeliveryThreshold === 'number') freeDeliveryThreshold = sData.freeDeliveryThreshold;
         if (typeof sData.deliveryFeeDefault === 'number') deliveryFeeDefault = sData.deliveryFeeDefault;
@@ -1498,6 +1570,22 @@ app.post('/api/orders/create', async (req, res) => {
       createdOrder = finalOrder;
     });
 
+    // Non-blocking order confirmation + admin alert via Flora Faten Email Center
+    if (createdOrder && !createdOrder.isDuplicate) {
+      try {
+        const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
+        const authCtx: ServerAuthContext | undefined = token ? { userIdToken: token } : undefined;
+        await triggerOrderCreatedEmails({
+          order: createdOrder as Order,
+          settings: storeSettingsObj,
+          siteOrigin,
+          authCtx
+        });
+      } catch (emailErr: any) {
+        console.warn('[POST /api/orders/create] Non-blocking email dispatch warning:', emailErr?.message || emailErr);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       order: createdOrder
@@ -1747,6 +1835,19 @@ app.post('/api/support/tickets', async (req, res) => {
 
     await createSupportTicketInFirestore(ticket, verifiedUid && token ? token : null);
 
+    // Non-blocking customer ticket receipt + email center log
+    try {
+      const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
+      const authCtx: ServerAuthContext | undefined = verifiedUid && token ? { userIdToken: token } : undefined;
+      await triggerSupportTicketCreatedCustomerEmail({
+        ticket,
+        siteOrigin,
+        authCtx
+      });
+    } catch (emailErr: any) {
+      console.warn('[POST /api/support/tickets] Non-blocking customer receipt email warning:', emailErr?.message || emailErr);
+    }
+
     return res.status(200).json({
       success: true,
       ticket
@@ -1834,6 +1935,37 @@ app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
       token
     );
 
+    try {
+      const logId = hashIdempotencyDocId(`support-reply:${ticketId}:${newMessage.id}`);
+      await setFirestoreDocServer(
+        'emailLogs',
+        logId,
+        {
+          id: logId,
+          idempotencyKey: `support-reply:${ticketId}:${newMessage.id}`,
+          ...(emailResult.messageId ? { resendEmailId: emailResult.messageId } : {}),
+          provider: emailResult.provider === 'resend' ? 'resend' : 'none',
+          templateKey: 'support_ticket_reply',
+          category: 'support',
+          priority: 'high',
+          toEmail: existingTicket.customerEmail,
+          recipientName: existingTicket.customerName,
+          fromEmail: process.env.RESEND_FROM_EMAIL?.trim() || 'support@mail.florafaten.store',
+          subject: emailContent.subject,
+          language: 'ar',
+          status: emailResult.sent ? 'sent' : 'failed',
+          ticketId,
+          ...(emailResult.error ? { errorMessage: redactSensitiveError(emailResult.error) } : {}),
+          attempts: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        },
+        { userIdToken: token }
+      );
+    } catch {
+      // Non-blocking log persistence
+    }
+
     return res.status(200).json({
       success: true,
       ticket: updatedTicket,
@@ -1909,6 +2041,1395 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
       success: false,
       error: error?.message || 'حدث خطأ أثناء إعادة إرسال إشعار البريد.'
     });
+  }
+});
+
+// ==========================================
+// Flora Faten Email Center API (Resend + Webhooks + Inbound + Campaigns)
+// ==========================================
+function getClientIpKey(req: express.Request): string {
+  const fwd = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim();
+  return fwd || req.ip || 'unknown';
+}
+
+async function requireStaffAuth(
+  req: express.Request,
+  res: express.Response
+): Promise<{ token: string; staff: { uid: string; email?: string; role: string } } | null> {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ success: false, code: 'MISSING_TOKEN', error: 'يرجى تسجيل الدخول بحساب إداري مصرح له.' });
+    return null;
+  }
+  try {
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) {
+      res.status(403).json({ success: false, code: 'FORBIDDEN_NOT_STAFF', error: 'هذا الحساب لا يملك صلاحيات مركز البريد الإلكتروني.' });
+      return null;
+    }
+    return { token, staff: { uid: staffAuth.uid, email: staffAuth.email, role: staffAuth.role } };
+  } catch (err: any) {
+    if (err instanceof TokenVerificationError) {
+      res.status(401).json({ success: false, code: 'INVALID_TOKEN', error: err.message });
+      return null;
+    }
+    if (err instanceof UpstreamServiceError) {
+      res.status(503).json({ success: false, code: 'UPSTREAM_UNAVAILABLE', error: err.message });
+      return null;
+    }
+    res.status(500).json({ success: false, code: 'AUTH_ERROR', error: 'تعذر التحقق من صلاحيات الإدارة.' });
+    return null;
+  }
+}
+
+async function loadPublicStoreSettingsFast(): Promise<Partial<StoreSettings>> {
+  try {
+    const snap = await getDoc(doc(getServerFirestore(), 'storeSettings', 'general'));
+    return snap.exists() ? (snap.data() as Partial<StoreSettings>) : {};
+  } catch {
+    return {};
+  }
+}
+
+// 1. Resend Webhook Endpoint (Raw body + Svix signature verification)
+app.post('/api/email/webhook', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`webhook:${getClientIpKey(req)}`, 120, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({ success: false, error: 'Too many webhook requests' });
+    }
+
+    const rawBody = Buffer.isBuffer(req.body)
+      ? req.body.toString('utf8')
+      : typeof req.body === 'string'
+      ? req.body
+      : '';
+
+    if (!rawBody) {
+      return res.status(400).json({ success: false, error: 'Empty webhook payload.' });
+    }
+
+    const svixId = String(req.headers['svix-id'] || '').trim();
+    const svixTimestamp = String(req.headers['svix-timestamp'] || '').trim();
+    const svixSignature = String(req.headers['svix-signature'] || '').trim();
+
+    const result = await processResendWebhookEvent({
+      rawBody,
+      headers: {
+        id: svixId,
+        timestamp: svixTimestamp,
+        signature: svixSignature
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      received: true,
+      ...result
+    });
+  } catch (error: any) {
+    if (error instanceof WebhookVerificationError) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_WEBHOOK_SIGNATURE',
+        error: redactSensitiveError(error.message)
+      });
+    }
+    console.error('[POST /api/email/webhook] error:', redactSensitiveError(error?.message || error));
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر معالجة حدث البريد الوارد.'
+    });
+  }
+});
+
+// 2. Signed Unsubscribe Endpoints (GET + POST)
+async function handleUnsubscribeRequest(rawToken: string) {
+  const verified = verifyUnsubscribeToken(rawToken);
+  if (!verified) {
+    return { valid: false as const };
+  }
+  const nowIso = new Date().toISOString();
+  const subId = buildSubscriberDocId(verified.email);
+  const existing = await getFirestoreDocServer<EmailSubscriberRecord>('emailSubscribers', subId).catch(() => null);
+
+  const nextDoc: EmailSubscriberRecord = {
+    id: subId,
+    email: verified.email,
+    userId: existing?.userId,
+    name: existing?.name,
+    language: existing?.language || 'ar',
+    marketingOptIn: verified.scope === 'marketing' ? false : existing?.marketingOptIn ?? false,
+    unsubscribed: verified.scope === 'marketing' ? true : existing?.unsubscribed ?? false,
+    ...(verified.scope === 'marketing' ? { unsubscribedAt: nowIso } : {}),
+    suppressedReason: existing?.suppressedReason,
+    suppressedAt: existing?.suppressedAt,
+    stockAlertProductIds: verified.scope === 'stock_alerts' ? [] : existing?.stockAlertProductIds || [],
+    hasCompletedOrder: existing?.hasCompletedOrder ?? false,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso
+  };
+  await setFirestoreDocServer('emailSubscribers', subId, nextDoc).catch(() => false);
+
+  const masked = verified.email.replace(/^(.{2})[^@]+(@.*)$/, '$1***$2');
+  return {
+    valid: true as const,
+    emailMasked: masked,
+    scope: verified.scope
+  };
+}
+
+app.get('/api/email/unsubscribe', async (req, res) => {
+  const rate = checkEmailRateLimit(`unsub:${getClientIpKey(req)}`, 30, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: 'تم تجاوز حد المحاولات. يرجى المحاولة لاحقاً.' });
+  }
+  const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const verified = verifyUnsubscribeToken(token);
+  if (!verified) {
+    return res.status(400).json({ success: false, error: 'رابط إلغاء الاشتراك غير صالح أو منتهي.' });
+  }
+  return res.status(200).json({
+    success: true,
+    emailMasked: verified.email.replace(/^(.{2})[^@]+(@.*)$/, '$1***$2'),
+    scope: verified.scope
+  });
+});
+
+app.post('/api/email/unsubscribe', async (req, res) => {
+  const rate = checkEmailRateLimit(`unsub:${getClientIpKey(req)}`, 30, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: 'تم تجاوز حد المحاولات. يرجى المحاولة لاحقاً.' });
+  }
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  const outcome = await handleUnsubscribeRequest(token);
+  if (!outcome.valid) {
+    return res.status(400).json({ success: false, error: 'رابط إلغاء الاشتراك غير صالح أو تالف.' });
+  }
+  return res.status(200).json({
+    success: true,
+    emailMasked: outcome.emailMasked,
+    scope: outcome.scope
+  });
+});
+
+// 3. Customer Stock Alert Subscription & Email Preferences
+app.post('/api/email/stock-alerts/subscribe', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`stock-alert:${getClientIpKey(req)}`, 20, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({ success: false, error: 'تم إرسال عدد كبير من الطلبات. يرجى الانتظار قليلاً.' });
+    }
+
+    const email = sanitizeEmailAddress(req.body?.email);
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+    const language = req.body?.language === 'en' ? 'en' : 'ar';
+
+    if (!email) {
+      return res.status(400).json({ success: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+    }
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+      return res.status(400).json({ success: false, error: 'معرّف المنتج غير صالح.' });
+    }
+
+    // Verify product actually exists
+    const prodSnap = await getDoc(doc(getServerFirestore(), 'products', productId));
+    if (!prodSnap.exists()) {
+      return res.status(404).json({ success: false, error: 'المنتج المطلوب غير موجود.' });
+    }
+
+    let verifiedUid: string | undefined;
+    const token = extractBearerToken(req);
+    if (token) {
+      const decoded = await verifyFirebaseIdToken(token).catch(() => null);
+      if (decoded) verifiedUid = decoded.uid;
+    }
+
+    const subId = buildSubscriberDocId(email);
+    const existing = await getFirestoreDocServer<EmailSubscriberRecord>('emailSubscribers', subId).catch(() => null);
+    const existingProducts = Array.isArray(existing?.stockAlertProductIds) ? existing!.stockAlertProductIds : [];
+    const nextProducts = Array.from(new Set([...existingProducts, productId])).slice(0, 50);
+    const nowIso = new Date().toISOString();
+
+    await setFirestoreDocServer('emailSubscribers', subId, {
+      id: subId,
+      email,
+      userId: verifiedUid || existing?.userId,
+      name: typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : existing?.name,
+      language,
+      marketingOptIn: existing?.marketingOptIn ?? false,
+      unsubscribed: existing?.unsubscribed ?? false,
+      suppressedReason: existing?.suppressedReason,
+      suppressedAt: existing?.suppressedAt,
+      stockAlertProductIds: nextProducts,
+      hasCompletedOrder: existing?.hasCompletedOrder ?? false,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'تم تسجيل بريدك الإلكتروني بنجاح، وسنخبرك فور توفر المنتج مجددًا.'
+    });
+  } catch (error: any) {
+    console.error('[POST /api/email/stock-alerts/subscribe] error:', redactSensitiveError(error?.message));
+    return res.status(500).json({ success: false, error: 'تعذر حفظ تنبيه التوفر حالياً.' });
+  }
+});
+
+app.post('/api/email/preferences', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول لتحديث تفضيلات البريد.' });
+    }
+    const decoded = await verifyFirebaseIdToken(token);
+    const userDoc = await getFirestoreDocServer<{ email?: string; name?: string }>(
+      'users',
+      decoded.uid,
+      { userIdToken: token }
+    ).catch(() => null);
+
+    const targetEmail = sanitizeEmailAddress(userDoc?.email || decoded.email || req.body?.email);
+    if (!targetEmail) {
+      return res.status(400).json({ success: false, error: 'لا يوجد بريد إلكتروني مرتبط بالحساب.' });
+    }
+
+    const marketingOptIn = Boolean(req.body?.marketingOptIn);
+    const language = req.body?.language === 'en' ? 'en' : 'ar';
+    const subId = buildSubscriberDocId(targetEmail);
+    const nowIso = new Date().toISOString();
+
+    const existing = await getFirestoreDocServer<EmailSubscriberRecord>('emailSubscribers', subId).catch(() => null);
+    await setFirestoreDocServer('emailSubscribers', subId, {
+      id: subId,
+      email: targetEmail,
+      userId: decoded.uid,
+      name: userDoc?.name || existing?.name,
+      language,
+      marketingOptIn,
+      unsubscribed: !marketingOptIn,
+      ...(!marketingOptIn ? { unsubscribedAt: nowIso } : {}),
+      suppressedReason: existing?.suppressedReason,
+      suppressedAt: existing?.suppressedAt,
+      stockAlertProductIds: existing?.stockAlertProductIds || [],
+      hasCompletedOrder: existing?.hasCompletedOrder ?? false,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso
+    });
+
+    await patchFirestoreDocServer(
+      'users',
+      decoded.uid,
+      { marketingOptIn, updatedAt: nowIso },
+      { userIdToken: token }
+    ).catch(() => false);
+
+    return res.status(200).json({ success: true, marketingOptIn });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    return res.status(500).json({ success: false, error: 'تعذر تحديث تفضيلات البريد الإلكتروني.' });
+  }
+});
+
+// 4. Server-Verified Event Triggers
+app.post('/api/email/events/welcome', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`welcome:${getClientIpKey(req)}`, 15, 60_000);
+    if (!rate.allowed) return res.status(429).json({ success: false, error: 'Rate limit exceeded' });
+
+    const token = extractBearerToken(req);
+    if (!token) return res.status(401).json({ success: false, error: 'Missing token' });
+
+    const decoded = await verifyFirebaseIdToken(token);
+    const userDoc = await getFirestoreDocServer<{ email?: string; name?: string }>(
+      'users',
+      decoded.uid,
+      { userIdToken: token }
+    ).catch(() => null);
+
+    const cleanEmail = sanitizeEmailAddress(decoded.email || userDoc?.email);
+    if (!cleanEmail) {
+      return res.status(400).json({ success: false, error: 'No verified user email available.' });
+    }
+
+    const displayName =
+      userDoc?.name ||
+      (typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : undefined);
+    const language = req.body?.language === 'en' ? 'en' : 'ar';
+
+    // Register subscriber baseline (opt-in defaults to false unless explicitly chosen at signup)
+    const subId = buildSubscriberDocId(cleanEmail);
+    const nowIso = new Date().toISOString();
+    const existingSub = await getFirestoreDocServer<EmailSubscriberRecord>('emailSubscribers', subId).catch(() => null);
+    if (!existingSub) {
+      await setFirestoreDocServer('emailSubscribers', subId, {
+        id: subId,
+        email: cleanEmail,
+        userId: decoded.uid,
+        name: displayName,
+        language,
+        marketingOptIn: Boolean(req.body?.marketingOptIn),
+        unsubscribed: false,
+        stockAlertProductIds: [],
+        hasCompletedOrder: false,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }).catch(() => false);
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const result = await triggerWelcomeEmail({
+      uid: decoded.uid,
+      email: cleanEmail,
+      displayName,
+      language,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+      authCtx: { userIdToken: token }
+    });
+
+    return res.status(200).json({ success: true, result });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    return res.status(500).json({ success: false, error: 'Failed to trigger welcome email.' });
+  }
+});
+
+app.post('/api/email/events/order-status', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(orderId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الطلب غير صالح.' });
+    }
+
+    const order = await getFirestoreDocServer<Order>('orders', orderId, { userIdToken: auth.token });
+    if (!order) {
+      return res.status(404).json({ success: false, error: 'الطلب غير موجود.' });
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const result = await triggerOrderStatusChangeEmails({
+      order,
+      settings,
+      language: req.body?.language === 'en' ? 'en' : 'ar',
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+      authCtx: { userIdToken: auth.token }
+    });
+
+    if (order.status === 'completed' && order.customerEmail) {
+      const cleanEmail = sanitizeEmailAddress(order.customerEmail);
+      if (cleanEmail) {
+        const subId = buildSubscriberDocId(cleanEmail);
+        await patchFirestoreDocServer(
+          'emailSubscribers',
+          subId,
+          { hasCompletedOrder: true, updatedAt: new Date().toISOString() },
+          { userIdToken: auth.token }
+        ).catch(() => false);
+      }
+    }
+
+    return res.status(200).json({ success: true, result });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/events/stock-check', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+      return res.status(400).json({ success: false, error: 'معرّف المنتج غير صالح.' });
+    }
+
+    const product = await getFirestoreDocServer<Product>('products', productId, { userIdToken: auth.token });
+    if (!product) {
+      return res.status(404).json({ success: false, error: 'المنتج غير موجود.' });
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const result = await triggerProductStockAlerts({
+      product,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+      authCtx: { userIdToken: auth.token }
+    });
+
+    return res.status(200).json({ success: true, result });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/events/review-submitted', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) return res.status(401).json({ success: false, error: 'Missing token' });
+
+    const decoded = await verifyFirebaseIdToken(token);
+    const reviewId = typeof req.body?.reviewId === 'string' ? req.body.reviewId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(reviewId)) {
+      return res.status(400).json({ success: false, error: 'معرّف التقييم غير صالح.' });
+    }
+
+    const review = await getFirestoreDocServer<ProductReview>('reviews', reviewId, { userIdToken: token });
+    if (!review || review.userId !== decoded.uid) {
+      return res.status(403).json({ success: false, error: 'غير مصرح بإطلاق إشعار لهذا التقييم.' });
+    }
+
+    const prod = await getFirestoreDocServer<Product>('products', review.productId, { userIdToken: token }).catch(() => null);
+    const settings = await loadPublicStoreSettingsFast();
+    const result = await triggerNewReviewAdminNotification({
+      review,
+      productName: prod?.name || review.productId,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+      authCtx: { userIdToken: token }
+    });
+
+    return res.status(200).json({ success: true, result });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    return res.status(500).json({ success: false, error: 'تعذر إرسال إشعار التقييم.' });
+  }
+});
+
+// 5. Staff Email Center Management API (Strictly Staff-Only + Secret-Free Responses)
+app.get('/api/email/admin/overview', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const [emailSettings, logs, inbound, auditLogs] = await Promise.all([
+      loadEmailSettingsServer(ctx),
+      listFirestoreCollectionServer<EmailLogRecord>(
+        'emailLogs',
+        { limit: 250, orderByField: 'createdAt', orderDirection: 'DESCENDING' },
+        ctx
+      ).catch(() => []),
+      listFirestoreCollectionServer<EmailInboundRecord>(
+        'emailInbound',
+        { limit: 100, orderByField: 'receivedAt', orderDirection: 'DESCENDING' },
+        ctx
+      ).catch(() => []),
+      listFirestoreCollectionServer<any>(
+        'emailAuditLogs',
+        { limit: 25, orderByField: 'createdAt', orderDirection: 'DESCENDING' },
+        ctx
+      ).catch(() => [])
+    ]);
+
+    const stats = computeEmailOverviewStats(logs, inbound, emailSettings);
+    const envSummary = resolveRuntimeEnvSummary();
+
+    return res.status(200).json({
+      success: true,
+      stats,
+      settings: emailSettings,
+      envSummary,
+      recentAuditLogs: auditLogs
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.get('/api/email/admin/logs', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const logs = await listFirestoreCollectionServer<EmailLogRecord>(
+      'emailLogs',
+      { limit: 200, orderByField: 'createdAt', orderDirection: 'DESCENDING' },
+      ctx
+    ).catch(() => []);
+    return res.status(200).json({ success: true, logs });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/logs/:logId/retry', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const logId = req.params.logId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(logId)) {
+      return res.status(400).json({ success: false, error: 'معرّف السجل غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const log = await getFirestoreDocServer<EmailLogRecord>('emailLogs', logId, ctx);
+    if (!log) {
+      return res.status(404).json({ success: false, error: 'السجل غير موجود.' });
+    }
+    if (log.status === 'bounced' || log.status === 'complained') {
+      return res.status(400).json({
+        success: false,
+        error: 'ممنوع إعادة إرسال رسالة مرتدة أو مُبلغ عنها كسبام لحماية سمعة النطاق.'
+      });
+    }
+
+    const queueItem = await getFirestoreDocServer<any>('emailQueue', logId, ctx).catch(() => null);
+    const settings = await loadPublicStoreSettingsFast();
+    const fallbackContent = buildManualOrCampaignEmail({
+      language: log.language || 'ar',
+      subject: log.subject,
+      headline: log.subject,
+      bodyHtmlOrText: queueItem?.text || `إعادة إرسال إشعار من متجر Flora Faten بخصوص: ${log.subject}`,
+      customerName: log.recipientName,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+    });
+
+    const outcome = await dispatchEmailWithCenter({
+      idempotencyKey: `${log.idempotencyKey}:manual-retry:${Date.now()}`,
+      templateKey: log.templateKey,
+      category: log.category,
+      priority: log.priority,
+      alias: log.category === 'support' ? 'support' : log.category === 'marketing' ? 'offers' : 'orders',
+      toEmail: log.toEmail,
+      recipientName: log.recipientName,
+      subject: queueItem?.subject || fallbackContent.subject,
+      html: queueItem?.html || fallbackContent.html,
+      text: queueItem?.text || fallbackContent.text,
+      language: log.language || 'ar',
+      orderId: log.orderId,
+      orderNumber: log.orderNumber,
+      ticketId: log.ticketId,
+      authCtx: ctx
+    });
+
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'retry_email_log',
+        targetId: logId,
+        details: `To: ${log.toEmail} | Result: ${outcome.status}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, result: outcome });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/send-manual', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  const rate = checkEmailRateLimit(`manual-send:${auth.staff.uid}`, 20, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: 'تم تجاوز حد الإرسال اليدوي المؤقت.' });
+  }
+
+  try {
+    if (req.body?.confirmed !== true) {
+      return res.status(400).json({
+        success: false,
+        error: 'يجب تأكيد الإرسال الصريح قبل إرسال أي رسالة يدوية.'
+      });
+    }
+
+    const toEmail = sanitizeEmailAddress(req.body?.toEmail);
+    const subject = sanitizeHeaderText(req.body?.subject || '', 200);
+    const headline = sanitizeHeaderText(req.body?.headline || subject, 200);
+    const bodyText = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 20000) : '';
+    const language = req.body?.language === 'en' ? 'en' : 'ar';
+    const alias = ['orders', 'support', 'welcome', 'offers', 'notifications'].includes(req.body?.alias)
+      ? req.body.alias
+      : 'support';
+
+    if (!toEmail || !subject || !bodyText) {
+      return res.status(400).json({ success: false, error: 'يرجى إدخال المستلم وعنوان الرسالة والمحتوى.' });
+    }
+
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+
+    // Anti Open Relay Check: verify target belongs to a known store customer, order, subscriber, or ticket (or is the configured admin notification address)
+    const emailSettings = await loadEmailSettingsServer(ctx);
+    const isKnownAdmin = toEmail === sanitizeEmailAddress(emailSettings.adminNotificationEmail);
+    let isKnownCustomer = isKnownAdmin;
+
+    if (!isKnownCustomer) {
+      const subDoc = await getFirestoreDocServer<EmailSubscriberRecord>(
+        'emailSubscribers',
+        buildSubscriberDocId(toEmail),
+        ctx
+      ).catch(() => null);
+      if (subDoc) isKnownCustomer = true;
+    }
+    if (!isKnownCustomer) {
+      const [matchedOrders, matchedUsers, matchedTickets] = await Promise.all([
+        listFirestoreCollectionServer<Order>(
+          'orders',
+          { whereField: 'customerEmail', whereOp: 'EQUAL', whereValue: toEmail, limit: 1 },
+          ctx
+        ).catch(() => []),
+        listFirestoreCollectionServer<any>(
+          'users',
+          { whereField: 'email', whereOp: 'EQUAL', whereValue: toEmail, limit: 1 },
+          ctx
+        ).catch(() => []),
+        listFirestoreCollectionServer<SupportTicket>(
+          'supportTickets',
+          { whereField: 'customerEmail', whereOp: 'EQUAL', whereValue: toEmail, limit: 1 },
+          ctx
+        ).catch(() => [])
+      ]);
+      if (matchedOrders.length > 0 || matchedUsers.length > 0 || matchedTickets.length > 0) {
+        isKnownCustomer = true;
+      }
+    }
+
+    if (!isKnownCustomer) {
+      return res.status(403).json({
+        success: false,
+        error: 'حماية Open Relay: يُسمح بالإرسال اليدوي فقط إلى عملاء المتجر المسجلين أو أصحاب الطلبات والتذاكر والمشتركين.'
+      });
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const rendered = buildManualOrCampaignEmail({
+      language,
+      subject,
+      headline,
+      bodyHtmlOrText: bodyText,
+      customerName: typeof req.body?.recipientName === 'string' ? req.body.recipientName.trim() : undefined,
+      ctaLabel: typeof req.body?.ctaLabel === 'string' ? req.body.ctaLabel.trim() : undefined,
+      ctaUrl: typeof req.body?.ctaUrl === 'string' ? req.body.ctaUrl.trim() : undefined,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+    });
+
+    const outcome = await dispatchEmailWithCenter({
+      idempotencyKey: `manual:${auth.staff.uid}:${toEmail}:${Date.now()}`,
+      templateKey: 'manual_message',
+      category: 'manual',
+      priority: 'normal',
+      alias,
+      toEmail,
+      recipientName: typeof req.body?.recipientName === 'string' ? req.body.recipientName.trim() : undefined,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      language,
+      orderNumber: typeof req.body?.orderNumber === 'string' ? req.body.orderNumber.trim() : undefined,
+      authCtx: ctx
+    });
+
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'send_manual_email',
+        targetId: outcome.logId,
+        details: `To: ${toEmail} | Status: ${outcome.status}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, result: outcome });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.get('/api/email/admin/templates', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const stored = await listFirestoreCollectionServer<EmailTemplateRecord>('emailTemplates', { limit: 100 }, ctx).catch(() => []);
+    const storedMap = new Map(stored.map((t) => [t.templateKey || t.id, t]));
+    const templates = (Object.keys(DEFAULT_EMAIL_TEMPLATES) as EmailTemplateKey[]).map((key) => ({
+      ...DEFAULT_EMAIL_TEMPLATES[key],
+      ...(storedMap.get(key) || {}),
+      id: key,
+      templateKey: key
+    }));
+    return res.status(200).json({ success: true, templates });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.put('/api/email/admin/templates/:templateKey', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const key = req.params.templateKey as EmailTemplateKey;
+    if (!DEFAULT_EMAIL_TEMPLATES[key]) {
+      return res.status(404).json({ success: false, error: 'القالب المطلوب غير موجود.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const existing = await loadEmailTemplateServer(key, ctx);
+    const body = req.body || {};
+
+    const updated: EmailTemplateRecord = {
+      ...DEFAULT_EMAIL_TEMPLATES[key],
+      ...existing,
+      id: key,
+      templateKey: key,
+      senderAlias: ['orders', 'support', 'welcome', 'offers', 'notifications'].includes(body.senderAlias)
+        ? body.senderAlias
+        : existing.senderAlias,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+      subjectAr: typeof body.subjectAr === 'string' ? sanitizeHeaderText(body.subjectAr, 240) : existing.subjectAr,
+      subjectEn: typeof body.subjectEn === 'string' ? sanitizeHeaderText(body.subjectEn, 240) : existing.subjectEn,
+      headlineAr: typeof body.headlineAr === 'string' ? sanitizeHeaderText(body.headlineAr, 240) : existing.headlineAr,
+      headlineEn: typeof body.headlineEn === 'string' ? sanitizeHeaderText(body.headlineEn, 240) : existing.headlineEn,
+      bodyAr: typeof body.bodyAr === 'string' ? body.bodyAr.trim().slice(0, 6000) : existing.bodyAr,
+      bodyEn: typeof body.bodyEn === 'string' ? body.bodyEn.trim().slice(0, 6000) : existing.bodyEn,
+      ctaLabelAr: typeof body.ctaLabelAr === 'string' ? sanitizeHeaderText(body.ctaLabelAr, 80) : existing.ctaLabelAr,
+      ctaLabelEn: typeof body.ctaLabelEn === 'string' ? sanitizeHeaderText(body.ctaLabelEn, 80) : existing.ctaLabelEn,
+      updatedByUid: auth.staff.uid,
+      updatedAt: new Date().toISOString()
+    };
+
+    await setFirestoreDocServer('emailTemplates', key, updated, ctx);
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'update_email_template',
+        targetId: key,
+        details: `Enabled: ${updated.enabled}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, template: updated });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/templates/:templateKey/reset', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const key = req.params.templateKey as EmailTemplateKey;
+    if (!DEFAULT_EMAIL_TEMPLATES[key]) {
+      return res.status(404).json({ success: false, error: 'القالب المطلوب غير موجود.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const restored: EmailTemplateRecord = {
+      ...DEFAULT_EMAIL_TEMPLATES[key],
+      updatedByUid: auth.staff.uid,
+      updatedAt: new Date().toISOString()
+    };
+    await setFirestoreDocServer('emailTemplates', key, restored, ctx);
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'reset_email_template',
+        targetId: key
+      },
+      ctx
+    );
+    return res.status(200).json({ success: true, template: restored });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.get('/api/email/admin/settings', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const settings = await loadEmailSettingsServer(ctx);
+    const envSummary = resolveRuntimeEnvSummary();
+    return res.status(200).json({ success: true, settings, envSummary });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.put('/api/email/admin/settings', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const current = await loadEmailSettingsServer(ctx);
+    const envSummary = resolveRuntimeEnvSummary();
+    const body = req.body || {};
+
+    const requestedMode = body.mode === 'live' ? 'live' : 'mock';
+    if (requestedMode === 'live' && !envSummary.envEnabled) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن تفعيل الوضع الحي (Live) قبل ضبط متغير البيئة EMAIL_ENABLED=true على الخادم وإكمال التحقق من النطاق.'
+      });
+    }
+
+    const updated: EmailSettings = {
+      ...current,
+      id: 'general',
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+      mode: requestedMode,
+      replyTo: sanitizeEmailAddress(body.replyTo) || current.replyTo,
+      adminNotificationEmail: sanitizeEmailAddress(body.adminNotificationEmail) || current.adminNotificationEmail,
+      senderDisplayName:
+        typeof body.senderDisplayName === 'string' && body.senderDisplayName.trim()
+          ? sanitizeHeaderText(body.senderDisplayName, 80)
+          : current.senderDisplayName,
+      senderAddresses: {
+        orders: typeof body.senderAddresses?.orders === 'string' ? sanitizeHeaderText(body.senderAddresses.orders, 160) : current.senderAddresses.orders,
+        support: typeof body.senderAddresses?.support === 'string' ? sanitizeHeaderText(body.senderAddresses.support, 160) : current.senderAddresses.support,
+        welcome: typeof body.senderAddresses?.welcome === 'string' ? sanitizeHeaderText(body.senderAddresses.welcome, 160) : current.senderAddresses.welcome,
+        offers: typeof body.senderAddresses?.offers === 'string' ? sanitizeHeaderText(body.senderAddresses.offers, 160) : current.senderAddresses.offers,
+        notifications: typeof body.senderAddresses?.notifications === 'string' ? sanitizeHeaderText(body.senderAddresses.notifications, 160) : current.senderAddresses.notifications
+      },
+      adminNotifications: {
+        newOrder: typeof body.adminNotifications?.newOrder === 'boolean' ? body.adminNotifications.newOrder : current.adminNotifications.newOrder,
+        orderCancelled: typeof body.adminNotifications?.orderCancelled === 'boolean' ? body.adminNotifications.orderCancelled : current.adminNotifications.orderCancelled,
+        lowStock: typeof body.adminNotifications?.lowStock === 'boolean' ? body.adminNotifications.lowStock : current.adminNotifications.lowStock,
+        outOfStock: typeof body.adminNotifications?.outOfStock === 'boolean' ? body.adminNotifications.outOfStock : current.adminNotifications.outOfStock,
+        newReviewPending: typeof body.adminNotifications?.newReviewPending === 'boolean' ? body.adminNotifications.newReviewPending : current.adminNotifications.newReviewPending,
+        newSupportTicket: typeof body.adminNotifications?.newSupportTicket === 'boolean' ? body.adminNotifications.newSupportTicket : current.adminNotifications.newSupportTicket,
+        emailSystemIssue: typeof body.adminNotifications?.emailSystemIssue === 'boolean' ? body.adminNotifications.emailSystemIssue : current.adminNotifications.emailSystemIssue,
+        bounceRateSpike: typeof body.adminNotifications?.bounceRateSpike === 'boolean' ? body.adminNotifications.bounceRateSpike : current.adminNotifications.bounceRateSpike
+      },
+      lowStockThreshold:
+        typeof body.lowStockThreshold === 'number' && body.lowStockThreshold >= 0 && body.lowStockThreshold <= 100
+          ? Math.round(body.lowStockThreshold)
+          : current.lowStockThreshold,
+      dailyLimit:
+        typeof body.dailyLimit === 'number' && body.dailyLimit >= 10 && body.dailyLimit <= 100000
+          ? Math.round(body.dailyLimit)
+          : current.dailyLimit,
+      monthlyLimit:
+        typeof body.monthlyLimit === 'number' && body.monthlyLimit >= 50 && body.monthlyLimit <= 1000000
+          ? Math.round(body.monthlyLimit)
+          : current.monthlyLimit,
+      reservedCriticalQuota:
+        typeof body.reservedCriticalQuota === 'number' && body.reservedCriticalQuota >= 0 && body.reservedCriticalQuota <= 1000
+          ? Math.round(body.reservedCriticalQuota)
+          : current.reservedCriticalQuota,
+      bounceAlertThresholdPercent:
+        typeof body.bounceAlertThresholdPercent === 'number' && body.bounceAlertThresholdPercent >= 1 && body.bounceAlertThresholdPercent <= 50
+          ? Math.round(body.bounceAlertThresholdPercent)
+          : current.bounceAlertThresholdPercent,
+      updatedByUid: auth.staff.uid,
+      updatedAt: new Date().toISOString()
+    };
+
+    await setFirestoreDocServer('emailSettings', 'general', updated, ctx);
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'update_email_settings',
+        targetId: 'general',
+        details: `Mode: ${updated.mode}, Enabled: ${updated.enabled}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, settings: updated });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/test-connection', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const envSummary = resolveRuntimeEnvSummary();
+    if (!envSummary.hasApiKey) {
+      return res.status(200).json({
+        success: false,
+        connected: false,
+        hasApiKey: false,
+        hasWebhookSecret: envSummary.hasWebhookSecret,
+        envEnabled: envSummary.envEnabled,
+        domains: [],
+        message: 'مفتاح RESEND_API_KEY غير مضاف بعد في متغيرات البيئة الآمنة للخادم.'
+      });
+    }
+
+    const transport = createOfficialResendTransport();
+    const domainsRes = transport?.listDomains ? await transport.listDomains() : { domains: [], error: 'SDK error' };
+    return res.status(200).json({
+      success: !domainsRes.error,
+      connected: !domainsRes.error,
+      hasApiKey: true,
+      hasWebhookSecret: envSummary.hasWebhookSecret,
+      envEnabled: envSummary.envEnabled,
+      domains: domainsRes.domains,
+      message: domainsRes.error
+        ? redactSensitiveError(domainsRes.error)
+        : `تم الاتصال بنجاح بحساب Resend (${domainsRes.domains.length} نطاق مسجل).`
+    });
+  } catch (error: any) {
+    return res.status(200).json({
+      success: false,
+      connected: false,
+      message: redactSensitiveError(error?.message || 'فشل اختبار الاتصال مع Resend.')
+    });
+  }
+});
+
+app.get('/api/email/admin/domains', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  const envSummary = resolveRuntimeEnvSummary();
+  if (!envSummary.hasApiKey) {
+    return res.status(200).json({ success: true, configured: false, domains: [] });
+  }
+  const transport = createOfficialResendTransport();
+  const outcome = transport?.listDomains ? await transport.listDomains() : { domains: [] };
+  return res.status(200).json({
+    success: !outcome.error,
+    configured: true,
+    domains: outcome.domains,
+    error: outcome.error ? redactSensitiveError(outcome.error) : undefined
+  });
+});
+
+app.get('/api/email/admin/inbound', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const inbound = await listFirestoreCollectionServer<EmailInboundRecord>(
+      'emailInbound',
+      { limit: 150, orderByField: 'receivedAt', orderDirection: 'DESCENDING' },
+      ctx
+    ).catch(() => []);
+    return res.status(200).json({ success: true, inbound });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.patch('/api/email/admin/inbound/:inboundId', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const inboundId = req.params.inboundId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(inboundId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الرسالة الواردة غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const updates: Record<string, any> = { updatedAt: new Date().toISOString() };
+    if (typeof req.body?.isRead === 'boolean') updates.isRead = req.body.isRead;
+    if (typeof req.body?.isArchived === 'boolean') updates.isArchived = req.body.isArchived;
+
+    await patchFirestoreDocServer('emailInbound', inboundId, updates, ctx);
+    return res.status(200).json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/inbound/:inboundId/reply', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const inboundId = req.params.inboundId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(inboundId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الرسالة غير صالح.' });
+    }
+    const replyText = typeof req.body?.replyText === 'string' ? req.body.replyText.trim().slice(0, 10000) : '';
+    if (replyText.length < 2) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة نص الرد أولاً.' });
+    }
+
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const inbound = await getFirestoreDocServer<EmailInboundRecord>('emailInbound', inboundId, ctx);
+    if (!inbound) {
+      return res.status(404).json({ success: false, error: 'الرسالة الواردة غير موجودة.' });
+    }
+
+    const toEmail = sanitizeEmailAddress(inbound.replyTo || inbound.fromEmail);
+    if (!toEmail) {
+      return res.status(400).json({ success: false, error: 'عنوان المرسل غير صالح للرد.' });
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const subject = sanitizeHeaderText(
+      inbound.subject.startsWith('Re:') ? inbound.subject : `Re: ${inbound.subject}`,
+      220
+    );
+    const rendered = buildManualOrCampaignEmail({
+      language: 'ar',
+      subject,
+      headline: 'رد فريق خدمة عملاء Flora Faten',
+      bodyHtmlOrText: replyText,
+      customerName: inbound.fromName,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+    });
+
+    const outcome = await dispatchEmailWithCenter({
+      idempotencyKey: `inbound-reply:${inboundId}:${Date.now()}`,
+      templateKey: 'support_ticket_reply',
+      category: 'support',
+      priority: 'high',
+      alias: 'support',
+      toEmail,
+      recipientName: inbound.fromName,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      language: 'ar',
+      ticketId: inbound.linkedTicketId,
+      authCtx: ctx
+    });
+
+    const nowIso = new Date().toISOString();
+    await patchFirestoreDocServer(
+      'emailInbound',
+      inboundId,
+      { isRead: true, lastRepliedAt: nowIso, updatedAt: nowIso },
+      ctx
+    ).catch(() => false);
+
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'reply_inbound_email',
+        targetId: inboundId,
+        details: `To: ${toEmail}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, result: outcome });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/inbound/:inboundId/link-ticket', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const inboundId = req.params.inboundId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(inboundId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الرسالة غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const inbound = await getFirestoreDocServer<EmailInboundRecord>('emailInbound', inboundId, ctx);
+    if (!inbound) {
+      return res.status(404).json({ success: false, error: 'الرسالة الواردة غير موجودة.' });
+    }
+
+    let ticketId = typeof req.body?.ticketId === 'string' ? req.body.ticketId.trim() : '';
+    let createdTicket: SupportTicket | null = null;
+    const nowIso = new Date().toISOString();
+
+    if (!ticketId) {
+      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+      const nowDate = new Date();
+      const yyyyMM = `${nowDate.getFullYear()}${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+      ticketId = `tkt_${Date.now()}_${randomSuffix}`;
+      createdTicket = {
+        id: ticketId,
+        ticketNumber: `TKT-${yyyyMM}-${randomSuffix}`,
+        userId: null,
+        customerName: inbound.fromName || inbound.fromEmail.split('@')[0] || 'عميل بريد',
+        customerEmail: inbound.fromEmail,
+        customerPhone: 'غير مرفق بالبريد',
+        issueType: 'other',
+        subject: inbound.subject || 'رسالة واردة عبر البريد الإلكتروني',
+        description: inbound.textBody || stripHtmlToText(inbound.htmlSanitized),
+        status: 'new',
+        messages: [],
+        emailNotificationStatus: 'sent',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      await createSupportTicketInFirestore(createdTicket, auth.token);
+    }
+
+    await patchFirestoreDocServer(
+      'emailInbound',
+      inboundId,
+      { linkedTicketId: ticketId, isRead: true, updatedAt: nowIso },
+      ctx
+    );
+
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'link_inbound_to_ticket',
+        targetId: inboundId,
+        details: `Ticket: ${ticketId}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, ticketId, createdTicket });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.get('/api/email/admin/subscribers', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const subscribers = await listFirestoreCollectionServer<EmailSubscriberRecord>(
+      'emailSubscribers',
+      { limit: 300 },
+      ctx
+    ).catch(() => []);
+    return res.status(200).json({ success: true, subscribers });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.patch('/api/email/admin/subscribers/:subId', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const subId = req.params.subId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(subId)) {
+      return res.status(400).json({ success: false, error: 'معرّف المشترك غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const updates: Record<string, any> = { updatedAt: new Date().toISOString() };
+    if (typeof req.body?.marketingOptIn === 'boolean') updates.marketingOptIn = req.body.marketingOptIn;
+    if (typeof req.body?.unsubscribed === 'boolean') updates.unsubscribed = req.body.unsubscribed;
+    await patchFirestoreDocServer('emailSubscribers', subId, updates, ctx);
+    return res.status(200).json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.get('/api/email/admin/campaigns', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const campaigns = await listFirestoreCollectionServer<EmailCampaignRecord>(
+      'emailCampaigns',
+      { limit: 100, orderByField: 'createdAt', orderDirection: 'DESCENDING' },
+      ctx
+    ).catch(() => []);
+    return res.status(200).json({ success: true, campaigns });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/campaigns', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const body = req.body || {};
+    const title = sanitizeHeaderText(body.title || '', 160);
+    const subjectAr = sanitizeHeaderText(body.subjectAr || title, 220);
+    const subjectEn = sanitizeHeaderText(body.subjectEn || subjectAr, 220);
+    const headlineAr = sanitizeHeaderText(body.headlineAr || subjectAr, 220);
+    const headlineEn = sanitizeHeaderText(body.headlineEn || subjectEn, 220);
+    const bodyAr = typeof body.bodyAr === 'string' ? body.bodyAr.trim().slice(0, 12000) : '';
+    const bodyEn = typeof body.bodyEn === 'string' ? body.bodyEn.trim().slice(0, 12000) : bodyAr;
+
+    if (!title || !subjectAr || !bodyAr) {
+      return res.status(400).json({ success: false, error: 'يرجى إدخال اسم الحملة والعنوان والمحتوى.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const id = `cmp_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+    const campaign: EmailCampaignRecord = {
+      id,
+      title,
+      subjectAr,
+      subjectEn,
+      headlineAr,
+      headlineEn,
+      bodyAr,
+      bodyEn,
+      ctaLabelAr: typeof body.ctaLabelAr === 'string' ? sanitizeHeaderText(body.ctaLabelAr, 80) : 'تصفح العروض الآن',
+      ctaUrl: typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 300) : FLORA_OFFICIAL_SITE,
+      language: body.language === 'en' ? 'en' : 'ar',
+      targetSegment: ['all_opted_in', 'past_buyers', 'new_subscribers'].includes(body.targetSegment)
+        ? body.targetSegment
+        : 'all_opted_in',
+      status: 'draft',
+      createdByUid: auth.staff.uid,
+      stats: { totalTargets: 0, sent: 0, failed: 0, skippedSuppressed: 0 },
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    await setFirestoreDocServer('emailCampaigns', id, campaign, ctx);
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'create_email_campaign',
+        targetId: id,
+        details: title
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, campaign });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/campaigns/:campaignId/approve', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const campaignId = req.params.campaignId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(campaignId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الحملة غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const campaign = await getFirestoreDocServer<EmailCampaignRecord>('emailCampaigns', campaignId, ctx);
+    if (!campaign) {
+      return res.status(404).json({ success: false, error: 'الحملة غير موجودة.' });
+    }
+    if (campaign.status === 'completed' || campaign.status === 'sending') {
+      return res.status(400).json({ success: false, error: 'تم إرسال هذه الحملة مسبقاً.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: EmailCampaignRecord = {
+      ...campaign,
+      status: 'approved',
+      approvedByUid: auth.staff.uid,
+      approvedByEmail: auth.staff.email,
+      approvedAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    await setFirestoreDocServer('emailCampaigns', campaignId, updated, ctx);
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'approve_email_campaign',
+        targetId: campaignId,
+        details: campaign.title
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, campaign: updated });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/email/admin/campaigns/:campaignId/send', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    if (req.body?.confirmed !== true) {
+      return res.status(400).json({ success: false, error: 'يجب تأكيد إرسال الحملة صراحةً.' });
+    }
+    const campaignId = req.params.campaignId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(campaignId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الحملة غير صالح.' });
+    }
+    const ctx: ServerAuthContext = { userIdToken: auth.token };
+    const campaign = await getFirestoreDocServer<EmailCampaignRecord>('emailCampaigns', campaignId, ctx);
+    if (!campaign) {
+      return res.status(404).json({ success: false, error: 'الحملة غير موجودة.' });
+    }
+    if (!campaign.approvedByUid || (campaign.status !== 'approved' && campaign.status !== 'scheduled')) {
+      return res.status(400).json({ success: false, error: 'يجب اعتماد الحملة إدارياً أولاً قبل إطلاق الإرسال.' });
+    }
+
+    const settings = await loadPublicStoreSettingsFast();
+    const completed = await executeMarketingCampaign({
+      campaign,
+      settings,
+      siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+      authCtx: ctx
+    });
+
+    await writeEmailAuditLog(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        action: 'send_email_campaign',
+        targetId: campaignId,
+        details: `Sent: ${completed.stats.sent}, Skipped: ${completed.stats.skippedSuppressed}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, campaign: completed });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+// 6. Queue Processor Endpoint (Cron Secret OR Staff Auth)
+app.post('/api/email/queue/process', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const headerSecret = String(req.headers['x-cron-secret'] || '').trim();
+    const bearer = extractBearerToken(req);
+
+    let authCtx: ServerAuthContext | undefined;
+    if (cronSecret && (headerSecret === cronSecret || bearer === cronSecret)) {
+      // Valid cron secret (requires service account in runtime)
+    } else {
+      const auth = await requireStaffAuth(req, res);
+      if (!auth) return;
+      authCtx = { userIdToken: auth.token };
+    }
+
+    const result = await processEmailQueueBatch({ authCtx });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
   }
 });
 

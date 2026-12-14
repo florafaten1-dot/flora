@@ -12,6 +12,7 @@ import {
 import { useStore } from '../../context/StoreContext';
 import { ProductCard } from './ProductCard';
 import { PackageCard } from '../packages/PackageCard';
+import { FloraLoadingScreen } from '../common/FloraLoadingScreen';
 import { Product, GiftPackage, SortOptionId, FilterGroupId } from '../../types';
 import { filterAndSortProducts, filterAndSortPackages } from '../../lib/catalogFilters';
 
@@ -42,7 +43,12 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
     filterSettings,
     orders,
     reviews,
-    language
+    language,
+    loadingData,
+    packagesLoading,
+    loadingPhase,
+    connectionError,
+    retryStoreConnection
   } = useStore();
 
   const isEn = language === 'en';
@@ -507,7 +513,19 @@ export const ProductsCatalogView: React.FC<ProductsCatalogViewProps> = ({
       </div>
 
       {/* Results Grids */}
-      {totalResultsCount === 0 ? (
+      {loadingData ||
+      Boolean(connectionError) ||
+      (viewMode === 'packages' && packagesLoading && displayedPackages.length === 0) ? (
+        <FloraLoadingScreen
+          variant="inline"
+          isLoading={true}
+          phase={loadingData ? loadingPhase : 'loading_store'}
+          language={language}
+          errorMessage={connectionError}
+          onRetry={retryStoreConnection}
+          testId="catalog-loading-screen"
+        />
+      ) : totalResultsCount === 0 ? (
         <div className="bg-white rounded-3xl border border-[#F8DDE6] p-10 sm:p-14 text-center text-gray-500 space-y-4 max-w-lg mx-auto shadow-xs">
           <div className="w-14 h-14 rounded-full bg-[#FFF0F4] text-[#AD647D] flex items-center justify-center mx-auto">
             <Flower2 className="w-7 h-7" />

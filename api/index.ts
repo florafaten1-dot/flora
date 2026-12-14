@@ -32,19 +32,32 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     complete?: boolean;
   };
 
-  mutableReq.url = normalizeVercelApiRequestUrl(mutableReq.url || '/');
+  const normalizedUrl = normalizeVercelApiRequestUrl(mutableReq.url || '/');
+  mutableReq.url = normalizedUrl;
+  const isWebhookRoute = normalizedUrl.split('?')[0] === '/api/email/webhook';
 
   // Guard Express body-parser against hanging or crashing if Vercel runtime pre-parsed req.body
   try {
     const preParsedBody = mutableReq.body;
     if (preParsedBody !== undefined) {
-      const contentType = String(mutableReq.headers['content-type'] || '').toLowerCase();
-      if (contentType.includes('application/json') && (typeof preParsedBody === 'string' || Buffer.isBuffer(preParsedBody))) {
-        const rawStr = Buffer.isBuffer(preParsedBody) ? preParsedBody.toString('utf8') : preParsedBody;
-        mutableReq.body = rawStr.trim() ? JSON.parse(rawStr) : {};
-      }
-      if ((mutableReq.readableEnded || mutableReq.complete) && !mutableReq._body) {
-        mutableReq._body = true;
+      if (isWebhookRoute) {
+        if (typeof preParsedBody === 'string') {
+          mutableReq.body = Buffer.from(preParsedBody, 'utf8');
+        } else if (!Buffer.isBuffer(preParsedBody)) {
+          mutableReq.body = Buffer.from(JSON.stringify(preParsedBody), 'utf8');
+        }
+        if ((mutableReq.readableEnded || mutableReq.complete) && !mutableReq._body) {
+          mutableReq._body = true;
+        }
+      } else {
+        const contentType = String(mutableReq.headers['content-type'] || '').toLowerCase();
+        if (contentType.includes('application/json') && (typeof preParsedBody === 'string' || Buffer.isBuffer(preParsedBody))) {
+          const rawStr = Buffer.isBuffer(preParsedBody) ? preParsedBody.toString('utf8') : preParsedBody;
+          mutableReq.body = rawStr.trim() ? JSON.parse(rawStr) : {};
+        }
+        if ((mutableReq.readableEnded || mutableReq.complete) && !mutableReq._body) {
+          mutableReq._body = true;
+        }
       }
     }
   } catch (bodyErr: any) {

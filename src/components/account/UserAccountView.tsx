@@ -79,6 +79,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editName, setEditName] = useState(userProfile?.displayName || '');
   const [editPhone, setEditPhone] = useState(userProfile?.phone || '');
+  const [editMarketingOptIn, setEditMarketingOptIn] = useState(Boolean((userProfile as any)?.marketingOptIn));
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Subtab for logged in user: 'orders' | 'affiliate' | 'profile'
@@ -196,11 +197,27 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     try {
       await updateUserProfile({
         displayName: editName.trim(),
-        phone: editPhone.trim()
-      });
+        phone: editPhone.trim(),
+        marketingOptIn: editMarketingOptIn
+      } as any);
+      if (currentUser) {
+        const idToken = await currentUser.getIdToken().catch(() => null);
+        if (idToken) {
+          await fetch('/api/email/preferences', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({
+              marketingOptIn: editMarketingOptIn,
+              email: currentUser.email,
+              language: 'ar'
+            })
+          }).catch(() => {});
+        }
+      }
       setIsEditingProfile(false);
+      setAuthSuccess('تم حفظ تعديلات الملف الشخصي وتفضيلات البريد بنجاح!');
     } catch (e: any) {
-      alert('حدث خطأ أثناء حفظ الملف الشخصي');
+      setAuthError('حدث خطأ أثناء حفظ الملف الشخصي');
     } finally {
       setSavingProfile(false);
     }
@@ -353,6 +370,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   setActiveSubTab('profile');
                   setEditName(userProfile?.displayName || currentUser.displayName || '');
                   setEditPhone(userProfile?.phone || '');
+                  setEditMarketingOptIn(Boolean((userProfile as any)?.marketingOptIn));
                 }}
                 className={`py-2 px-4 rounded-xl transition flex items-center gap-1.5 ${
                   activeSubTab === 'profile'
@@ -470,6 +488,18 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                       className="w-full bg-white border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
                     />
                   </div>
+
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white border border-[#F8DDE6] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editMarketingOptIn}
+                      onChange={(e) => setEditMarketingOptIn(e.target.checked)}
+                      className="rounded text-[#AD647D]"
+                    />
+                    <span className="text-[11px] text-[#4A2030] font-semibold">
+                      أرغب باستلام العروض الحصرية وتنبيهات الباقات الجديدة من Flora Faten عبر البريد الإلكتروني
+                    </span>
+                  </label>
 
                   <div className="pt-2">
                     <button

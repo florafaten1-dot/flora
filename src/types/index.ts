@@ -527,6 +527,7 @@ export interface UserProfile {
   defaultAddress?: string;
   district?: string;
   photoURL?: string;
+  marketingOptIn?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
@@ -598,3 +599,292 @@ export interface CartItem {
   originalUnitPrice?: number;
   totalPrice: number;
 }
+
+// ==========================================
+// Flora Faten Email Center Types (Resend)
+// ==========================================
+export type EmailAliasKey = 'orders' | 'support' | 'welcome' | 'offers' | 'notifications';
+
+export type EmailTemplateKey =
+  | 'welcome'
+  | 'order_confirmation'
+  | 'order_accepted'
+  | 'order_processing'
+  | 'order_out_for_delivery'
+  | 'order_completed'
+  | 'order_cancelled'
+  | 'order_status_updated'
+  | 'review_reminder'
+  | 'support_ticket_received'
+  | 'support_ticket_reply'
+  | 'back_in_stock'
+  | 'marketing_offer'
+  | 'admin_new_order'
+  | 'admin_order_cancelled'
+  | 'admin_low_stock'
+  | 'admin_out_of_stock'
+  | 'admin_new_review'
+  | 'admin_new_ticket'
+  | 'admin_email_system_issue'
+  | 'admin_bounce_spike';
+
+export type EmailDeliveryStatus =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'delivery_delayed'
+  | 'bounced'
+  | 'complained'
+  | 'failed';
+
+export type EmailPriority = 'high' | 'normal' | 'low';
+
+export type EmailOperationMode = 'mock' | 'test' | 'live';
+
+export interface EmailAdminNotificationToggles {
+  newOrder: boolean;
+  orderCancelled: boolean;
+  lowStock: boolean;
+  outOfStock: boolean;
+  newReviewPending: boolean;
+  newSupportTicket: boolean;
+  emailSystemIssue: boolean;
+  bounceRateSpike: boolean;
+}
+
+export interface EmailSenderAddresses {
+  orders: string;
+  support: string;
+  welcome: string;
+  offers: string;
+  notifications: string;
+}
+
+export interface EmailSettings {
+  id: string;
+  enabled: boolean;
+  mode: EmailOperationMode;
+  replyTo: string;
+  adminNotificationEmail: string;
+  senderDisplayName: string;
+  senderAddresses: EmailSenderAddresses;
+  adminNotifications: EmailAdminNotificationToggles;
+  lowStockThreshold: number;
+  dailyLimit: number;
+  monthlyLimit: number;
+  reservedCriticalQuota: number;
+  bounceAlertThresholdPercent: number;
+  updatedAt: string;
+  updatedBy?: string;
+  updatedByUid?: string;
+}
+
+export interface EmailTemplateRecord {
+  id: EmailTemplateKey;
+  templateKey: EmailTemplateKey;
+  audience: 'customer' | 'admin';
+  nameAr: string;
+  nameEn: string;
+  descriptionAr: string;
+  senderAlias: EmailAliasKey;
+  enabled: boolean;
+  subjectAr: string;
+  subjectEn: string;
+  headlineAr: string;
+  headlineEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  ctaLabelAr?: string;
+  ctaLabelEn?: string;
+  placeholders: string[];
+  isCustomized?: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  updatedByUid?: string;
+}
+
+export interface EmailLogRecord {
+  id: string;
+  idempotencyKey: string;
+  resendEmailId?: string;
+  provider: 'resend' | 'mock' | 'none';
+  templateKey: EmailTemplateKey | 'manual_message';
+  category: 'transactional' | 'support' | 'admin_alert' | 'marketing' | 'manual';
+  priority: EmailPriority;
+  toEmail: string;
+  recipientName?: string;
+  fromEmail: string;
+  replyTo?: string;
+  subject: string;
+  language: 'ar' | 'en';
+  status: EmailDeliveryStatus;
+  orderId?: string;
+  orderNumber?: string;
+  ticketId?: string;
+  campaignId?: string;
+  bounceType?: 'hard' | 'soft' | null;
+  errorMessage?: string;
+  attempts: number;
+  processedEventIds?: string[];
+  lastEventAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailQueueRecord {
+  id: string;
+  idempotencyKey: string;
+  templateKey: EmailTemplateKey | 'manual_message';
+  category: 'transactional' | 'support' | 'admin_alert' | 'marketing' | 'manual';
+  priority: EmailPriority;
+  toEmail: string;
+  fromEmail?: string;
+  replyTo?: string;
+  subject: string;
+  html: string;
+  text: string;
+  language: 'ar' | 'en';
+  orderId?: string;
+  orderNumber?: string;
+  ticketId?: string;
+  campaignId?: string;
+  status: 'pending' | 'processing' | 'completed' | 'dead_letter';
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailInboundRecord {
+  id: string;
+  resendEmailId: string;
+  fromEmail: string;
+  fromName?: string;
+  toAddresses: string[];
+  replyTo?: string;
+  subject: string;
+  textBody: string;
+  htmlSanitized: string;
+  attachmentsMeta?: Array<{ filename: string; contentType: string; size?: number }>;
+  isRead: boolean;
+  isArchived: boolean;
+  linkedTicketId?: string;
+  linkedTicketNumber?: string;
+  replies?: Array<{
+    id: string;
+    staffUid: string;
+    staffName: string;
+    message: string;
+    resendEmailId?: string;
+    sentAt: string;
+  }>;
+  lastRepliedAt?: string;
+  receivedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailSubscriberRecord {
+  id: string;
+  email: string;
+  userId?: string | null;
+  name?: string;
+  language?: 'ar' | 'en';
+  marketingOptIn: boolean;
+  marketingOptInAt?: string;
+  unsubscribed: boolean;
+  unsubscribedAt?: string;
+  stockAlertProductIds?: string[];
+  suppressedReason?: 'hard_bounce' | 'complained' | null;
+  suppressedAt?: string;
+  hasCompletedOrder?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailCampaignRecord {
+  id: string;
+  title: string;
+  subjectAr: string;
+  subjectEn: string;
+  headlineAr: string;
+  headlineEn: string;
+  bodyAr: string;
+  bodyEn: string;
+  ctaLabelAr?: string;
+  ctaUrl?: string;
+  targetSegment: 'all_opted_in' | 'past_buyers' | 'new_subscribers';
+  language: 'ar' | 'en';
+  status: 'draft' | 'pending_approval' | 'approved' | 'scheduled' | 'sending' | 'completed' | 'cancelled';
+  approvedByUid?: string;
+  approvedByEmail?: string;
+  approvedAt?: string;
+  scheduledFor?: string;
+  sentAt?: string;
+  stats: {
+    totalTargets: number;
+    sent: number;
+    failed: number;
+    skippedSuppressed: number;
+  };
+  createdByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailAuditLogRecord {
+  id: string;
+  actorUid: string;
+  actorEmail?: string;
+  action:
+    | 'settings_updated'
+    | 'update_email_settings'
+    | 'template_updated'
+    | 'update_email_template'
+    | 'template_reset'
+    | 'reset_email_template'
+    | 'manual_send'
+    | 'send_manual_email'
+    | 'campaign_created'
+    | 'create_email_campaign'
+    | 'campaign_approved'
+    | 'approve_email_campaign'
+    | 'campaign_sent'
+    | 'send_email_campaign'
+    | 'retry_triggered'
+    | 'retry_email_log'
+    | 'queue_processed'
+    | 'inbound_updated'
+    | 'inbound_replied'
+    | 'reply_inbound_email'
+    | 'inbound_linked_ticket'
+    | 'link_inbound_to_ticket'
+    | 'subscriber_updated'
+    | 'test_connection';
+  targetId?: string;
+  summary?: string;
+  details?: string;
+  createdAt: string;
+}
+
+export interface EmailOverviewStats {
+  total: number;
+  sent: number;
+  delivered: number;
+  delayed: number;
+  bounced: number;
+  complained: number;
+  failed: number;
+  queued: number;
+  todaySent: number;
+  monthSent: number;
+  bounceRatePercent: number;
+  dailyLimit: number;
+  monthlyLimit: number;
+  remainingToday: number;
+  remainingMonth: number;
+  inboundUnread: number;
+}
+

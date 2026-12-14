@@ -232,13 +232,14 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'email', 'displayName', 'phone', 'role', 'status',
           'emailVerified', 'affiliateId', 'wishlist', 'addresses',
-          'defaultAddress', 'district', 'photoURL', 'createdAt', 'updatedAt'
+          'defaultAddress', 'district', 'photoURL', 'marketingOptIn', 'createdAt', 'updatedAt'
         ]) &&
         data.email is string && data.email.size() <= 200 &&
         data.role in ['owner', 'admin', 'employee', 'customer', 'affiliate'] &&
         (!('status' in data) || data.status in ['active', 'suspended']) &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150)) &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('marketingOptIn' in data) || data.marketingOptIn is bool) &&
         (!('wishlist' in data) || (data.wishlist is list && data.wishlist.size() <= 200));
     }
 
@@ -303,6 +304,242 @@ service cloud.firestore {
         data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 150 &&
         data.note is string && data.note.size() >= 1 && data.note.size() <= 3000 &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidEmailSettings(data) {
+      return data.keys().hasAll(['id', 'enabled', 'mode', 'replyTo', 'adminNotificationEmail', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'enabled', 'mode', 'replyTo', 'adminNotificationEmail', 'senderDisplayName',
+          'senderAddresses', 'adminNotifications', 'lowStockThreshold', 'dailyLimit',
+          'monthlyLimit', 'reservedCriticalQuota', 'bounceAlertThresholdPercent',
+          'updatedAt', 'updatedBy', 'updatedByUid'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.enabled is bool &&
+        data.mode in ['mock', 'test', 'live'] &&
+        data.replyTo is string && data.replyTo.size() <= 200 &&
+        data.adminNotificationEmail is string && data.adminNotificationEmail.size() <= 200 &&
+        (!('senderDisplayName' in data) || (data.senderDisplayName is string && data.senderDisplayName.size() <= 120)) &&
+        (!('senderAddresses' in data) || data.senderAddresses is map) &&
+        (!('adminNotifications' in data) || data.adminNotifications is map) &&
+        (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000)) &&
+        (!('dailyLimit' in data) || (data.dailyLimit is number && data.dailyLimit >= 1 && data.dailyLimit <= 1000000)) &&
+        (!('monthlyLimit' in data) || (data.monthlyLimit is number && data.monthlyLimit >= 1 && data.monthlyLimit <= 10000000)) &&
+        (!('reservedCriticalQuota' in data) || (data.reservedCriticalQuota is number && data.reservedCriticalQuota >= 0 && data.reservedCriticalQuota <= 10000)) &&
+        (!('bounceAlertThresholdPercent' in data) || (data.bounceAlertThresholdPercent is number && data.bounceAlertThresholdPercent >= 1 && data.bounceAlertThresholdPercent <= 100)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 150)) &&
+        (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
+    function isValidEmailTemplate(data) {
+      return data.keys().hasAll([
+          'id', 'templateKey', 'audience', 'senderAlias', 'enabled',
+          'subjectAr', 'subjectEn', 'bodyAr', 'bodyEn', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'templateKey', 'audience', 'nameAr', 'nameEn', 'descriptionAr',
+          'senderAlias', 'enabled', 'subjectAr', 'subjectEn', 'headlineAr', 'headlineEn',
+          'bodyAr', 'bodyEn', 'ctaLabelAr', 'ctaLabelEn', 'placeholders', 'isCustomized',
+          'updatedAt', 'updatedBy', 'updatedByUid'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.templateKey is string && isValidId(data.templateKey) &&
+        data.audience in ['customer', 'admin'] &&
+        data.senderAlias in ['orders', 'support', 'welcome', 'offers', 'notifications'] &&
+        data.enabled is bool &&
+        (!('nameAr' in data) || (data.nameAr is string && data.nameAr.size() <= 200)) &&
+        (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 200)) &&
+        (!('descriptionAr' in data) || (data.descriptionAr is string && data.descriptionAr.size() <= 500)) &&
+        data.subjectAr is string && data.subjectAr.size() <= 300 &&
+        data.subjectEn is string && data.subjectEn.size() <= 300 &&
+        (!('headlineAr' in data) || (data.headlineAr is string && data.headlineAr.size() <= 300)) &&
+        (!('headlineEn' in data) || (data.headlineEn is string && data.headlineEn.size() <= 300)) &&
+        data.bodyAr is string && data.bodyAr.size() <= 10000 &&
+        data.bodyEn is string && data.bodyEn.size() <= 10000 &&
+        (!('ctaLabelAr' in data) || (data.ctaLabelAr is string && data.ctaLabelAr.size() <= 120)) &&
+        (!('ctaLabelEn' in data) || (data.ctaLabelEn is string && data.ctaLabelEn.size() <= 120)) &&
+        (!('placeholders' in data) || (data.placeholders is list && data.placeholders.size() <= 30 && (data.placeholders.size() == 0 || data.placeholders[0] is string))) &&
+        (!('isCustomized' in data) || data.isCustomized is bool) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 150)) &&
+        (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
+    function isValidEmailLog(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'provider', 'templateKey', 'category', 'priority',
+          'toEmail', 'fromEmail', 'subject', 'language', 'status', 'attempts', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'resendEmailId', 'provider', 'templateKey', 'category', 'priority',
+          'toEmail', 'recipientName', 'fromEmail', 'replyTo', 'subject', 'language', 'status',
+          'orderId', 'orderNumber', 'ticketId', 'campaignId', 'bounceType', 'errorMessage',
+          'attempts', 'processedEventIds', 'lastEventAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 256 &&
+        (!('resendEmailId' in data) || data.resendEmailId == null || (data.resendEmailId is string && data.resendEmailId.size() <= 160)) &&
+        data.provider in ['resend', 'mock', 'none'] &&
+        data.templateKey is string && data.templateKey.size() <= 80 &&
+        data.category in ['transactional', 'support', 'admin_alert', 'marketing', 'manual'] &&
+        data.priority in ['high', 'normal', 'low'] &&
+        data.toEmail is string && data.toEmail.size() <= 254 &&
+        (!('recipientName' in data) || data.recipientName == null || (data.recipientName is string && data.recipientName.size() <= 160)) &&
+        data.fromEmail is string && data.fromEmail.size() <= 254 &&
+        (!('replyTo' in data) || data.replyTo == null || (data.replyTo is string && data.replyTo.size() <= 254)) &&
+        data.subject is string && data.subject.size() <= 300 &&
+        data.language in ['ar', 'en'] &&
+        data.status in ['queued', 'sent', 'delivered', 'delivery_delayed', 'bounced', 'complained', 'failed'] &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128)) &&
+        (!('orderNumber' in data) || data.orderNumber == null || (data.orderNumber is string && data.orderNumber.size() <= 64)) &&
+        (!('ticketId' in data) || data.ticketId == null || (data.ticketId is string && data.ticketId.size() <= 128)) &&
+        (!('campaignId' in data) || data.campaignId == null || (data.campaignId is string && data.campaignId.size() <= 128)) &&
+        (!('bounceType' in data) || data.bounceType == null || data.bounceType in ['hard', 'soft']) &&
+        (!('errorMessage' in data) || data.errorMessage == null || (data.errorMessage is string && data.errorMessage.size() <= 1000)) &&
+        data.attempts is number && data.attempts >= 0 && data.attempts <= 100 &&
+        (!('processedEventIds' in data) || (data.processedEventIds is list && data.processedEventIds.size() <= 50 && (data.processedEventIds.size() == 0 || data.processedEventIds[0] is string))) &&
+        (!('lastEventAt' in data) || data.lastEventAt == null || (data.lastEventAt is string && data.lastEventAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidEmailQueue(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'templateKey', 'category', 'priority', 'toEmail',
+          'subject', 'html', 'text', 'language', 'status', 'attempts', 'maxAttempts',
+          'nextAttemptAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'templateKey', 'category', 'priority', 'toEmail', 'fromEmail',
+          'replyTo', 'subject', 'html', 'text', 'language', 'orderId', 'orderNumber',
+          'ticketId', 'campaignId', 'status', 'attempts', 'maxAttempts', 'nextAttemptAt',
+          'lastError', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 256 &&
+        data.templateKey is string && data.templateKey.size() <= 80 &&
+        data.category in ['transactional', 'support', 'admin_alert', 'marketing', 'manual'] &&
+        data.priority in ['high', 'normal', 'low'] &&
+        data.toEmail is string && data.toEmail.size() <= 254 &&
+        (!('fromEmail' in data) || (data.fromEmail is string && data.fromEmail.size() <= 254)) &&
+        (!('replyTo' in data) || (data.replyTo is string && data.replyTo.size() <= 254)) &&
+        data.subject is string && data.subject.size() <= 300 &&
+        data.html is string && data.html.size() <= 200000 &&
+        data.text is string && data.text.size() <= 50000 &&
+        data.language in ['ar', 'en'] &&
+        data.status in ['pending', 'processing', 'completed', 'dead_letter'] &&
+        data.attempts is number && data.attempts >= 0 && data.attempts <= 50 &&
+        data.maxAttempts is number && data.maxAttempts >= 1 && data.maxAttempts <= 20 &&
+        data.nextAttemptAt is string && data.nextAttemptAt.size() <= 64 &&
+        (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 1000)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidEmailInbound(data) {
+      return data.keys().hasAll([
+          'id', 'resendEmailId', 'fromEmail', 'toAddresses', 'subject',
+          'textBody', 'htmlSanitized', 'isRead', 'isArchived', 'receivedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'resendEmailId', 'fromEmail', 'fromName', 'toAddresses', 'replyTo',
+          'subject', 'textBody', 'htmlSanitized', 'attachmentsMeta', 'isRead', 'isArchived',
+          'linkedTicketId', 'linkedTicketNumber', 'replies', 'lastRepliedAt',
+          'receivedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.resendEmailId is string && data.resendEmailId.size() >= 1 && data.resendEmailId.size() <= 160 &&
+        data.fromEmail is string && data.fromEmail.size() <= 254 &&
+        (!('fromName' in data) || (data.fromName is string && data.fromName.size() <= 160)) &&
+        data.toAddresses is list && data.toAddresses.size() <= 30 && (data.toAddresses.size() == 0 || data.toAddresses[0] is string) &&
+        (!('replyTo' in data) || (data.replyTo is string && data.replyTo.size() <= 254)) &&
+        data.subject is string && data.subject.size() <= 300 &&
+        data.textBody is string && data.textBody.size() <= 40000 &&
+        data.htmlSanitized is string && data.htmlSanitized.size() <= 100000 &&
+        (!('attachmentsMeta' in data) || (data.attachmentsMeta is list && data.attachmentsMeta.size() <= 20 && (data.attachmentsMeta.size() == 0 || data.attachmentsMeta[0] is map))) &&
+        data.isRead is bool &&
+        data.isArchived is bool &&
+        (!('linkedTicketId' in data) || (data.linkedTicketId is string && data.linkedTicketId.size() <= 128)) &&
+        (!('linkedTicketNumber' in data) || (data.linkedTicketNumber is string && data.linkedTicketNumber.size() <= 64)) &&
+        (!('replies' in data) || (data.replies is list && data.replies.size() <= 50 && (data.replies.size() == 0 || data.replies[0] is map))) &&
+        (!('lastRepliedAt' in data) || (data.lastRepliedAt is string && data.lastRepliedAt.size() <= 64)) &&
+        data.receivedAt is string && data.receivedAt.size() <= 64 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidEmailSubscriber(data) {
+      return data.keys().hasAll(['id', 'email', 'marketingOptIn', 'unsubscribed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'email', 'userId', 'name', 'language', 'marketingOptIn', 'marketingOptInAt',
+          'unsubscribed', 'unsubscribedAt', 'stockAlertProductIds', 'suppressedReason',
+          'suppressedAt', 'hasCompletedOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.email is string && data.email.size() <= 254 &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 160)) &&
+        (!('language' in data) || data.language in ['ar', 'en']) &&
+        data.marketingOptIn is bool &&
+        (!('marketingOptInAt' in data) || data.marketingOptInAt == null || (data.marketingOptInAt is string && data.marketingOptInAt.size() <= 64)) &&
+        data.unsubscribed is bool &&
+        (!('unsubscribedAt' in data) || data.unsubscribedAt == null || (data.unsubscribedAt is string && data.unsubscribedAt.size() <= 64)) &&
+        (!('stockAlertProductIds' in data) || (data.stockAlertProductIds is list && data.stockAlertProductIds.size() <= 100 && (data.stockAlertProductIds.size() == 0 || data.stockAlertProductIds[0] is string))) &&
+        (!('suppressedReason' in data) || data.suppressedReason == null || data.suppressedReason in ['hard_bounce', 'complained']) &&
+        (!('suppressedAt' in data) || data.suppressedAt == null || (data.suppressedAt is string && data.suppressedAt.size() <= 64)) &&
+        (!('hasCompletedOrder' in data) || data.hasCompletedOrder is bool) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidEmailCampaign(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'subjectAr', 'subjectEn', 'headlineAr', 'headlineEn',
+          'bodyAr', 'bodyEn', 'targetSegment', 'language', 'status', 'stats',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'subjectAr', 'subjectEn', 'headlineAr', 'headlineEn',
+          'bodyAr', 'bodyEn', 'ctaLabelAr', 'ctaUrl', 'targetSegment', 'language',
+          'status', 'approvedByUid', 'approvedByEmail', 'approvedAt', 'scheduledFor',
+          'sentAt', 'stats', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.subjectAr is string && data.subjectAr.size() <= 300 &&
+        data.subjectEn is string && data.subjectEn.size() <= 300 &&
+        data.headlineAr is string && data.headlineAr.size() <= 300 &&
+        data.headlineEn is string && data.headlineEn.size() <= 300 &&
+        data.bodyAr is string && data.bodyAr.size() <= 20000 &&
+        data.bodyEn is string && data.bodyEn.size() <= 20000 &&
+        (!('ctaLabelAr' in data) || (data.ctaLabelAr is string && data.ctaLabelAr.size() <= 120)) &&
+        (!('ctaUrl' in data) || (data.ctaUrl is string && data.ctaUrl.size() <= 400)) &&
+        data.targetSegment in ['all_opted_in', 'past_buyers', 'new_subscribers'] &&
+        data.language in ['ar', 'en'] &&
+        data.status in ['draft', 'pending_approval', 'approved', 'scheduled', 'sending', 'completed', 'cancelled'] &&
+        (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128)) &&
+        (!('approvedByEmail' in data) || (data.approvedByEmail is string && data.approvedByEmail.size() <= 254)) &&
+        (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64)) &&
+        (!('scheduledFor' in data) || (data.scheduledFor is string && data.scheduledFor.size() <= 64)) &&
+        (!('sentAt' in data) || (data.sentAt is string && data.sentAt.size() <= 64)) &&
+        data.stats is map &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidEmailAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'action', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'targetId', 'summary', 'details', 'createdAt']) &&
+        data.id is string && isValidId(data.id) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 254)) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+        (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 500)) &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 1000)) &&
         data.createdAt is string && data.createdAt.size() <= 64;
     }
 
@@ -469,7 +706,7 @@ service cloud.firestore {
             request.auth.uid == userId &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'phone', 'addresses', 'defaultAddress',
-              'district', 'photoURL', 'wishlist', 'emailVerified', 'updatedAt'
+              'district', 'photoURL', 'wishlist', 'emailVerified', 'marketingOptIn', 'updatedAt'
             ]) &&
             incoming().role == existing().role &&
             (!('status' in incoming()) || !('status' in existing()) || incoming().status == existing().status)
@@ -582,6 +819,69 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/supportTickets/$(ticketId));
         allow update, delete: if isValidId(ticketId) && isValidId(noteId) && isStaff();
       }
+    }
+
+    // ==========================================
+    // 14. Flora Faten Email Center (Strictly Staff-Only + Immutable Audit Logs)
+    // ==========================================
+    match /emailSettings/{settingId} {
+      allow get: if isValidId(settingId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(settingId) && isStaff() && isValidEmailSettings(incoming()) && incoming().id == settingId;
+      allow delete: if isValidId(settingId) && isStaff();
+    }
+
+    match /emailTemplates/{templateKey} {
+      allow get: if isValidId(templateKey) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(templateKey) && isStaff() && isValidEmailTemplate(incoming()) && incoming().id == templateKey && incoming().templateKey == templateKey;
+      allow delete: if isValidId(templateKey) && isStaff();
+    }
+
+    match /emailLogs/{logId} {
+      allow get: if isValidId(logId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(logId) && isStaff() && isValidEmailLog(incoming()) && incoming().id == logId;
+      allow delete: if isValidId(logId) && isStaff();
+    }
+
+    match /emailQueue/{queueId} {
+      allow get: if isValidId(queueId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(queueId) && isStaff() && isValidEmailQueue(incoming()) && incoming().id == queueId;
+      allow delete: if isValidId(queueId) && isStaff();
+    }
+
+    match /emailInbound/{inboundId} {
+      allow get: if isValidId(inboundId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(inboundId) && isStaff() && isValidEmailInbound(incoming()) && incoming().id == inboundId;
+      allow delete: if isValidId(inboundId) && isStaff();
+    }
+
+    match /emailSubscribers/{subscriberId} {
+      allow get: if isValidId(subscriberId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(subscriberId) && isStaff() && isValidEmailSubscriber(incoming()) && incoming().id == subscriberId;
+      allow delete: if isValidId(subscriberId) && isStaff();
+    }
+
+    match /emailCampaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(campaignId) && isStaff() && isValidEmailCampaign(incoming()) && incoming().id == campaignId;
+      allow delete: if isValidId(campaignId) && isStaff();
+    }
+
+    match /emailAuditLogs/{auditId} {
+      allow get: if isValidId(auditId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(auditId) &&
+        isStaff() &&
+        isValidEmailAuditLog(incoming()) &&
+        incoming().id == auditId &&
+        incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

@@ -2790,6 +2790,541 @@ assert(
   '25.5 Admin Editors, Product & Package Storefront views, StoreContext, server.ts, and serverSupport.ts enforce per-item addons toggles & custom size discounts'
 );
 
+// --- SECTION 26: Flora Faten Branded Loading Screen, Local Logo Asset, CSS Animations & Connection Recovery ---
+console.log('\n--- 26. Flora Faten Branded Loading Screen, Zero White-Flash Splash & Connection Recovery ---');
+
+const floraLogoFilePath = path.resolve(process.cwd(), 'public/flora-faten-logo.jpg');
+const floraLogoBytes = fs.existsSync(floraLogoFilePath) ? fs.readFileSync(floraLogoFilePath) : Buffer.alloc(0);
+const isValidJpegLogo =
+  floraLogoBytes.length > 5000 &&
+  floraLogoBytes[0] === 0xff &&
+  floraLogoBytes[1] === 0xd8 &&
+  floraLogoBytes[2] === 0xff;
+
+assert(
+  isValidJpegLogo,
+  '26.1 Official local Flora Faten logo (/public/flora-faten-logo.jpg) exists as a valid JPEG asset for pre-DB instant rendering'
+);
+
+const floraLoadingScreenContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/common/FloraLoadingScreen.tsx'),
+  'utf-8'
+);
+const indexCssContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/index.css'),
+  'utf-8'
+);
+const latestIndexHtmlContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'index.html'),
+  'utf-8'
+);
+const latestAppTsxContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/App.tsx'),
+  'utf-8'
+);
+const catalogViewContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/products/ProductsCatalogView.tsx'),
+  'utf-8'
+);
+const homeViewContent = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/home/HomeView.tsx'),
+  'utf-8'
+);
+const storeCtxAfterLoading = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/context/StoreContext.tsx'),
+  'utf-8'
+);
+
+assert(
+  floraLoadingScreenContent.includes("'/flora-faten-logo.jpg'") &&
+  floraLoadingScreenContent.includes('flora-loading-ring') &&
+  floraLoadingScreenContent.includes('flora-loading-glow') &&
+  floraLoadingScreenContent.includes('flora-loading-dot') &&
+  floraLoadingScreenContent.includes('لحظات ونفتح لك أبواب الأناقة') &&
+  !floraLoadingScreenContent.includes('جاري الاتصال بقاعدة بيانات Flora Faten السحابية') &&
+  floraLoadingScreenContent.includes('جاري تحميل متجر Flora Faten') &&
+  floraLoadingScreenContent.includes('جاري تحديث البيانات') &&
+  floraLoadingScreenContent.includes('Moments away from opening the doors of elegance') &&
+  floraLoadingScreenContent.includes('Loading Flora Faten store') &&
+  floraLoadingScreenContent.includes('Updating store data') &&
+  floraLoadingScreenContent.includes('إعادة المحاولة') &&
+  floraLoadingScreenContent.includes('transition-opacity duration-300') &&
+  floraLoadingScreenContent.includes('motion-reduce:transition-none') &&
+  !floraLoadingScreenContent.includes('w-full h-full object-cover object-center select-none pointer-events-none animate-spin'),
+  '26.2 FloraLoadingScreen keeps logo stationary, rotates outer pink-gold arrows ring, renders all 3 AR/EN phase texts + animated dots + smooth fade + retry UI'
+);
+
+assert(
+  indexCssContent.includes('@keyframes flora-ring-spin') &&
+  indexCssContent.includes('rotate(360deg)') &&
+  indexCssContent.includes('1.5s linear infinite') &&
+  indexCssContent.includes('@keyframes flora-glow-breathe') &&
+  indexCssContent.includes('@keyframes flora-dot-wave') &&
+  indexCssContent.includes('@media (prefers-reduced-motion: reduce)') &&
+  indexCssContent.includes('.flora-loading-ring'),
+  '26.3 index.css defines 1.5s clockwise CSS animations on compositor-only properties with prefers-reduced-motion support'
+);
+
+assert(
+  latestIndexHtmlContent.includes('rel="preload" as="image" href="/flora-faten-logo.jpg"') &&
+  latestIndexHtmlContent.includes('src="/flora-faten-logo.jpg"') &&
+  latestIndexHtmlContent.includes('flora-pre-ring') &&
+  latestIndexHtmlContent.includes('لحظات ونفتح لك أبواب الأناقة') &&
+  !latestIndexHtmlContent.includes('جاري الاتصال بقاعدة بيانات Flora Faten السحابية') &&
+  latestIndexHtmlContent.includes('@media (prefers-reduced-motion: reduce)'),
+  '26.4 index.html preloads local logo and renders zero-JS pre-React Flora splash inside #root to eliminate white flash'
+);
+
+assert(
+  storeCtxAfterLoading.includes('loadingPhase') &&
+  storeCtxAfterLoading.includes('packagesLoading') &&
+  storeCtxAfterLoading.includes('connectionError') &&
+  storeCtxAfterLoading.includes('retryStoreConnection') &&
+  storeCtxAfterLoading.includes('connectionWatchdog') &&
+  storeCtxAfterLoading.includes("window.addEventListener('online'") &&
+  latestAppTsxContent.includes('<FloraLoadingScreen') &&
+  latestAppTsxContent.includes('testId="flora-main-loading-screen"') &&
+  latestAppTsxContent.includes('testId="admin-flora-loading-screen"') &&
+  catalogViewContent.includes('<FloraLoadingScreen') &&
+  catalogViewContent.includes('testId="catalog-loading-screen"') &&
+  homeViewContent.includes('<FloraLoadingScreen') &&
+  homeViewContent.includes('testId="home-packages-loading-screen"'),
+  '26.5 StoreContext, App, ProductsCatalogView, and HomeView wire bounded watchdog, auto-reconnect, retry recovery, and branded FloraLoadingScreen across all loading views'
+);
+
+// --- SECTION 27: Flora Faten Email Center (Resend SDK, Templates, Security, Webhooks & Campaigns) ---
+console.log('\n--- 27. Flora Faten Email Center (Resend SDK, Templates, Webhooks & Security) ---');
+
+import {
+  buildSubscriberDocId,
+  escapeEmailHtml,
+  sanitizeEmailAddress,
+  sanitizeEmailHtml,
+  sanitizeHeaderText
+} from '../src/lib/emailSanitizer';
+import {
+  buildBackInStockProductEmail,
+  buildManualOrCampaignEmail,
+  buildOrderConfirmationEmail,
+  buildTemplatedEmail,
+  DEFAULT_EMAIL_TEMPLATES,
+  FLORA_OFFICIAL_SITE,
+  FLORA_WHATSAPP_DISPLAY
+} from '../src/lib/emailTemplates';
+import {
+  createUnsubscribeToken,
+  dispatchEmailWithCenter,
+  EmailTransport,
+  executeMarketingCampaign,
+  processResendWebhookEvent,
+  redactSensitiveError,
+  verifyUnsubscribeToken,
+  WebhookVerificationError
+} from '../src/lib/serverEmailService';
+
+// 27.1 Environment & Client Secret Exposure Hygiene
+const envExampleTxt = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf-8');
+const clientSrcFiles = walkFiles(path.resolve(process.cwd(), 'src'));
+const clientSecretViolations: string[] = [];
+for (const file of clientSrcFiles) {
+  const txt = fs.readFileSync(file, 'utf-8');
+  if (/VITE_RESEND_|VITE_EMAIL_UNSUBSCRIBE_SECRET|re_[a-zA-Z0-9]{12,}|whsec_[a-zA-Z0-9+/=]{12,}/.test(txt)) {
+    clientSecretViolations.push(path.relative(process.cwd(), file));
+  }
+}
+const redactedSample = redactSensitiveError('Failed with key re_1234567890abcdef and whsec_supersecretvalue12345');
+assert(
+  envExampleTxt.includes('RESEND_API_KEY') &&
+  envExampleTxt.includes('RESEND_WEBHOOK_SECRET') &&
+  envExampleTxt.includes('EMAIL_ENABLED="false"') &&
+  !envExampleTxt.includes('VITE_RESEND') &&
+  clientSecretViolations.length === 0 &&
+  !redactedSample.includes('re_1234567890abcdef') &&
+  !redactedSample.includes('whsec_supersecretvalue12345'),
+  '27.1 .env.example configures server-only secrets, zero VITE_RESEND or hardcoded secrets exist in src/, and error redactor masks Resend/Svix keys',
+  clientSecretViolations
+);
+
+// 27.2 Sanitizer XSS, CRLF & Email Normalization
+const dirtyInboundHtml = '<p>مرحباً <script>alert(1)</script><iframe src="https://evil.com"></iframe><a href="javascript:alert(2)" onclick="steal()">اضغط</a><img src="https://www.florafaten.store/flora-faten-logo.jpg" onerror="xss()" /></p>';
+const cleanInboundHtml = sanitizeEmailHtml(dirtyInboundHtml);
+const cleanSubject = sanitizeHeaderText("عرض خاص\r\nBcc: attacker@evil.com");
+const subDocIdA = buildSubscriberDocId('User.Test+Vip@Example.COM');
+assert(
+  !cleanInboundHtml.includes('<script') &&
+  !cleanInboundHtml.includes('<iframe') &&
+  !cleanInboundHtml.includes('javascript:') &&
+  !cleanInboundHtml.includes('onclick') &&
+  !cleanInboundHtml.includes('onerror') &&
+  !cleanSubject.includes('\r') &&
+  !cleanSubject.includes('\n') &&
+  sanitizeEmailAddress('invalid@@email') === null &&
+  sanitizeEmailAddress('Client <Test@FloraFaten.store>') === 'test@florafaten.store' &&
+  /^[a-zA-Z0-9_-]+$/.test(subDocIdA),
+  '27.2 Sanitizer strips XSS tags/handlers, blocks CRLF header injection, normalizes email headers, and builds Firestore-valid subscriber IDs'
+);
+
+// 27.3 All 21 Email Templates (13 Customer + 8 Admin) Render Properly with Brand Identity
+const allTemplateKeys = Object.keys(DEFAULT_EMAIL_TEMPLATES) as Array<keyof typeof DEFAULT_EMAIL_TEMPLATES>;
+const customerTplKeys = allTemplateKeys.filter((k) => DEFAULT_EMAIL_TEMPLATES[k].audience === 'customer');
+const adminTplKeys = allTemplateKeys.filter((k) => DEFAULT_EMAIL_TEMPLATES[k].audience === 'admin');
+const allTemplatesRenderValid = allTemplateKeys.every((key) => {
+  const arMail = buildTemplatedEmail({
+    templateKey: key,
+    language: 'ar',
+    customerName: 'فاطمة <script>alert(1)</script>',
+    variables: {
+      customerName: 'فاطمة',
+      orderNumber: 'FF-2026-999',
+      orderTotal: '245',
+      ticketNumber: 'TKT-2026-101',
+      ticketSubject: 'استفسار',
+      productName: 'باقة المخمل',
+      remainingStock: 2
+    }
+  });
+  const enMail = buildTemplatedEmail({
+    templateKey: key,
+    language: 'en',
+    customerName: 'Fatimah',
+    variables: { customerName: 'Fatimah', orderNumber: 'FF-2026-999', orderTotal: '245' }
+  });
+  return (
+    arMail.html.includes('/flora-faten-logo.jpg') &&
+    arMail.html.includes(FLORA_WHATSAPP_DISPLAY) &&
+    arMail.html.includes(FLORA_OFFICIAL_SITE) &&
+    !arMail.html.includes('<script>alert(1)</script>') &&
+    enMail.html.includes('dir="ltr"') &&
+    arMail.text.length > 20
+  );
+});
+assert(
+  customerTplKeys.length === 13 && adminTplKeys.length === 8 && allTemplatesRenderValid,
+  '27.3 All 21 Email Templates (13 customer + 8 admin) render AR/EN branded layout with official logo, WhatsApp 0545672435, and escaped variables'
+);
+
+// 27.4 Rich Order Confirmation Email Verification (Sizes, Capacity, Color, Addons, Discounts, VAT 15%, COD, Tracking)
+const sampleRichOrder: any = {
+  id: 'ord_rich_email_1',
+  orderNumber: 'FF-202612-7788',
+  customerName: 'سارة الحربي',
+  customerPhone: '0551234567',
+  customerEmail: 'sara@example.com',
+  deliveryCity: 'مكة المكرمة',
+  deliveryDistrict: 'حي الشوقية',
+  deliveryAddress: 'شارع الدكتور عبدالقادر كوشك',
+  deliveryDate: '2026-12-20',
+  deliveryTimeSlot: 'مساءً 4-8',
+  items: [
+    {
+      itemType: 'product',
+      productId: 'prod_velvet_1',
+      name: 'باقة الجوري المخملية',
+      image: 'https://www.florafaten.store/flora-faten-logo.jpg',
+      quantity: 2,
+      unitPrice: 120,
+      originalPrice: 160,
+      itemTotal: 240,
+      selectedColor: { id: 'c1', name: 'أحمر ملكي', stock: 5 },
+      selectedSize: { id: 's1', name: 'كبير', capacity: '35 وردة', priceDelta: 0 },
+      selectedAddons: [{ id: 'a1', name: 'شوكولاتة بلجيكية فاخرة', price: 45 }]
+    }
+  ],
+  subtotal: 240,
+  discountAmount: 40,
+  deliveryFee: 20,
+  tax: 28.7,
+  total: 220,
+  status: 'new',
+  paymentMethod: 'cod',
+  paymentStatus: 'unpaid',
+  createdAt: '2026-12-14T12:00:00.000Z'
+};
+const orderEmailAr = buildOrderConfirmationEmail({ order: sampleRichOrder, language: 'ar' });
+const orderEmailEn = buildOrderConfirmationEmail({ order: sampleRichOrder, language: 'en' });
+assert(
+  orderEmailAr.html.includes('FF-202612-7788') &&
+  orderEmailAr.html.includes('سارة الحربي') &&
+  orderEmailAr.html.includes('باقة الجوري المخملية') &&
+  orderEmailAr.html.includes('أحمر ملكي') &&
+  orderEmailAr.html.includes('كبير (35 وردة)') &&
+  orderEmailAr.html.includes('شوكولاتة بلجيكية فاخرة') &&
+  orderEmailAr.html.includes('الدفع عند الاستلام') &&
+  orderEmailAr.html.includes('15%') &&
+  orderEmailAr.html.includes('tab=track&amp;order=FF-202612-7788') &&
+  orderEmailEn.html.includes('Cash on Delivery') &&
+  orderEmailEn.html.includes('35 وردة'),
+  '27.4 Rich Order Confirmation renders items, size+capacity, color, addons, discounts, delivery fee, 15% VAT, COD, and tracking link in AR & EN'
+);
+
+// 27.5 Back-in-Stock & Mock Transport Dispatch Safety (Disabled Default + Mock Send + Failure Queue Fallback)
+const stockEmailRendered = buildBackInStockProductEmail({
+  product: {
+    id: 'prod_velvet_1',
+    name: 'باقة الجوري المخملية',
+    price: 160,
+    salePrice: 120,
+    discountEnabled: true,
+    image: 'https://www.florafaten.store/flora-faten-logo.jpg',
+    images: [],
+    description: '',
+    category: 'roses',
+    stock: 10,
+    featured: true,
+    flowerType: 'natural',
+    sizes: [],
+    addons: [],
+    rating: 5,
+    reviewsCount: 1,
+    createdAt: '',
+    updatedAt: ''
+  }
+});
+
+const prevEmailEnabled = process.env.EMAIL_ENABLED;
+process.env.EMAIL_ENABLED = 'false';
+const disabledDispatchRes = await dispatchEmailWithCenter({
+  idempotencyKey: `test-disabled-${Date.now()}`,
+  templateKey: 'welcome',
+  category: 'transactional',
+  priority: 'normal',
+  alias: 'welcome',
+  toEmail: 'customer@example.com',
+  subject: 'Test',
+  html: '<p>Test</p>',
+  text: 'Test',
+  language: 'ar'
+});
+
+const mockSentPayloads: any[] = [];
+const mockSuccessTransport: EmailTransport = {
+  name: 'mock',
+  sendEmail: async (payload) => {
+    mockSentPayloads.push(payload);
+    return { id: 'mock_resend_id_001' };
+  }
+};
+const mockFailTransport: EmailTransport = {
+  name: 'mock',
+  sendEmail: async () => ({ error: 'Simulated 503 Resend outage with re_secret1234567890' })
+};
+
+const mockSuccessRes = await dispatchEmailWithCenter({
+  idempotencyKey: `test-mock-ok-${Date.now()}`,
+  templateKey: 'back_in_stock',
+  category: 'transactional',
+  priority: 'normal',
+  alias: 'notifications',
+  toEmail: 'customer@example.com',
+  subject: stockEmailRendered.subject,
+  html: stockEmailRendered.html,
+  text: stockEmailRendered.text,
+  language: 'ar',
+  transport: mockSuccessTransport
+});
+
+const mockFailRes = await dispatchEmailWithCenter({
+  idempotencyKey: `test-mock-fail-${Date.now()}`,
+  templateKey: 'order_confirmation',
+  category: 'transactional',
+  priority: 'high',
+  alias: 'orders',
+  toEmail: 'customer@example.com',
+  subject: orderEmailAr.subject,
+  html: orderEmailAr.html,
+  text: orderEmailAr.text,
+  language: 'ar',
+  transport: mockFailTransport
+});
+if (prevEmailEnabled !== undefined) process.env.EMAIL_ENABLED = prevEmailEnabled;
+else delete process.env.EMAIL_ENABLED;
+
+assert(
+  disabledDispatchRes.sent === false &&
+  disabledDispatchRes.provider === 'none' &&
+  mockSuccessRes.sent === true &&
+  mockSuccessRes.messageId === 'mock_resend_id_001' &&
+  mockSentPayloads.length === 1 &&
+  mockFailRes.sent === false &&
+  mockFailRes.queued === true &&
+  !String(mockFailRes.error).includes('re_secret1234567890'),
+  '27.5 Dispatch safely refuses live sends when EMAIL_ENABLED=false, succeeds on Mock transport, queues retries on Resend outage, and masks secrets'
+);
+
+// 27.6 Signed HMAC Unsubscribe Tokens + Tampering Rejection
+const validUnsubToken = createUnsubscribeToken('VIP.Client@Example.com', 'marketing');
+const verifiedUnsub = verifyUnsubscribeToken(validUnsubToken);
+const [rawPayloadB64, rawSig] = validUnsubToken.split('.');
+const tamperedPayload = Buffer.from(
+  JSON.stringify({ email: 'victim@example.com', scope: 'marketing', exp: Date.now() + 60_000 })
+).toString('base64url');
+const tamperedUnsubToken = `${tamperedPayload}.${rawSig}`;
+assert(
+  verifiedUnsub?.email === 'vip.client@example.com' &&
+  verifiedUnsub?.scope === 'marketing' &&
+  verifyUnsubscribeToken(tamperedUnsubToken) === null &&
+  verifyUnsubscribeToken('invalid-token') === null,
+  '27.6 Signed HMAC unsubscribe tokens verify cleanly and strictly reject tampered payloads or signatures'
+);
+
+// 27.7 Webhook Signature Guard, Duplicate Delivery Deduplication & Inbound XSS Sanitization
+let missingSigThrew = false;
+try {
+  await processResendWebhookEvent({
+    rawBody: '{}',
+    headers: { id: 'msg_1', timestamp: '123', signature: '' },
+    webhookSecret: 'whsec_testsecret'
+  });
+} catch (err) {
+  missingSigThrew = err instanceof WebhookVerificationError;
+}
+
+const inboundWebhookTransport: EmailTransport = {
+  name: 'mock',
+  sendEmail: async () => ({ id: 'x' }),
+  verifyWebhook: ({ payload }) => JSON.parse(payload),
+  getInboundEmail: async () => ({
+    subject: 'استفسار <script>alert(1)</script>',
+    from: 'Amira <amira@example.com>',
+    to: ['support@mail.florafaten.store'],
+    html: '<p>أحتاج مساعدة <script>stealCookies()</script><img src="https://www.florafaten.store/flora-faten-logo.jpg" onerror="evil()" /></p>',
+    text: 'أحتاج مساعدة'
+  })
+};
+
+const uniqueWebhookId = `svix_evt_${Date.now()}`;
+const inboundWebhookFirst = await processResendWebhookEvent({
+  rawBody: JSON.stringify({
+    type: 'email.received',
+    data: { email_id: `inb_test_${Date.now()}`, from: 'amira@example.com', to: ['support@mail.florafaten.store'] }
+  }),
+  headers: { id: uniqueWebhookId, timestamp: String(Math.floor(Date.now() / 1000)), signature: 'v1,mock' },
+  webhookSecret: 'whsec_testsecret',
+  transport: inboundWebhookTransport
+});
+const inboundWebhookDuplicate = await processResendWebhookEvent({
+  rawBody: JSON.stringify({ type: 'email.received', data: { email_id: 'dup' } }),
+  headers: { id: uniqueWebhookId, timestamp: String(Math.floor(Date.now() / 1000)), signature: 'v1,mock' },
+  webhookSecret: 'whsec_testsecret',
+  transport: inboundWebhookTransport
+});
+assert(
+  missingSigThrew === true &&
+  inboundWebhookFirst.handled === true &&
+  inboundWebhookFirst.duplicate === false &&
+  inboundWebhookFirst.inboundSaved === true &&
+  inboundWebhookDuplicate.duplicate === true,
+  '27.7 Webhook processor enforces signature verification, deduplicates repeat Svix IDs, and hydrates inbound messages safely'
+);
+
+// 27.8 Marketing Campaign Requires Explicit Admin Approval Before Sending
+let unapprovedCampaignBlocked = false;
+try {
+  await executeMarketingCampaign({
+    campaign: {
+      id: 'cmp_unapproved',
+      title: 'حملة غير معتمدة',
+      subjectAr: 'خصم',
+      subjectEn: 'Discount',
+      headlineAr: 'خصم',
+      headlineEn: 'Discount',
+      bodyAr: 'تفاصيل العرض',
+      bodyEn: 'Offer details',
+      targetSegment: 'all_opted_in',
+      language: 'ar',
+      status: 'draft',
+      stats: { totalTargets: 0, sent: 0, failed: 0, skippedSuppressed: 0 },
+      createdByUid: 'staff_1',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    },
+    transport: mockSuccessTransport
+  });
+} catch {
+  unapprovedCampaignBlocked = true;
+}
+assert(
+  unapprovedCampaignBlocked === true,
+  '27.8 executeMarketingCampaign strictly blocks unapproved draft campaigns from sending'
+);
+
+// 27.9 Express Server Live HTTP Route Security & Integration Check
+process.env.SKIP_SERVER_LISTEN = '1';
+const { default: appServer } = await import('../server');
+const emailTestServer = http.createServer(appServer);
+await new Promise<void>((resolve) => emailTestServer.listen(0, '127.0.0.1', () => resolve()));
+try {
+  const emailAddr = emailTestServer.address() as any;
+  const baseHttp = `http://127.0.0.1:${emailAddr.port}`;
+
+  const [unauthOverviewRes, unauthSendRes, badWebhookRes, badUnsubRes, goodUnsubRes] = await Promise.all([
+    fetch(`${baseHttp}/api/email/admin/overview`),
+    fetch(`${baseHttp}/api/email/admin/send-manual`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toEmail: 'test@example.com', subject: 'Hi', body: 'Hello', confirmed: true })
+    }),
+    fetch(`${baseHttp}/api/email/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'email.sent' })
+    }),
+    fetch(`${baseHttp}/api/email/unsubscribe?token=${encodeURIComponent(tamperedUnsubToken)}`),
+    fetch(`${baseHttp}/api/email/unsubscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: validUnsubToken })
+    })
+  ]);
+
+  const unauthOverviewText = await unauthOverviewRes.text();
+  const badWebhookJson = (await badWebhookRes.json()) as any;
+  const goodUnsubJson = (await goodUnsubRes.json()) as any;
+
+  assert(
+    unauthOverviewRes.status === 401 &&
+    unauthSendRes.status === 401 &&
+    !unauthOverviewText.includes('RESEND_API_KEY') &&
+    badWebhookRes.status === 400 &&
+    (badWebhookJson.code === 'INVALID_WEBHOOK_SIGNATURE' || Boolean(badWebhookJson.error)) &&
+    badUnsubRes.status === 400 &&
+    goodUnsubRes.status === 200 &&
+    goodUnsubJson.success === true &&
+    String(goodUnsubJson.emailMasked).includes('***'),
+    '27.9 Live HTTP checks reject unauthenticated admin routes (401), reject unsigned webhooks (400), reject tampered tokens (400), and verify valid unsubscribe POST (200)'
+  );
+} finally {
+  await new Promise<void>((resolve) => emailTestServer.close(() => resolve()));
+}
+
+// 27.10 End-to-End Wiring Verification (Admin UI, Storefront Opt-In, Back-in-Stock UI, Unsubscribe Page, Vercel Raw Body)
+const emailCenterMgrContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/EmailCenterManager.tsx'), 'utf-8');
+const unsubscribeViewContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/UnsubscribeView.tsx'), 'utf-8');
+
+assert(
+  emailCenterMgrContent.includes('نظرة عامة') &&
+  emailCenterMgrContent.includes('صندوق الوارد') &&
+  emailCenterMgrContent.includes('الرسائل المرسلة') &&
+  emailCenterMgrContent.includes('إنشاء رسالة') &&
+  emailCenterMgrContent.includes('الحملات التسويقية') &&
+  emailCenterMgrContent.includes('sandbox=""') &&
+  !emailCenterMgrContent.includes('RESEND_API_KEY =') &&
+  adminDashboardContent.includes("activeTab === 'email_center'") &&
+  adminDashboardContent.includes('<EmailCenterManager') &&
+  appTsxContent.includes('<UnsubscribeView') &&
+  unsubscribeViewContent.includes('/api/email/unsubscribe') &&
+  productDetailsContent.includes('/api/email/stock-alerts/subscribe') &&
+  latestCheckoutModalContent.includes('/api/email/preferences') &&
+  userAccountContent.includes('/api/email/preferences') &&
+  latestStoreContextContent.includes('/api/email/events/welcome') &&
+  latestStoreContextContent.includes('/api/email/events/order-status') &&
+  latestStoreContextContent.includes('/api/email/events/stock-check') &&
+  latestStoreContextContent.includes('/api/email/events/review-submitted') &&
+  serverSupportContent.includes("from 'resend'") &&
+  apiIndexContent.includes('/api/email/webhook'),
+  '27.10 All Email Center admin tabs, sandboxed inbound preview, opt-in checkboxes, stock-alert UI, unsubscribe page, SDK wiring, and Vercel raw-body support are integrated'
+);
+
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);

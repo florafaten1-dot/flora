@@ -136,9 +136,62 @@
 
 @media (prefers-reduced-motion: reduce) {
   .announcement-marquee-rtl,
-  .announcement-marquee-ltr {
+  .announcement-marquee-ltr,
+  .flora-loading-ring,
+  .flora-loading-glow,
+  .flora-loading-dot {
     animation: none !important;
     transform: none !important;
   }
 }
+
+/* Flora Faten Branded Loading Screen Animations (Compositor-Only transform & opacity) */
+@keyframes flora-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes flora-glow-breathe {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes flora-dot-wave {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.flora-loading-ring {
+  animation: flora-ring-spin 1.5s linear infinite;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.flora-loading-glow {
+  animation: flora-glow-breathe 2.6s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.flora-loading-dot {
+  display: inline-block;
+  animation: flora-dot-wave 1.4s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
 
