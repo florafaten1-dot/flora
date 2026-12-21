@@ -408,8 +408,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <h3 className="font-bold text-xs sm:text-sm text-[#2D141E] group-hover:text-[#AD647D] transition">
                   {isEn && cat.nameEn ? cat.nameEn : cat.name}
                 </h3>
-                {cat.description && (
-                  <p className="text-[11px] text-gray-400 mt-1 line-clamp-1">{cat.description}</p>
+                {(isEn ? (cat.descriptionEn || cat.description) : cat.description) && (
+                  <p className="text-[11px] text-gray-400 mt-1 line-clamp-1">
+                    {isEn ? (cat.descriptionEn || cat.description) : cat.description}
+                  </p>
                 )}
               </div>
             ))}

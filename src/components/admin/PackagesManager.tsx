@@ -24,6 +24,7 @@ import { GiftPackage, OccasionInfo, PackageContentItem } from '../../types';
 import { resolveCurrentPackagePrice } from '../../lib/shareLinks';
 import { AdminShareQrSection } from './AdminShareQrSection';
 import { ItemCustomizationEditor } from './ItemCustomizationEditor';
+import { TranslationStatusPanel } from './TranslationStatusPanel';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 import {
   validateCustomAddonsInput,
@@ -1110,6 +1111,32 @@ export const PackagesManager: React.FC = () => {
                   />
                   <span>إتاحة رسالة كرت إهداء مع البكج</span>
                 </label>
+              </div>
+
+              {/* Auto-Translation Status & Manual Override Preview */}
+              <div className="pt-2 border-t border-pink-100">
+                <TranslationStatusPanel
+                  entityType="package"
+                  entityId={editingPkg.id}
+                  meta={editingPkg.translationMeta}
+                  compact
+                  fields={[
+                    { key: 'name', label: 'اسم البكج (EN)', arValue: editingPkg.name, enValue: editingPkg.nameEn },
+                    { key: 'description', label: 'وصف البكج (EN)', arValue: editingPkg.description, enValue: editingPkg.descriptionEn, multiline: true }
+                  ]}
+                  onManualChange={(key, nextValue, markAsManual) => {
+                    const currentManual = new Set(editingPkg.translationMeta?.manualOverrides || []);
+                    if (markAsManual && nextValue.trim()) {
+                      currentManual.add(key);
+                    }
+                    const nextMeta = {
+                      ...(editingPkg.translationMeta || { status: 'idle' as const }),
+                      manualOverrides: Array.from(currentManual)
+                    };
+                    if (key === 'name') setEditingPkg({ ...editingPkg, nameEn: nextValue, translationMeta: nextMeta });
+                    if (key === 'description') setEditingPkg({ ...editingPkg, descriptionEn: nextValue, translationMeta: nextMeta });
+                  }}
+                />
               </div>
 
               {/* Share & QR Code Section */}

@@ -86,10 +86,12 @@ export function resolvePublicStoreBaseUrl(
 export function getPermanentProductUrl(
   productId: string,
   configuredPublicSiteUrl?: string | null,
-  runtimeOrigin?: string | null
+  runtimeOrigin?: string | null,
+  language?: 'ar' | 'en'
 ): string {
   const base = resolvePublicStoreBaseUrl(configuredPublicSiteUrl, runtimeOrigin);
-  return `${base}/product/${encodeURIComponent(String(productId || '').trim())}`;
+  const idPart = encodeURIComponent(String(productId || '').trim());
+  return language === 'en' ? `${base}/en/product/${idPart}` : `${base}/product/${idPart}`;
 }
 
 /**
@@ -98,10 +100,12 @@ export function getPermanentProductUrl(
 export function getPermanentPackageUrl(
   packageId: string,
   configuredPublicSiteUrl?: string | null,
-  runtimeOrigin?: string | null
+  runtimeOrigin?: string | null,
+  language?: 'ar' | 'en'
 ): string {
   const base = resolvePublicStoreBaseUrl(configuredPublicSiteUrl, runtimeOrigin);
-  return `${base}/package/${encodeURIComponent(String(packageId || '').trim())}`;
+  const idPart = encodeURIComponent(String(packageId || '').trim());
+  return language === 'en' ? `${base}/en/package/${idPart}` : `${base}/package/${idPart}`;
 }
 
 export interface DirectItemRouteMatch {
@@ -156,9 +160,9 @@ export function parseDirectItemRoute(
     return /^[\p{L}\p{N}_-]+$/u.test(val);
   };
 
-  // 1. Canonical pathname (/product/:id or /package/:id)
+  // 1. Canonical pathname (/product/:id, /package/:id, /ar/product/:id, /en/product/:id, etc.)
   const cleanPath = (pathname || '').replace(/\/+$/, '');
-  const pathMatch = cleanPath.match(/^\/(product|package)\/([^/?#]+)$/i);
+  const pathMatch = cleanPath.match(/^(?:\/(?:ar|en))?\/(product|package)\/([^/?#]+)$/i);
   if (pathMatch) {
     const type = pathMatch[1].toLowerCase() as 'product' | 'package';
     const id = safeDecode(pathMatch[2]);

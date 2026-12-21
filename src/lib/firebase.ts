@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { 
   getAuth, 
+  connectAuthEmulator,
   GoogleAuthProvider, 
   browserLocalPersistence,
   browserSessionPersistence,
@@ -16,6 +17,7 @@ import {
 import { 
   getFirestore, 
   initializeFirestore,
+  connectFirestoreEmulator,
   doc, 
   getDocFromServer, 
   collection, 
@@ -31,6 +33,7 @@ import {
 } from 'firebase/firestore';
 import {
   getStorage,
+  connectStorageEmulator,
   ref as storageRef,
   uploadBytes,
   uploadBytesResumable,
@@ -62,6 +65,39 @@ export const db = (() => {
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export const storage = getStorage(app);
+
+// Optional local Firebase Emulator wiring for automated QA / Playwright E2E only
+function parseEmulatorHostPort(rawHostPort: string | undefined): { host: string; port: number } | null {
+  if (!rawHostPort) return null;
+  const cleaned = String(rawHostPort).trim().replace(/^https?:\/\//i, '');
+  const parts = cleaned.split(':');
+  const host = parts[0] || '127.0.0.1';
+  const port = Number(parts[1]);
+  if (!Number.isFinite(port) || port <= 0) return null;
+  return { host, port };
+}
+
+if (typeof window !== 'undefined') {
+  const metaEnv = (import.meta as any).env || {};
+  const fsEmu = parseEmulatorHostPort(metaEnv.VITE_FIRESTORE_EMULATOR_HOST);
+  const authEmu = parseEmulatorHostPort(metaEnv.VITE_AUTH_EMULATOR_HOST);
+  const storageEmu = parseEmulatorHostPort(metaEnv.VITE_STORAGE_EMULATOR_HOST);
+  if (fsEmu) {
+    try {
+      connectFirestoreEmulator(db, fsEmu.host, fsEmu.port);
+    } catch {}
+  }
+  if (authEmu) {
+    try {
+      connectAuthEmulator(auth, `http://${authEmu.host}:${authEmu.port}`, { disableWarnings: true });
+    } catch {}
+  }
+  if (storageEmu) {
+    try {
+      connectStorageEmulator(storage, storageEmu.host, storageEmu.port);
+    } catch {}
+  }
+}
 
 // Explicitly persist Firebase Auth sessions in browserLocalPersistence (IndexedDB/localStorage)
 export const authPersistenceReady: Promise<void> =

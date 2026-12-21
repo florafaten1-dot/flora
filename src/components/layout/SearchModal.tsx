@@ -58,7 +58,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             p.name.toLowerCase().includes(trimmedSearch) ||
             (p.nameEn && p.nameEn.toLowerCase().includes(trimmedSearch)) ||
             p.description.toLowerCase().includes(trimmedSearch) ||
-            (p.categoryName && p.categoryName.toLowerCase().includes(trimmedSearch))
+            (p.descriptionEn && p.descriptionEn.toLowerCase().includes(trimmedSearch)) ||
+            (p.categoryName && p.categoryName.toLowerCase().includes(trimmedSearch)) ||
+            (p.categoryNameEn && p.categoryNameEn.toLowerCase().includes(trimmedSearch))
         )
         .slice(0, 6)
     : [];
@@ -69,7 +71,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
           (pkg) =>
             pkg.name.toLowerCase().includes(trimmedSearch) ||
             (pkg.nameEn && pkg.nameEn.toLowerCase().includes(trimmedSearch)) ||
-            (pkg.description && pkg.description.toLowerCase().includes(trimmedSearch))
+            (pkg.description && pkg.description.toLowerCase().includes(trimmedSearch)) ||
+            (pkg.descriptionEn && pkg.descriptionEn.toLowerCase().includes(trimmedSearch))
         )
         .slice(0, 4)
     : [];
@@ -274,7 +277,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                             )}
                           </div>
                           <span className="text-[11px] text-[#AD647D] truncate block">
-                            {prod.categoryName}
+                            {isEn && prod.categoryNameEn ? prod.categoryNameEn : prod.categoryName}
                           </span>
                         </div>
                         <div className="text-end shrink-0 tabular-nums">

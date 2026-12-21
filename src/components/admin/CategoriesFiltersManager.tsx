@@ -33,6 +33,7 @@ import {
   StoreMediaUploadResult,
   validateAdminImageFile
 } from '../../lib/mediaUpload';
+import { TranslationStatusPanel } from './TranslationStatusPanel';
 
 type SubTab = 'categories' | 'occasions' | 'flowerTypes' | 'sortAndGroups';
 
@@ -1292,6 +1293,27 @@ export const CategoriesFiltersManager: React.FC = () => {
                 />
               </div>
 
+              <TranslationStatusPanel
+                entityType="category"
+                entityId={editingCategory.id}
+                meta={editingCategory.translationMeta}
+                compact
+                fields={[
+                  { key: 'name', label: 'اسم التصنيف (EN)', arValue: editingCategory.name, enValue: editingCategory.nameEn },
+                  { key: 'description', label: 'الوصف (EN)', arValue: editingCategory.description, enValue: editingCategory.descriptionEn, multiline: true }
+                ]}
+                onManualChange={(key, nextValue, markAsManual) => {
+                  const currentManual = new Set(editingCategory.translationMeta?.manualOverrides || []);
+                  if (markAsManual && nextValue.trim()) currentManual.add(key);
+                  const nextMeta = {
+                    ...(editingCategory.translationMeta || { status: 'idle' as const }),
+                    manualOverrides: Array.from(currentManual)
+                  };
+                  if (key === 'name') setEditingCategory({ ...editingCategory, nameEn: nextValue, translationMeta: nextMeta });
+                  if (key === 'description') setEditingCategory({ ...editingCategory, descriptionEn: nextValue, translationMeta: nextMeta });
+                }}
+              />
+
               <div className="flex justify-end gap-2 pt-3 border-t border-pink-100">
                 <button
                   type="button"
@@ -1449,6 +1471,29 @@ export const CategoriesFiltersManager: React.FC = () => {
                 />
                 <span>ظاهرة للعملاء في الفلاتر والصفحة الرئيسية</span>
               </label>
+
+              <TranslationStatusPanel
+                entityType="occasion"
+                entityId={editingOccasion.id}
+                meta={editingOccasion.translationMeta}
+                compact
+                fields={[
+                  { key: 'name', label: 'اسم المناسبة (EN)', arValue: editingOccasion.name, enValue: editingOccasion.nameEn },
+                  { key: 'description', label: 'الوصف (EN)', arValue: editingOccasion.description, enValue: editingOccasion.descriptionEn, multiline: true },
+                  { key: 'badge', label: 'الشارة الترويجية (EN)', arValue: editingOccasion.badge, enValue: editingOccasion.badgeEn }
+                ]}
+                onManualChange={(key, nextValue, markAsManual) => {
+                  const currentManual = new Set(editingOccasion.translationMeta?.manualOverrides || []);
+                  if (markAsManual && nextValue.trim()) currentManual.add(key);
+                  const nextMeta = {
+                    ...(editingOccasion.translationMeta || { status: 'idle' as const }),
+                    manualOverrides: Array.from(currentManual)
+                  };
+                  if (key === 'name') setEditingOccasion({ ...editingOccasion, nameEn: nextValue, translationMeta: nextMeta });
+                  if (key === 'description') setEditingOccasion({ ...editingOccasion, descriptionEn: nextValue, translationMeta: nextMeta });
+                  if (key === 'badge') setEditingOccasion({ ...editingOccasion, badgeEn: nextValue, translationMeta: nextMeta });
+                }}
+              />
 
               <div className="flex justify-end gap-2 pt-3 border-t border-pink-100">
                 <button

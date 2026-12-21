@@ -119,14 +119,16 @@ export const OccasionsSection: React.FC<OccasionsSectionProps> = ({
               <h3 className="text-base font-black text-[#2D141E] font-serif-lux">
                 {isEn && activeOccasionInfo.nameEn ? activeOccasionInfo.nameEn : activeOccasionInfo.name}
               </h3>
-              {activeOccasionInfo.badge && (
+              {(isEn ? (activeOccasionInfo.badgeEn || activeOccasionInfo.badge) : activeOccasionInfo.badge) && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#AD647D] text-white">
-                  {activeOccasionInfo.badge}
+                  {isEn ? (activeOccasionInfo.badgeEn || activeOccasionInfo.badge) : activeOccasionInfo.badge}
                 </span>
               )}
             </div>
-            {activeOccasionInfo.description && (
-              <p className="text-xs text-[#5D2B3D]/80 mt-0.5">{activeOccasionInfo.description}</p>
+            {(isEn ? (activeOccasionInfo.descriptionEn || activeOccasionInfo.description) : activeOccasionInfo.description) && (
+              <p className="text-xs text-[#5D2B3D]/80 mt-0.5">
+                {isEn ? (activeOccasionInfo.descriptionEn || activeOccasionInfo.description) : activeOccasionInfo.description}
+              </p>
             )}
           </div>
         </div>

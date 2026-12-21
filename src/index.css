@@ -37,6 +37,11 @@
     padding: 0;
   }
 
+  html[lang="en"],
+  html[lang="en"] body {
+    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+  }
+
   #root {
     width: 100%;
     max-width: 100%;

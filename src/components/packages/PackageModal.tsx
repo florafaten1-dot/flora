@@ -90,6 +90,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
 
       let avail = typeof prod.stock === 'number' ? prod.stock : 0;
       let colorHex: string | undefined;
+      let localizedColorName = item.colorName;
       if (item.colorId && Array.isArray(prod.colors) && prod.colors.length > 0) {
         const matched = prod.colors.find((c) => c.id === item.colorId);
         if (!matched || matched.isActive === false) {
@@ -97,6 +98,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
         } else {
           avail = Math.min(avail, typeof matched.stock === 'number' ? matched.stock : 0);
           colorHex = matched.hex;
+          localizedColorName = isEn && matched.nameEn ? matched.nameEn : matched.name;
         }
       }
 
@@ -107,6 +109,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
         ...item,
         prod,
         colorHex,
+        localizedColorName,
         availableStock: avail,
         isOk: cap > 0
       };
@@ -118,7 +121,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
       isAvailable: allActive && maxQty > 0,
       details
     };
-  }, [pkg.items, visibleProducts]);
+  }, [pkg.items, visibleProducts, isEn]);
 
   const baseOriginal =
     typeof livePkg.originalPrice === 'number' && livePkg.originalPrice > livePkg.price
@@ -137,7 +140,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
   const displayDesc = isEn && livePkg.descriptionEn ? livePkg.descriptionEn : livePkg.description;
 
   const { currentPrice: liveSharePrice } = resolveCurrentPackagePrice(livePkg);
-  const permanentPackageUrl = getPermanentPackageUrl(livePkg.id, settings.publicSiteUrl);
+  const permanentPackageUrl = getPermanentPackageUrl(livePkg.id, settings.publicSiteUrl, undefined, language);
   const pkgSharePayload = buildShareMessage({
     type: 'package',
     name: displayName,
@@ -191,7 +194,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
           <div className="flex items-center gap-2">
             <span className="px-3 py-1 rounded-full bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A]/60 text-xs font-extrabold flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#C9A46A]" />
-              <span>تفاصيل الباقة المنسقة</span>
+              <span>{isEn ? 'Curated Package Details' : 'تفاصيل الباقة المنسقة'}</span>
             </span>
           </div>
 
@@ -203,7 +206,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
               className="px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition"
             >
               <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-              <span>واتساب</span>
+              <span>{isEn ? 'WhatsApp' : 'واتساب'}</span>
             </a>
             <button
               type="button"
@@ -212,13 +215,13 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
             >
               <Share2 className="w-3.5 h-3.5" />
               <QrCode className="w-3.5 h-3.5 text-[#C9A46A]" />
-              <span>مشاركة و QR</span>
+              <span>{isEn ? 'Share & QR' : 'مشاركة و QR'}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               className="p-2 rounded-full bg-gray-100 hover:bg-pink-100 text-gray-600 transition cursor-pointer"
-              aria-label="إغلاق"
+              aria-label={isEn ? 'Close' : 'إغلاق'}
             >
               <X className="w-4 h-4" />
             </button>
@@ -273,7 +276,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                       key={occ!.id}
                       className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#FFF4F7] text-[#AD647D] border border-[#F8DDE6]"
                     >
-                      {occ!.emoji} {language === 'en' ? occ!.nameEn : occ!.name}
+                      {occ!.emoji} {isEn ? (occ!.nameEn || occ!.name) : occ!.name}
                     </span>
                   ))}
                 </div>
@@ -292,17 +295,19 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                         {sizePricing.originalPrice} {currencyLabel}
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-[#A63A50] text-white text-xs font-black tabular-nums">
-                        خصم {sizePricing.discountPercent}%
+                        {isEn ? `-${sizePricing.discountPercent}% OFF` : `خصم ${sizePricing.discountPercent}%`}
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold border border-emerald-200 tabular-nums">
-                        وفر {sizePricing.savingsAmount} {currencyLabel}
+                        {isEn ? `Save ${sizePricing.savingsAmount} ${currencyLabel}` : `وفر ${sizePricing.savingsAmount} ${currencyLabel}`}
                       </span>
                     </>
                   )}
                 </div>
                 {resolvedSelectedSize?.capacity && (
                   <span className="inline-block bg-[#FFF9FA] text-[#5D2B3D] border border-[#F8DDE6] text-[11px] font-bold px-2.5 py-0.5 rounded-full">
-                    السعة: {resolvedSelectedSize.capacity}
+                    {isEn
+                      ? `Capacity: ${resolvedSelectedSize.capacityEn || resolvedSelectedSize.capacity}`
+                      : `السعة: ${resolvedSelectedSize.capacity}`}
                   </span>
                 )}
               </div>
@@ -316,7 +321,11 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                     <span>{isEn ? 'Choose Package Size:' : 'اختر حجم وسعة الباقة:'}</span>
                     <span className="text-[11px] text-[#C9A46A] font-semibold">
                       {resolvedSelectedSize
-                        ? `${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` (${resolvedSelectedSize.capacity})` : ''}`
+                        ? `${isEn && resolvedSelectedSize.nameEn ? resolvedSelectedSize.nameEn : resolvedSelectedSize.name}${
+                            resolvedSelectedSize.capacity
+                              ? ` (${isEn && resolvedSelectedSize.capacityEn ? resolvedSelectedSize.capacityEn : resolvedSelectedSize.capacity})`
+                              : ''
+                          }`
                         : ''}
                     </span>
                   </div>
@@ -324,12 +333,14 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                     {liveSizes.map((s) => {
                       const isSelected = resolvedSelectedSize?.id === s.id;
                       const optPricing = resolveSizeOptionDiscount(livePkg.price, baseOriginal, s);
+                      const sizeName = isEn && s.nameEn ? s.nameEn : s.name;
+                      const sizeCapacity = isEn && s.capacityEn ? s.capacityEn : s.capacity;
                       return (
                         <button
                           key={s.id}
                           type="button"
                           onClick={() => setSelectedSize(s)}
-                          className={`min-h-[66px] p-3 rounded-2xl border text-xs text-right transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
+                          className={`min-h-[66px] p-3 rounded-2xl border text-xs text-start transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
                             isSelected
                               ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold shadow-xs ring-2 ring-[#AD647D]/20'
                               : 'border-[#F8DDE6] bg-white hover:bg-pink-50/40 text-[#4A2030]'
@@ -337,17 +348,17 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                         >
                           <div className="flex items-start justify-between gap-2 w-full">
                             <div className="min-w-0">
-                              <span className="font-extrabold block">{s.name}</span>
-                              {s.capacity && (
+                              <span className="font-extrabold block">{sizeName}</span>
+                              {sizeCapacity && (
                                 <span className="text-[10px] font-semibold text-gray-500 block mt-0.5">
-                                  السعة: {s.capacity}
+                                  {isEn ? `Capacity: ${sizeCapacity}` : `السعة: ${sizeCapacity}`}
                                 </span>
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               {optPricing.hasDiscount && (
                                 <span className="px-1.5 py-0.5 rounded-full bg-[#A63A50] text-white text-[9px] font-black tabular-nums">
-                                  خصم {optPricing.discountPercent}%
+                                  {isEn ? `-${optPricing.discountPercent}%` : `خصم ${optPricing.discountPercent}%`}
                                 </span>
                               )}
                               <div
@@ -365,7 +376,9 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                                 {optPricing.originalPrice} {currencyLabel}
                               </span>
                             ) : (
-                              <span className="text-gray-400 font-normal">سعر الحجم</span>
+                              <span className="text-gray-400 font-normal">
+                                {isEn ? 'Size price' : 'سعر الحجم'}
+                              </span>
                             )}
                             <span className="font-black text-[#AD647D]">
                               {optPricing.currentPrice} {currencyLabel}
@@ -385,13 +398,14 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                     <span>{isEn ? 'Luxury Add-ons & Party Favors:' : 'إضافات فاخرة وتوزيعات مع الباقة:'}</span>
                     <span className="text-[11px] text-gray-500 font-normal">
                       {resolvedSelectedAddons.length > 0
-                        ? `تم تحديد (${resolvedSelectedAddons.length})`
-                        : 'اختياري'}
+                        ? (isEn ? `${resolvedSelectedAddons.length} selected` : `تم تحديد (${resolvedSelectedAddons.length})`)
+                        : (isEn ? 'Optional' : 'اختياري')}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {liveAddons.map((addon) => {
                       const isChecked = resolvedSelectedAddons.some((a) => a.id === addon.id);
+                      const addonName = isEn && addon.nameEn ? addon.nameEn : addon.name;
                       return (
                         <button
                           key={addon.id}
@@ -411,7 +425,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                             >
                               {isChecked && <Check className="w-3.5 h-3.5" />}
                             </div>
-                            <span>{addon.icon || '🎁'} {addon.name}</span>
+                            <span>{addon.icon || '🎁'} {addonName}</span>
                           </div>
                           <span className="font-black text-[#C9A46A] text-[11px] shrink-0 tabular-nums">
                             +{addon.price} {currencyLabel}
@@ -427,7 +441,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
               <div className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-4 space-y-2.5">
                 <div className="text-xs font-extrabold text-[#2D141E] flex items-center gap-1.5">
                   <Gift className="w-4 h-4 text-[#C9A46A]" />
-                  <span>المنتجات المشمولة في الباقة:</span>
+                  <span>{isEn ? 'Items Included in This Package:' : 'المنتجات المشمولة في الباقة:'}</span>
                 </div>
                 <div className="space-y-2">
                   {stockInfo.details.map((item, idx) => (
@@ -439,7 +453,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                         {item.prod?.image ? (
                           <img
                             src={item.prod.image}
-                            alt={item.prod.name}
+                            alt={isEn && item.prod.nameEn ? item.prod.nameEn : item.prod.name}
                             className="w-9 h-9 rounded-lg object-cover border border-[#F8DDE6] shrink-0"
                           />
                         ) : (
@@ -450,12 +464,12 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                         <div className="min-w-0">
                           <div className="font-bold text-[#2D141E] truncate">
                             {item.prod
-                              ? language === 'en' && item.prod.nameEn
+                              ? isEn && item.prod.nameEn
                                 ? item.prod.nameEn
                                 : item.prod.name
-                              : item.productName || 'منتج غير متاح'}
+                              : item.productName || (isEn ? 'Unavailable item' : 'منتج غير متاح')}
                           </div>
-                          {item.colorName && (
+                          {item.localizedColorName && (
                             <div className="flex items-center gap-1 text-[10px] text-[#AD647D] font-semibold mt-0.5">
                               {item.colorHex && (
                                 <span
@@ -463,13 +477,13 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                                   style={{ backgroundColor: item.colorHex }}
                                 />
                               )}
-                              <span>اللون: {item.colorName}</span>
+                              <span>{isEn ? `Color: ${item.localizedColorName}` : `اللون: ${item.localizedColorName}`}</span>
                             </div>
                           )}
                         </div>
                       </div>
-                      <span className="px-2.5 py-1 rounded-lg bg-[#FFF4F7] text-[#AD647D] font-extrabold shrink-0">
-                        الكمية: {item.quantity}
+                      <span className="px-2.5 py-1 rounded-lg bg-[#FFF4F7] text-[#AD647D] font-extrabold shrink-0 tabular-nums">
+                        {isEn ? `Qty: ${item.quantity}` : `الكمية: ${item.quantity}`}
                       </span>
                     </div>
                   ))}
@@ -481,13 +495,17 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-[#2D141E] flex items-center gap-1.5">
                     <MessageSquareHeart className="w-4 h-4 text-[#AD647D]" />
-                    <span>عبارة بطاقة الإهداء (اختياري)</span>
+                    <span>{isEn ? 'Gift Card Message (optional)' : 'عبارة بطاقة الإهداء (اختياري)'}</span>
                   </label>
                   <textarea
                     rows={2}
                     value={giftCardMessage}
                     onChange={(e) => setGiftCardMessage(e.target.value)}
-                    placeholder="اكتب رسالتك الرقيقة لتُطبع مع الباقة..."
+                    placeholder={
+                      isEn
+                        ? 'Write your heartfelt note to be printed with the package...'
+                        : 'اكتب رسالتك الرقيقة لتُطبع مع الباقة...'
+                    }
                     className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl p-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
                 </div>
@@ -499,12 +517,22 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
               {!stockInfo.isAvailable ? (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>عذراً، نفد أحد مكونات هذه الباقة حالياً ولا يمكن طلبها الآن.</span>
+                  <span>
+                    {isEn
+                      ? 'Sorry, one of the items in this package is currently out of stock.'
+                      : 'عذراً، نفد أحد مكونات هذه الباقة حالياً ولا يمكن طلبها الآن.'}
+                  </span>
                 </div>
               ) : (
-                <div className="flex items-center justify-between text-xs text-emerald-700 font-bold">
-                  <span>✅ متوفرة وجاهزة للتنسيق (الحد المتاح: {stockInfo.maxQty} باقة)</span>
-                  <span>المجموع: {totalPrice} {currencyLabel}</span>
+                <div className="flex items-center justify-between text-xs text-emerald-700 font-bold tabular-nums">
+                  <span>
+                    {isEn
+                      ? `✅ In stock & ready to craft (up to ${stockInfo.maxQty})`
+                      : `✅ متوفرة وجاهزة للتنسيق (الحد المتاح: ${stockInfo.maxQty} باقة)`}
+                  </span>
+                  <span>
+                    {isEn ? `Total: ${totalPrice} ${currencyLabel}` : `المجموع: ${totalPrice} ${currencyLabel}`}
+                  </span>
                 </div>
               )}
 
@@ -519,7 +547,7 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                   >
                     <Minus className="w-4 h-4" />
                   </button>
-                  <span className="w-8 text-center text-sm font-extrabold text-[#2D141E]">{quantity}</span>
+                  <span className="w-8 text-center text-sm font-extrabold text-[#2D141E] tabular-nums">{quantity}</span>
                   <button
                     type="button"
                     onClick={() => setQuantity((q) => Math.min(stockInfo.maxQty || 1, q + 1))}
@@ -535,14 +563,18 @@ export const PackageModal: React.FC<PackageModalProps> = ({ pkg, onClose, onOpen
                   type="button"
                   disabled={!stockInfo.isAvailable}
                   onClick={handleAddToCart}
-                  className={`flex-1 py-3.5 px-6 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md transition cursor-pointer ${
+                  className={`flex-1 py-3.5 px-6 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md transition cursor-pointer tabular-nums ${
                     stockInfo.isAvailable
                       ? 'bg-gradient-to-r from-[#AD647D] to-[#8C465F] text-white hover:shadow-lg active:scale-[0.99]'
                       : 'bg-gray-200 text-gray-400 cursor-not-allowed'
                   }`}
                 >
                   <ShoppingBag className="w-4 h-4" />
-                  <span>إضافة الباقة إلى السلة — {totalPrice} {currencyLabel}</span>
+                  <span>
+                    {isEn
+                      ? `Add Package to Cart — ${totalPrice} ${currencyLabel}`
+                      : `إضافة الباقة إلى السلة — ${totalPrice} ${currencyLabel}`}
+                  </span>
                 </button>
               </div>
             </div>

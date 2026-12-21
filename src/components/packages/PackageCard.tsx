@@ -31,7 +31,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
         allComponentsActive = false;
         minCapacity = 0;
         resolvedItems.push({
-          name: item.productName || 'منتج غير متاح',
+          name: item.productName || (language === 'en' ? 'Unavailable item' : 'منتج غير متاح'),
           quantity: item.quantity,
           colorName: item.colorName
         });
@@ -51,10 +51,18 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
       const cap = item.quantity > 0 ? Math.floor(unitAvail / item.quantity) : 0;
       minCapacity = Math.min(minCapacity, cap);
 
+      const matchedColor =
+        item.colorId && Array.isArray(prod.colors)
+          ? prod.colors.find((c) => c.id === item.colorId)
+          : undefined;
+      const localizedColor = matchedColor
+        ? (language === 'en' && matchedColor.nameEn ? matchedColor.nameEn : matchedColor.name)
+        : item.colorName;
+
       resolvedItems.push({
         name: language === 'en' && prod.nameEn ? prod.nameEn : prod.name,
         quantity: item.quantity,
-        colorName: item.colorName
+        colorName: localizedColor
       });
     }
 
@@ -117,8 +125,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
           </span>
 
           {hasDiscount && (
-            <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-gradient-to-r from-[#AD647D] to-[#8C465F] text-white shadow-xs">
-              وفر {discountPercent}%
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-gradient-to-r from-[#AD647D] to-[#8C465F] text-white shadow-xs tabular-nums">
+              {language === 'en' ? `Save ${discountPercent}%` : `وفر ${discountPercent}%`}
             </span>
           )}
         </div>
@@ -128,7 +136,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
           <div className="absolute inset-0 bg-black/45 backdrop-blur-[1px] flex items-center justify-center">
             <span className="px-4 py-1.5 rounded-full bg-white/95 text-red-700 text-xs font-extrabold shadow-md flex items-center gap-1.5">
               <AlertCircle className="w-4 h-4" />
-              <span>غير متوفرة مؤقتاً</span>
+              <span>{language === 'en' ? 'Temporarily unavailable' : 'غير متوفرة مؤقتاً'}</span>
             </span>
           </div>
         )}
@@ -145,7 +153,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
                   key={occ!.id}
                   className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FFF4F7] text-[#AD647D] border border-[#F8DDE6]"
                 >
-                  {occ!.emoji} {language === 'en' ? occ!.nameEn : occ!.name}
+                  {occ!.emoji} {language === 'en' ? (occ!.nameEn || occ!.name) : occ!.name}
                 </span>
               ))}
             </div>
@@ -165,7 +173,11 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
           <div className="bg-[#FFF9FA] border border-[#F8DDE6]/80 rounded-2xl p-2.5 space-y-1">
             <div className="text-[10px] font-extrabold text-[#9A7432] flex items-center gap-1">
               <Gift className="w-3 h-3 text-[#C9A46A]" />
-              <span>محتويات الباقة ({stockAnalysis.resolvedItems.length}):</span>
+              <span>
+                {language === 'en'
+                  ? `Package contents (${stockAnalysis.resolvedItems.length}):`
+                  : `محتويات الباقة (${stockAnalysis.resolvedItems.length}):`}
+              </span>
             </div>
             <div className="space-y-1 max-h-20 overflow-hidden">
               {stockAnalysis.resolvedItems.slice(0, 3).map((it, idx) => (
@@ -177,12 +189,14 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
                       {it.colorName ? ` (${it.colorName})` : ''}
                     </span>
                   </span>
-                  <span className="font-bold text-[#AD647D] shrink-0 mr-2">×{it.quantity}</span>
+                  <span className="font-bold text-[#AD647D] shrink-0 mx-1 tabular-nums">×{it.quantity}</span>
                 </div>
               ))}
               {stockAnalysis.resolvedItems.length > 3 && (
                 <div className="text-[10px] text-[#AD647D] font-bold">
-                  + {stockAnalysis.resolvedItems.length - 3} عناصر إضافية...
+                  {language === 'en'
+                    ? `+ ${stockAnalysis.resolvedItems.length - 3} more items...`
+                    : `+ ${stockAnalysis.resolvedItems.length - 3} عناصر إضافية...`}
                 </div>
               )}
             </div>
@@ -192,23 +206,27 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
         {/* Footer Price & CTA */}
         <div className="pt-3 border-t border-[#F8DDE6]/70 flex items-center justify-between gap-2">
           <div>
-            <div className="flex items-baseline gap-1.5 flex-wrap">
+            <div className="flex items-baseline gap-1.5 flex-wrap tabular-nums">
               <span className="text-lg font-black text-[#AD647D]">{displayPrice}</span>
-              <span className="text-[11px] font-bold text-[#AD647D]">ر.س</span>
+              <span className="text-[11px] font-bold text-[#AD647D]">{language === 'en' ? 'SAR' : 'ر.س'}</span>
               {hasDiscount && displayOrigPrice !== null && (
-                <span className="text-xs text-gray-400 line-through font-medium mr-1">
-                  {displayOrigPrice} ر.س
+                <span className="text-xs text-gray-400 line-through font-medium mx-0.5">
+                  {displayOrigPrice} {language === 'en' ? 'SAR' : 'ر.س'}
                 </span>
               )}
             </div>
             {pkg.sizes && pkg.sizes.length > 1 && (
               <span className="text-[10px] text-[#C9A46A] font-semibold block">
-                متوفر بـ {pkg.sizes.length} أحجام
+                {language === 'en'
+                  ? `Available in ${pkg.sizes.length} sizes`
+                  : `متوفر بـ ${pkg.sizes.length} أحجام`}
               </span>
             )}
             {stockAnalysis.isAvailable && (
-              <span className="text-[10px] text-emerald-700 font-semibold block">
-                متاح ({stockAnalysis.availableCount} باقة)
+              <span className="text-[10px] text-emerald-700 font-semibold block tabular-nums">
+                {language === 'en'
+                  ? `Available (${stockAnalysis.availableCount})`
+                  : `متاح (${stockAnalysis.availableCount} باقة)`}
               </span>
             )}
           </div>
@@ -229,8 +247,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
                 });
               }}
               className="p-2.5 rounded-xl bg-[#FFF8E7] text-[#9A7432] border border-[#C9A46A]/40 hover:bg-[#FCEFC7] transition cursor-pointer"
-              title="مشاركة الباقة أو رمز QR"
-              aria-label="مشاركة الباقة"
+              title={language === 'en' ? 'Share package or QR code' : 'مشاركة الباقة أو رمز QR'}
+              aria-label={language === 'en' ? 'Share package' : 'مشاركة الباقة'}
             >
               <Share2 className="w-4 h-4" />
             </button>
@@ -241,8 +259,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
                 onOpenDetails(pkg);
               }}
               className="p-2.5 rounded-xl bg-[#FFF4F7] text-[#AD647D] hover:bg-[#F8DDE6] transition cursor-pointer"
-              title="عرض تفاصيل الباقة"
-              aria-label="عرض تفاصيل الباقة"
+              title={language === 'en' ? 'View package details' : 'عرض تفاصيل الباقة'}
+              aria-label={language === 'en' ? 'View package details' : 'عرض تفاصيل الباقة'}
             >
               <Eye className="w-4 h-4" />
             </button>
@@ -257,7 +275,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
               }`}
             >
               <ShoppingBag className="w-3.5 h-3.5" />
-              <span>أضف للسلة</span>
+              <span>{language === 'en' ? 'Add to Cart' : 'أضف للسلة'}</span>
             </button>
           </div>
         </div>

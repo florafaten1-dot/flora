@@ -84,7 +84,9 @@ export function filterAndSortProducts({
         p.name.toLowerCase().includes(q) ||
         Boolean(p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
         (p.description || '').toLowerCase().includes(q) ||
-        Boolean(p.categoryName && p.categoryName.toLowerCase().includes(q));
+        Boolean(p.descriptionEn && p.descriptionEn.toLowerCase().includes(q)) ||
+        Boolean(p.categoryName && p.categoryName.toLowerCase().includes(q)) ||
+        Boolean(p.categoryNameEn && p.categoryNameEn.toLowerCase().includes(q));
 
       return matchesCategory && matchesOccasion && matchesFlowerType && matchesSearch;
     })

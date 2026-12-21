@@ -139,6 +139,24 @@ export function getOrderStatusLabelAr(status: string): string {
   }
 }
 
+export function getOrderStatusLabelEn(status: string): string {
+  switch (status) {
+    case 'new': return 'New Order Under Review';
+    case 'pending_payment': return 'Awaiting Confirmation';
+    case 'paid': return 'Confirmed';
+    case 'processing': return 'Being Crafted & Prepared';
+    case 'out_for_delivery': return 'Out for Delivery';
+    case 'completed': return 'Delivered Successfully';
+    case 'cancelled': return 'Cancelled';
+    case 'refunded': return 'Refunded';
+    default: return status;
+  }
+}
+
+export function getOrderStatusLabel(status: string, language: 'ar' | 'en' = 'ar'): string {
+  return language === 'en' ? getOrderStatusLabelEn(status) : getOrderStatusLabelAr(status);
+}
+
 export function calculateOrderDeliveryEstimate(
   order: Pick<Order, 'orderNumber' | 'status' | 'createdAt' | 'deliveryDate' | 'deliveryTimeSlot'>,
   supportSettings?: Partial<SupportSettings>,

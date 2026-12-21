@@ -3,18 +3,23 @@ import { Banner, BannerLinkType } from '../types';
 export const BANNER_ALLOWED_FIELDS = [
   'id',
   'title',
+  'titleEn',
   'subtitle',
+  'subtitleEn',
   'imageUrl',
   'mobileImageUrl',
   'altText',
+  'altTextEn',
   'linkType',
   'linkValue',
   'buttonText',
+  'buttonTextEn',
   'isActive',
   'order',
   'startDate',
   'endDate',
   'objectFit',
+  'translationMeta',
   'createdAt',
   'updatedAt'
 ] as const;
@@ -115,6 +120,22 @@ export function normalizeBannerDoc(id: string, data: Partial<Banner>): Banner {
   const endDate = normalizeOptionalDateString(data.endDate);
   if (endDate) normalized.endDate = endDate;
 
+  const titleEn = clampString(data.titleEn, 250);
+  if (titleEn) normalized.titleEn = titleEn;
+
+  const subtitleEn = clampString(data.subtitleEn, 400);
+  if (subtitleEn) normalized.subtitleEn = subtitleEn;
+
+  const altTextEn = clampString(data.altTextEn, 250);
+  if (altTextEn) normalized.altTextEn = altTextEn;
+
+  const buttonTextEn = clampString(data.buttonTextEn, 100);
+  if (buttonTextEn) normalized.buttonTextEn = buttonTextEn;
+
+  if (data.translationMeta && typeof data.translationMeta === 'object') {
+    normalized.translationMeta = data.translationMeta;
+  }
+
   return normalized;
 }
 
@@ -207,6 +228,22 @@ export function buildBannerCreatePayload(
 
   const endDate = normalizeOptionalDateString(bannerData.endDate);
   if (endDate) bannerState.endDate = endDate;
+
+  const titleEn = clampString(bannerData.titleEn, 250);
+  if (titleEn) bannerState.titleEn = titleEn;
+
+  const subtitleEn = clampString(bannerData.subtitleEn, 400);
+  if (subtitleEn) bannerState.subtitleEn = subtitleEn;
+
+  const altTextEn = clampString(bannerData.altTextEn, 250);
+  if (altTextEn) bannerState.altTextEn = altTextEn;
+
+  const buttonTextEn = clampString(bannerData.buttonTextEn, 100);
+  if (buttonTextEn) bannerState.buttonTextEn = buttonTextEn;
+
+  if (bannerData.translationMeta && typeof bannerData.translationMeta === 'object') {
+    bannerState.translationMeta = bannerData.translationMeta;
+  }
 
   const firestoreData = stripUndefinedFields(bannerState as unknown as Record<string, unknown>);
   return { firestoreData, bannerState };
@@ -301,11 +338,25 @@ export function buildBannerUpdatePayload(
   }
 
   const optionalStringMaxLens: Array<{
-    key: 'subtitle' | 'mobileImageUrl' | 'linkValue' | 'buttonText' | 'startDate' | 'endDate';
+    key:
+      | 'subtitle'
+      | 'subtitleEn'
+      | 'titleEn'
+      | 'altTextEn'
+      | 'buttonTextEn'
+      | 'mobileImageUrl'
+      | 'linkValue'
+      | 'buttonText'
+      | 'startDate'
+      | 'endDate';
     maxLen: number;
     isDate?: boolean;
   }> = [
+    { key: 'titleEn', maxLen: 250 },
     { key: 'subtitle', maxLen: 400 },
+    { key: 'subtitleEn', maxLen: 400 },
+    { key: 'altTextEn', maxLen: 250 },
+    { key: 'buttonTextEn', maxLen: 100 },
     { key: 'mobileImageUrl', maxLen: 2_000_000 },
     { key: 'linkValue', maxLen: 500 },
     { key: 'buttonText', maxLen: 100 },
@@ -330,6 +381,18 @@ export function buildBannerUpdatePayload(
       firestoreUpdate[field.key] = options.deleteFieldSentinel();
       delete (stateAssign as Record<string, unknown>)[field.key];
       stateRemoveKeys.add(field.key);
+    }
+  }
+
+  if ('translationMeta' in updates) {
+    if (updates.translationMeta && typeof updates.translationMeta === 'object') {
+      firestoreUpdate.translationMeta = updates.translationMeta;
+      stateAssign.translationMeta = updates.translationMeta;
+      stateRemoveKeys.delete('translationMeta');
+    } else {
+      firestoreUpdate.translationMeta = options.deleteFieldSentinel();
+      delete stateAssign.translationMeta;
+      stateRemoveKeys.add('translationMeta');
     }
   }
 

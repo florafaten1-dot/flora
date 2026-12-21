@@ -60,7 +60,9 @@ export const HeaderSearchBar: React.FC<HeaderSearchBarProps> = ({
         p.name,
         p.nameEn || '',
         p.description || '',
+        p.descriptionEn || '',
         p.categoryName || '',
+        p.categoryNameEn || '',
         p.category || '',
         p.flowerType || '',
         occasionText,
@@ -270,7 +272,11 @@ export const HeaderSearchBar: React.FC<HeaderSearchBarProps> = ({
                               {isEn && p.nameEn ? p.nameEn : p.name}
                             </div>
                             <div className="flex items-center gap-2 text-[10px] text-gray-500 mt-0.5">
-                              <span className="truncate">{p.categoryName || (isEn ? 'Bouquet' : 'باقة ورد')}</span>
+                              <span className="truncate">
+                                {isEn && p.categoryNameEn
+                                  ? p.categoryNameEn
+                                  : (p.categoryName || (isEn ? 'Bouquet' : 'باقة ورد'))}
+                              </span>
                               {disc.hasDiscount && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-rose-50 text-rose-700 font-bold border border-rose-200">
                                   <Tag className="w-2.5 h-2.5" />

@@ -38,6 +38,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
   } = priceSummary;
 
   const displayName = isEn && product.nameEn ? product.nameEn : product.name;
+  const displayDesc = isEn && product.descriptionEn ? product.descriptionEn : product.description;
+  const displayCategoryName = isEn && product.categoryNameEn ? product.categoryNameEn : (product.categoryName || 'Flora Faten');
   const currencyLabel = isEn ? 'SAR' : 'ر.س';
 
   return (
@@ -151,7 +153,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                 type: 'product',
                 id: product.id,
                 name: displayName,
-                description: product.description,
+                description: displayDesc,
                 currentPrice,
                 imageUrl: product.image
               });
@@ -179,7 +181,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
           {/* Category & Rating */}
           <div className="flex items-center justify-between text-xs mb-1">
             <span className="text-[#C9A46A] font-bold text-[10px] sm:text-[11px] tracking-wide">
-              {product.categoryName || 'Flora Faten'}
+              {displayCategoryName}
             </span>
             <div className="flex items-center gap-1 text-[#2D141E]">
               <Star className={`w-3 h-3 ${displayCount > 0 ? 'fill-[#C9A46A] text-[#C9A46A]' : 'text-[#C9A46A]/60'}`} />
@@ -209,7 +211,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
 
           {/* Description snippet */}
           <p className="text-[10px] sm:text-[11px] text-[#5D2B3D]/70 mt-1 line-clamp-1 sm:line-clamp-2 leading-relaxed">
-            {product.description}
+            {displayDesc}
           </p>
 
           {/* Low Stock Indicator */}
@@ -245,7 +247,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
                 {product.sizes.length > 1
                   ? (isEn ? `Multiple sizes (${product.sizes.length})` : `متوفر بـ ${product.sizes.length} أحجام`)
                   : product.sizes[0]?.capacity
-                  ? (isEn ? `Capacity: ${product.sizes[0].capacity}` : `السعة: ${product.sizes[0].capacity}`)
+                  ? (isEn
+                      ? `Capacity: ${product.sizes[0].capacityEn || product.sizes[0].capacity}`
+                      : `السعة: ${product.sizes[0].capacity}`)
                   : ''}
               </span>
             )}

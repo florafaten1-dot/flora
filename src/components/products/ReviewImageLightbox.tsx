@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { X, ChevronRight, ChevronLeft, ZoomIn, ZoomOut } from 'lucide-react';
+import { useStore } from '../../context/StoreContext';
 
 interface ReviewImageLightboxProps {
   images: string[];
@@ -16,6 +17,8 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
   title,
   onClose
 }) => {
+  const { language } = useStore();
+  const isEn = language === 'en';
   const [activeIndex, setActiveIndex] = React.useState(
     Math.max(0, Math.min(initialIndex, Math.max(0, images.length - 1)))
   );
@@ -30,17 +33,21 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (images.length > 1 && e.key === 'ArrowRight') {
-        setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
+        setActiveIndex((prev) =>
+          isEn ? (prev + 1) % images.length : (prev - 1 + images.length) % images.length
+        );
         setZoomed(false);
       }
       if (images.length > 1 && e.key === 'ArrowLeft') {
-        setActiveIndex((prev) => (prev + 1) % images.length);
+        setActiveIndex((prev) =>
+          isEn ? (prev - 1 + images.length) % images.length : (prev + 1) % images.length
+        );
         setZoomed(false);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [images.length, onClose]);
+  }, [images.length, onClose, isEn]);
 
   if (!images || images.length === 0) return null;
   const currentUrl = images[activeIndex];
@@ -51,7 +58,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={title || 'معرض صور التقييم'}
+      aria-label={title || (isEn ? 'Review photo gallery' : 'معرض صور التقييم')}
     >
       <div
         className="relative w-full max-w-3xl bg-white rounded-3xl border border-[#F8DDE6] shadow-2xl overflow-hidden flex flex-col"
@@ -60,7 +67,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
         {/* Header Bar */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#F8DDE6] bg-[#FFF9FA]">
           <div className="flex items-center gap-2 text-xs text-[#2D141E] min-w-0">
-            <span className="font-bold truncate">{title || 'صور تجربة العميل'}</span>
+            <span className="font-bold truncate">{title || (isEn ? 'Customer Review Photos' : 'صور تجربة العميل')}</span>
             {reviewerName && (
               <>
                 <span className="text-[#AD647D]/50" aria-hidden="true">·</span>
@@ -78,17 +85,17 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
               type="button"
               onClick={() => setZoomed((z) => !z)}
               className="min-w-[38px] min-h-[38px] px-3 rounded-xl bg-white border border-[#F8DDE6] text-[#AD647D] hover:bg-[#FFF0F4] transition flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer"
-              title={zoomed ? 'تصغير الصورة' : 'تكبير الصورة'}
+              title={zoomed ? (isEn ? 'Zoom out' : 'تصغير الصورة') : (isEn ? 'Zoom in' : 'تكبير الصورة')}
             >
               {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
-              <span className="hidden sm:inline">{zoomed ? 'تصغير' : 'تكبير'}</span>
+              <span className="hidden sm:inline">{zoomed ? (isEn ? 'Zoom Out' : 'تصغير') : (isEn ? 'Zoom In' : 'تكبير')}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
               className="w-9 h-9 rounded-xl bg-white border border-[#F8DDE6] text-[#2D141E] hover:bg-[#AD647D] hover:text-white transition flex items-center justify-center cursor-pointer"
-              aria-label="إغلاق المعرض"
+              aria-label={isEn ? 'Close gallery' : 'إغلاق المعرض'}
             >
               <X className="w-4 h-4" />
             </button>
@@ -99,7 +106,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
         <div className="relative bg-[#1A0D12]/5 flex items-center justify-center min-h-[280px] max-h-[65vh] overflow-auto p-3 sm:p-6">
           <img
             src={currentUrl}
-            alt={`صورة تقييم ${activeIndex + 1}`}
+            alt={isEn ? `Review photo ${activeIndex + 1}` : `صورة تقييم ${activeIndex + 1}`}
             referrerPolicy="no-referrer"
             onClick={() => setZoomed((z) => !z)}
             className={`max-h-[58vh] rounded-2xl object-contain transition-transform duration-200 cursor-zoom-in select-none ${
@@ -115,10 +122,10 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
                   setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
                   setZoomed(false);
                 }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 border border-[#F8DDE6] text-[#AD647D] hover:bg-[#AD647D] hover:text-white shadow-md flex items-center justify-center transition cursor-pointer"
-                aria-label="الصورة السابقة"
+                className={`absolute ${isEn ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 border border-[#F8DDE6] text-[#AD647D] hover:bg-[#AD647D] hover:text-white shadow-md flex items-center justify-center transition cursor-pointer`}
+                aria-label={isEn ? 'Previous photo' : 'الصورة السابقة'}
               >
-                <ChevronRight className="w-5 h-5" />
+                {isEn ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
               </button>
               <button
                 type="button"
@@ -126,10 +133,10 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
                   setActiveIndex((prev) => (prev + 1) % images.length);
                   setZoomed(false);
                 }}
-                className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 border border-[#F8DDE6] text-[#AD647D] hover:bg-[#AD647D] hover:text-white shadow-md flex items-center justify-center transition cursor-pointer"
-                aria-label="الصورة التالية"
+                className={`absolute ${isEn ? 'right-3' : 'left-3'} top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 border border-[#F8DDE6] text-[#AD647D] hover:bg-[#AD647D] hover:text-white shadow-md flex items-center justify-center transition cursor-pointer`}
+                aria-label={isEn ? 'Next photo' : 'الصورة التالية'}
               >
-                <ChevronLeft className="w-5 h-5" />
+                {isEn ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
               </button>
             </>
           )}
@@ -154,7 +161,7 @@ export const ReviewImageLightbox: React.FC<ReviewImageLightboxProps> = ({
               >
                 <img
                   src={img}
-                  alt={`مصغرة ${idx + 1}`}
+                  alt={isEn ? `Thumbnail ${idx + 1}` : `مصغرة ${idx + 1}`}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />

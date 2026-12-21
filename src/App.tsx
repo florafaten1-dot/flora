@@ -45,6 +45,15 @@ import {
   resolveCurrentProductPrice,
   truncateDescription
 } from './lib/shareLinks';
+import { applyBilingualSeoTags, getDefaultStoreSeo } from './lib/seoMeta';
+import {
+  buildLocalizedPathname,
+  formatCurrencyLabel,
+  getLocalizedPackageDescription,
+  getLocalizedPackageName,
+  getLocalizedProductDescription,
+  getLocalizedProductName
+} from './lib/i18nHelpers';
 import { ShieldAlert, Sparkles, X, Scale } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
@@ -106,8 +115,10 @@ const MainAppContent: React.FC = () => {
       if (ref) {
         nextParams.set(current.searchParams.has('aff') ? 'aff' : 'ref', ref);
       }
+      const localizedPath =
+        language === 'en' ? buildLocalizedPathname(targetPathname, 'en') : targetPathname;
       const qs = nextParams.toString();
-      return qs ? `${targetPathname}?${qs}` : targetPathname;
+      return qs ? `${localizedPath}?${qs}` : localizedPath;
     } catch {
       return targetPathname;
     }
@@ -391,49 +402,85 @@ const MainAppContent: React.FC = () => {
     return () => window.removeEventListener('popstate', parseItemFromUrl);
   }, [loadingData, packagesLoading, products, packages, visibleProducts, visiblePackages]);
 
-  // Keep browser tab <title> & dynamic Open Graph metadata synchronized when viewing an item directly
+  // Keep browser tab <title>, hreflang, canonical & dynamic Open Graph metadata synchronized
   React.useEffect(() => {
-    const defaultTitle = 'Flora Faten | فلورا فاتن - بوكيهات ورد ساتان وهدايا فاخرة في مكة المكرمة';
-    const setMeta = (selector: string, content: string) => {
-      const el = document.querySelector(selector);
-      if (el) el.setAttribute('content', content);
-    };
+    const defaultSeo = getDefaultStoreSeo(language, settings.publicSiteUrl);
 
     if (selectedProduct && selectedProduct.isActive !== false) {
       const { currentPrice } = resolveCurrentProductPrice(selectedProduct);
-      const url = getPermanentProductUrl(selectedProduct.id, settings.publicSiteUrl);
-      const desc = truncateDescription(selectedProduct.description, 150);
-      const title = `${selectedProduct.name} — ${currentPrice} ر.س | Flora Faten`;
-      document.title = title;
-      setMeta('meta[property="og:title"]', title);
-      setMeta('meta[property="og:url"]', url);
-      if (desc) setMeta('meta[property="og:description"]', desc);
+      const arUrl = getPermanentProductUrl(selectedProduct.id, settings.publicSiteUrl, undefined, 'ar');
+      const enUrl = getPermanentProductUrl(selectedProduct.id, settings.publicSiteUrl, undefined, 'en');
+      const canonicalUrl = language === 'en' ? enUrl : arUrl;
+      const localizedName = getLocalizedProductName(selectedProduct, language);
+      const localizedDesc =
+        truncateDescription(getLocalizedProductDescription(selectedProduct, language), 155) ||
+        defaultSeo.description;
+      const title = `${localizedName} — ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`;
+      applyBilingualSeoTags({
+        language,
+        title,
+        description: localizedDesc,
+        canonicalUrl,
+        arUrl,
+        enUrl,
+        configuredPublicSiteUrl: settings.publicSiteUrl
+      });
       return;
     }
 
     if (selectedPackageForModal && selectedPackageForModal.isActive) {
       const { currentPrice } = resolveCurrentPackagePrice(selectedPackageForModal);
-      const url = getPermanentPackageUrl(selectedPackageForModal.id, settings.publicSiteUrl);
-      const desc = truncateDescription(selectedPackageForModal.description, 150);
-      const title = `${selectedPackageForModal.name} — ${currentPrice} ر.س | Flora Faten`;
-      document.title = title;
-      setMeta('meta[property="og:title"]', title);
-      setMeta('meta[property="og:url"]', url);
-      if (desc) setMeta('meta[property="og:description"]', desc);
+      const arUrl = getPermanentPackageUrl(selectedPackageForModal.id, settings.publicSiteUrl, undefined, 'ar');
+      const enUrl = getPermanentPackageUrl(selectedPackageForModal.id, settings.publicSiteUrl, undefined, 'en');
+      const canonicalUrl = language === 'en' ? enUrl : arUrl;
+      const localizedName = getLocalizedPackageName(selectedPackageForModal, language);
+      const localizedDesc =
+        truncateDescription(getLocalizedPackageDescription(selectedPackageForModal, language), 155) ||
+        defaultSeo.description;
+      const title = `${localizedName} — ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`;
+      applyBilingualSeoTags({
+        language,
+        title,
+        description: localizedDesc,
+        canonicalUrl,
+        arUrl,
+        enUrl,
+        configuredPublicSiteUrl: settings.publicSiteUrl
+      });
       return;
     }
 
     if (unavailableDirectItem) {
-      const title = unavailableDirectItem.type === 'package'
-        ? 'الباقة غير متاحة حالياً | Flora Faten'
-        : 'المنتج غير متاح حالياً | Flora Faten';
-      document.title = title;
-      setMeta('meta[property="og:title"]', title);
+      const title =
+        language === 'en'
+          ? unavailableDirectItem.type === 'package'
+            ? 'Package Unavailable | Flora Faten'
+            : 'Product Unavailable | Flora Faten'
+          : unavailableDirectItem.type === 'package'
+          ? 'الباقة غير متاحة حالياً | Flora Faten'
+          : 'المنتج غير متاح حالياً | Flora Faten';
+      applyBilingualSeoTags({
+        language,
+        title,
+        description: defaultSeo.description,
+        canonicalUrl: defaultSeo.canonicalUrl,
+        arUrl: defaultSeo.arUrl,
+        enUrl: defaultSeo.enUrl,
+        configuredPublicSiteUrl: settings.publicSiteUrl
+      });
       return;
     }
 
-    document.title = defaultTitle;
-  }, [selectedProduct, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl]);
+    applyBilingualSeoTags({
+      language,
+      title: defaultSeo.title,
+      description: defaultSeo.description,
+      canonicalUrl: defaultSeo.canonicalUrl,
+      arUrl: defaultSeo.arUrl,
+      enUrl: defaultSeo.enUrl,
+      configuredPublicSiteUrl: settings.publicSiteUrl
+    });
+  }, [selectedProduct, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl, language]);
 
   // Open standalone Product Details Page with canonical /product/:id URL & history state
   const handleOpenProduct = (product: Product) => {

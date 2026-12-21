@@ -9,6 +9,9 @@
         "name": { "type": "string" },
         "nameEn": { "type": "string" },
         "description": { "type": "string" },
+        "descriptionEn": { "type": "string" },
+        "careInstructions": { "type": "string" },
+        "careInstructionsEn": { "type": "string" },
         "price": { "type": "number" },
         "salePrice": { "type": "number" },
         "discountEnabled": { "type": "boolean" },
@@ -16,6 +19,8 @@
         "discountEndDate": { "type": "string" },
         "discountNoEndDate": { "type": "boolean" },
         "category": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "categoryNameEn": { "type": "string" },
         "image": { "type": "string" },
         "stock": { "type": "number" },
         "colors": { "type": "array" },
@@ -26,6 +31,7 @@
         "rating": { "type": "number" },
         "reviewsCount": { "type": "number" },
         "lastOrderId": { "type": "string" },
+        "translationMeta": { "type": "object" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -50,6 +56,7 @@
         "isActive": { "type": "boolean" },
         "displayOrder": { "type": "number" },
         "allowCardMessage": { "type": "boolean" },
+        "translationMeta": { "type": "object" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -65,11 +72,14 @@
         "nameEn": { "type": "string", "maxLength": 150 },
         "emoji": { "type": "string", "maxLength": 16 },
         "description": { "type": "string", "maxLength": 500 },
+        "descriptionEn": { "type": "string", "maxLength": 500 },
         "badge": { "type": "string", "maxLength": 80 },
+        "badgeEn": { "type": "string", "maxLength": 80 },
         "bgGradient": { "type": "string", "maxLength": 200 },
         "isActive": { "type": "boolean" },
         "order": { "type": "number" },
         "isDefault": { "type": "boolean" },
+        "translationMeta": { "type": "object" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -82,9 +92,13 @@
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "nameEn": { "type": "string" },
         "slug": { "type": "string" },
         "image": { "type": "string" },
-        "order": { "type": "number" }
+        "description": { "type": "string" },
+        "descriptionEn": { "type": "string" },
+        "order": { "type": "number" },
+        "translationMeta": { "type": "object" }
       },
       "required": ["name", "slug"]
     },
@@ -119,20 +133,26 @@
       "type": "object",
       "properties": {
         "storeName": { "type": "string" },
+        "storeNameEn": { "type": "string" },
         "tagline": { "type": "string" },
+        "taglineEn": { "type": "string" },
         "phone": { "type": "string" },
         "whatsapp": { "type": "string" },
+        "addressEn": { "type": "string" },
         "deliveryFeeDefault": { "type": "number" },
         "freeDeliveryThreshold": { "type": "number" },
         "minOrderAmount": { "type": "number" },
         "logoUrl": { "type": "string" },
         "logoStoragePath": { "type": "string" },
         "announcementText": { "type": "string" },
+        "announcementTextEn": { "type": "string" },
         "announcementActive": { "type": "boolean" },
         "filterSettings": { "type": "object" },
         "bottomNavSettings": { "type": "object" },
         "supportSettings": { "type": "object" },
         "productDiscounts": { "type": "object" },
+        "packageCustomizations": { "type": "object" },
+        "translationMeta": { "type": "object" },
         "updatedAt": { "type": "string" }
       },
       "required": ["storeName"]
@@ -210,34 +230,111 @@
       },
       "required": ["affiliateId", "amount", "status"]
     },
+    "AffiliateTransaction": {
+      "title": "AffiliateTransaction",
+      "description": "سجل قيود العمولات والاسترجاع غير القابل للتعديل للمسوقين",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "affiliateId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string" },
+        "orderTotal": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["approved", "reversed"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "reversedAt": { "type": "string" }
+      },
+      "required": ["id", "affiliateId", "orderId", "commissionAmount", "status", "createdAt"]
+    },
     "Banner": {
       "title": "Banner",
       "description": "بنرات الصفحة الرئيسية والعروض الترويجية",
       "type": "object",
       "properties": {
         "title": { "type": "string" },
+        "titleEn": { "type": "string" },
         "subtitle": { "type": "string" },
+        "subtitleEn": { "type": "string" },
+        "altText": { "type": "string" },
+        "altTextEn": { "type": "string" },
+        "buttonText": { "type": "string" },
+        "buttonTextEn": { "type": "string" },
         "imageUrl": { "type": "string" },
         "link": { "type": "string" },
         "active": { "type": "boolean" },
-        "order": { "type": "number" }
+        "order": { "type": "number" },
+        "translationMeta": { "type": "object" }
       },
       "required": ["title", "imageUrl"]
     },
     "Review": {
       "title": "Review",
-      "description": "تقييمات وآراء العملاء على المنتجات",
+      "description": "تقييمات وآراء العملاء على المنتجات مع عزل الصور وإلزام المراجعة الإدارية",
       "type": "object",
       "properties": {
-        "productId": { "type": "string" },
-        "userId": { "type": "string" },
-        "userName": { "type": "string" },
-        "userEmail": { "type": "string" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userEmail": { "type": "string", "maxLength": 200 },
         "rating": { "type": "number" },
-        "comment": { "type": "string" },
-        "createdAt": { "type": "string" }
+        "comment": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "verifiedPurchase": { "type": "boolean" },
+        "verifiedOrderId": { "type": "string", "maxLength": 128 },
+        "clientSubmissionKey": { "type": "string", "maxLength": 300 },
+        "images": { "type": "array" },
+        "stagingImages": { "type": "array" },
+        "moderatedBy": { "type": "string", "maxLength": 128 },
+        "moderatedByName": { "type": "string", "maxLength": 150 },
+        "moderatedAt": { "type": "string", "maxLength": 64 },
+        "moderationNote": { "type": "string", "maxLength": 500 },
+        "lastAuditLogId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["productId", "userName", "rating", "comment"]
+      "required": ["id", "productId", "userId", "userName", "rating", "comment", "status", "verifiedPurchase", "createdAt"]
+    },
+    "ReviewAuditLog": {
+      "title": "ReviewAuditLog",
+      "description": "سجل تدقيق مراجعة وحذف التقييمات (للقراءة فقط بعد الإنشاء)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "enum": ["approved", "rejected", "deleted"] },
+        "reviewRating": { "type": "number" },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "moderatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "moderatorName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "reviewId", "productId", "action", "moderatorUid", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "سجل تدقيق إجراءات الإدارة والصلاحيات غير القابل للتعديل أو الحذف",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetCollection": { "type": "string", "maxLength": 80 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "previousValue": { "type": "string", "maxLength": 300 },
+        "newValue": { "type": "string", "maxLength": 300 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "actorUid", "action", "createdAt"]
     },
     "SupportTicket": {
       "title": "SupportTicket",
@@ -521,6 +618,10 @@
       "schema": "Review",
       "description": "تقييمات وآراء العملاء على المنتجات"
     },
+    "/reviewAuditLogs/{logId}": {
+      "schema": "ReviewAuditLog",
+      "description": "سجل تدقيق مراجعة وحذف التقييمات"
+    },
     "/storeSettings/{settingId}": {
       "schema": "StoreSettings",
       "description": "إعدادات المتجر العامة"
@@ -540,6 +641,10 @@
     "/payouts/{payoutId}": {
       "schema": "PayoutRequest",
       "description": "طلبات سحب العمولات والأرباح"
+    },
+    "/affiliateTransactions/{transId}": {
+      "schema": "AffiliateTransaction",
+      "description": "سجل قيود عمولات المسوقين الصادر من الخادم"
     },
     "/banners/{bannerId}": {
       "schema": "Banner",
@@ -584,6 +689,22 @@
     "/emailAuditLogs/{auditId}": {
       "schema": "EmailAuditLog",
       "description": "سجل تدقيق إجراءات البريد غير القابل للتعديل"
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": "AdminAuditLog",
+      "description": "سجل تدقيق إجراءات الإدارة غير القابل للتعديل أو الحذف"
+    },
+    "/translationCache/{cacheKey}": {
+      "schema": "TranslationCache",
+      "description": "تخزين مؤقت للترجمات العربية إلى الإنجليزية لتوفير الحصة المجانية"
+    },
+    "/translationQuota/{quotaDate}": {
+      "schema": "TranslationQuota",
+      "description": "متابعة حدود الاستهلاك اليومي للحصة المجانية لخدمة الترجمة"
+    },
+    "/translationJobs/{jobId}": {
+      "schema": "TranslationJob",
+      "description": "حالة مهام الترجمة الجماعية للمحتوى الحالي مع الإيقاف والاستكمال"
     }
   }
 }

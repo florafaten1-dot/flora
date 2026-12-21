@@ -11,6 +11,12 @@ import {
 import { useStore } from '../../context/StoreContext';
 import { Banner } from '../../types';
 import { isSafeNavigationUrl } from '../../lib/urlSafety';
+import {
+  getLocalizedBannerAlt,
+  getLocalizedBannerButton,
+  getLocalizedBannerSubtitle,
+  getLocalizedBannerTitle
+} from '../../lib/i18nHelpers';
 
 interface HeroBannerSliderProps {
   onNavigate: (tab: string) => void;
@@ -239,7 +245,10 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
               {activeBanners.map((banner, index) => {
                 const dest = resolveBannerDestination(banner);
                 const hasClickAction = dest.hasDestination;
-                const trimmedButtonText = (banner.buttonText || '').trim();
+                const localizedTitle = getLocalizedBannerTitle(banner, language);
+                const localizedSubtitle = getLocalizedBannerSubtitle(banner, language);
+                const localizedAlt = getLocalizedBannerAlt(banner, language);
+                const trimmedButtonText = getLocalizedBannerButton(banner, language).trim();
                 const showCtaButton = hasClickAction && Boolean(trimmedButtonText);
                 const CtaArrow = dest.isExternalHttp
                   ? ExternalLink
@@ -258,7 +267,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                         )}
                         <img
                           src={banner.imageUrl}
-                          alt={banner.altText || banner.title || 'Flora Faten'}
+                          alt={localizedAlt || localizedTitle || 'Flora Faten'}
                           loading={index === 0 ? 'eager' : 'lazy'}
                           decoding="async"
                           {...(index === 0 ? { fetchPriority: 'high' as const } : {})}
@@ -273,7 +282,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                     )}
 
                     {/* Text & CTA Overlay */}
-                    {(banner.title || banner.subtitle || showCtaButton) && (
+                    {(localizedTitle || localizedSubtitle || showCtaButton) && (
                       <div
                         className={`absolute inset-0 bg-gradient-to-t from-black/65 via-black/25 to-transparent flex flex-col justify-end sm:justify-center p-4 sm:p-8 md:p-12 text-white text-start ${
                           isRtl
@@ -282,15 +291,15 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                         }`}
                       >
                         <div className="max-w-xl space-y-2 sm:space-y-3 animate-fadeIn">
-                          {banner.title && (
+                          {localizedTitle && (
                             <h2 className="text-base sm:text-2xl md:text-3xl lg:text-4xl font-black font-serif-lux leading-tight drop-shadow-md">
-                              {banner.title}
+                              {localizedTitle}
                             </h2>
                           )}
 
-                          {banner.subtitle && (
+                          {localizedSubtitle && (
                             <p className="text-xs sm:text-sm md:text-base text-pink-100/95 line-clamp-2 max-w-lg drop-shadow-sm font-medium">
-                              {banner.subtitle}
+                              {localizedSubtitle}
                             </p>
                           )}
 
@@ -322,7 +331,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                         href={dest.safeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        aria-label={banner.title || trimmedButtonText || 'Flora Faten'}
+                        aria-label={localizedTitle || trimmedButtonText || 'Flora Faten'}
                         className="block w-full h-full focus:outline-hidden"
                       >
                         {slideVisual}
@@ -356,7 +365,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  isRtl ? goToPrev() : goToPrev();
+                  goToPrev();
                 }}
                 className={`absolute ${
                   isRtl ? 'right-2 sm:right-4' : 'left-2 sm:left-4'

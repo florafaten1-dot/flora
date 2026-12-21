@@ -80,24 +80,44 @@ class FirestoreRulesSimulator {
     );
   }
 
-  private isStaff(ctx: SecurityContext): boolean {
+  private isOwner(ctx: SecurityContext): boolean {
     if (this.isSuperAdmin(ctx)) return true;
+    if (!ctx.auth) return false;
+    const userDoc = this.state.users[ctx.auth.uid];
+    if (!userDoc || userDoc.status === 'suspended') return false;
+    return userDoc.role === 'owner';
+  }
+
+  private isAdmin(ctx: SecurityContext): boolean {
+    if (this.isOwner(ctx)) return true;
+    if (!ctx.auth) return false;
+    const userDoc = this.state.users[ctx.auth.uid];
+    if (!userDoc || userDoc.status === 'suspended') return false;
+    return userDoc.role === 'admin';
+  }
+
+  private isStaff(ctx: SecurityContext): boolean {
+    if (this.isAdmin(ctx)) return true;
     if (!ctx.auth) return false;
     const userDoc = this.state.users[ctx.auth.uid];
     if (!userDoc) return false;
     if (userDoc.status === 'suspended') return false;
-    return ['owner', 'admin', 'employee'].includes(userDoc.role);
+    return userDoc.role === 'employee';
   }
 
-  // 1. Store Settings
+  // 1. Store Settings (Admin-only settings; Staff packageCustomizations only)
   canReadSettings(): boolean {
     return true;
   }
-  canWriteSettings(ctx: SecurityContext): boolean {
-    return this.isStaff(ctx);
+  canWriteSettings(ctx: SecurityContext, affectedKeys: string[] = ['minOrderAmount']): boolean {
+    if (this.isAdmin(ctx)) return true;
+    if (this.isStaff(ctx)) {
+      return affectedKeys.every((k) => k === 'packageCustomizations' || k === 'updatedAt');
+    }
+    return false;
   }
 
-  // 2. Products Catalog (with Pillar 7 Atomic Order Stock Decrement)
+  // 2. Products Catalog (Staff-only direct mutations; checkout decrements happen inside server transaction)
   canReadProducts(): boolean {
     return true;
   }
@@ -110,30 +130,10 @@ class FirestoreRulesSimulator {
   canUpdateProduct(
     ctx: SecurityContext,
     productId: string,
-    updatedFields: Record<string, any>,
-    atomicPendingOrderId?: string
+    _updatedFields?: Record<string, any>
   ): boolean {
-    if (this.isStaff(ctx)) return true;
-
-    const existing = this.state.products[productId];
-    if (!existing) return false;
-
-    const allowedKeys = ['stock', 'colors', 'lastOrderId', 'updatedAt'];
-    const changedKeys = Object.keys(updatedFields);
-    if (!changedKeys.every((k) => allowedKeys.includes(k))) return false;
-    if (typeof updatedFields.lastOrderId !== 'string' || !updatedFields.lastOrderId) return false;
-
-    if ('stock' in updatedFields) {
-      if (typeof updatedFields.stock !== 'number' || updatedFields.stock < 0) return false;
-      if (updatedFields.stock > existing.stock) return false;
-    }
-
-    // Must not reference an already-existing order; must match newly committed batch/tx orderId
-    const orderAlreadyExists = Boolean(this.state.orders[updatedFields.lastOrderId]);
-    if (orderAlreadyExists) return false;
-    if (!atomicPendingOrderId || atomicPendingOrderId !== updatedFields.lastOrderId) return false;
-
-    return true;
+    if (!this.state.products[productId]) return false;
+    return this.isStaff(ctx);
   }
 
   // 3. Coordinated Packages (Strict Active-Only Public Visibility)
@@ -156,45 +156,25 @@ class FirestoreRulesSimulator {
     return this.isStaff(ctx);
   }
 
-  // 5. Coupons & Discounts (Pillar 7 Atomic Usage Increment)
-  canReadCoupons(): boolean {
-    return true;
+  // 5. Coupons & Discounts (Staff read-only for employees, Admin CRUD; checkout validated server-side)
+  canGetCoupon(ctx: SecurityContext): boolean {
+    return this.isStaff(ctx);
+  }
+  canListCoupons(ctx: SecurityContext): boolean {
+    return this.isStaff(ctx);
   }
   canUpdateCoupon(
     ctx: SecurityContext,
     couponId: string,
-    updatedFields: Record<string, any>,
-    atomicPendingOrderId?: string
+    _updatedFields?: Record<string, any>
   ): boolean {
-    if (this.isStaff(ctx)) return true;
-    const existing = this.state.coupons[couponId];
-    if (!existing) return false;
-
-    const allowedKeys = ['usageCount', 'lastOrderId', 'updatedAt'];
-    if (!Object.keys(updatedFields).every((k) => allowedKeys.includes(k))) return false;
-    if (typeof updatedFields.lastOrderId !== 'string' || !updatedFields.lastOrderId) return false;
-    if (typeof updatedFields.usageCount !== 'number' || updatedFields.usageCount !== existing.usageCount + 1) {
-      return false;
-    }
-    if (this.state.orders[updatedFields.lastOrderId]) return false;
-    if (!atomicPendingOrderId || atomicPendingOrderId !== updatedFields.lastOrderId) return false;
-    return true;
+    if (!this.state.coupons[couponId]) return false;
+    return this.isAdmin(ctx);
   }
 
-  // 6. Orders (Minimum 20 SAR, Makkah Only)
-  canCreateOrder(ctx: SecurityContext, orderData: any): boolean {
-    if (typeof orderData.customerName !== 'string' || orderData.customerName.length < 2) return false;
-    if (typeof orderData.customerPhone !== 'string' || orderData.customerPhone.length < 9) return false;
-    if (typeof orderData.deliveryCity !== 'string' || !orderData.deliveryCity.includes('مكة')) return false;
-    if (typeof orderData.deliveryDistrict !== 'string' || orderData.deliveryDistrict.length < 2) return false;
-    if (typeof orderData.deliveryAddress !== 'string' || orderData.deliveryAddress.length < 3) return false;
-    if (typeof orderData.subtotal !== 'number' || orderData.subtotal < 20) return false;
-    if (typeof orderData.total !== 'number' || orderData.total < 20) return false;
-    if (!['new', 'pending_payment'].includes(orderData.status)) return false;
-    if (!['unpaid', 'pending'].includes(orderData.paymentStatus)) return false;
-    if (!Array.isArray(orderData.items) || orderData.items.length === 0) return false;
-    if (ctx.auth !== null && orderData.userId && orderData.userId !== ctx.auth.uid) return false;
-    return true;
+  // 6. Orders (Server-Only Creation & Status Transitions via /api/orders/*; Direct client writes blocked)
+  canCreateOrder(_ctx: SecurityContext, _orderData: any): boolean {
+    return false;
   }
 
   canListOrders(ctx: SecurityContext): boolean {
@@ -209,15 +189,15 @@ class FirestoreRulesSimulator {
     return false;
   }
 
-  canUpdateOrder(ctx: SecurityContext): boolean {
-    return this.isStaff(ctx);
+  canUpdateOrder(_ctx: SecurityContext): boolean {
+    return false;
   }
 
   canDeleteOrder(ctx: SecurityContext): boolean {
-    return this.isStaff(ctx);
+    return this.isAdmin(ctx);
   }
 
-  // 7. Users Profiles & Anti-Privilege Escalation
+  // 7. Users Profiles & Strict Tiered Anti-Privilege Escalation
   canReadUser(ctx: SecurityContext, userId: string): boolean {
     if (!ctx.auth) return false;
     return ctx.auth.uid === userId || this.isStaff(ctx);
@@ -235,8 +215,17 @@ class FirestoreRulesSimulator {
   canUpdateUser(ctx: SecurityContext, userId: string, updatedFields: Record<string, any>): boolean {
     if (this.isSuperAdmin(ctx)) return true;
     const targetUser = this.state.users[userId];
-    if (this.isStaff(ctx)) {
-      if (updatedFields.role === 'owner' || targetUser?.role === 'owner') return false;
+    if (this.isOwner(ctx)) {
+      if (targetUser?.role === 'owner' || updatedFields.role === 'owner') return false;
+      return true;
+    }
+    if (this.isAdmin(ctx)) {
+      if (
+        ['owner', 'admin'].includes(targetUser?.role || '') ||
+        ['owner', 'admin'].includes(updatedFields.role || '')
+      ) {
+        return false;
+      }
       return true;
     }
     if (ctx.auth && ctx.auth.uid === userId) {
@@ -256,22 +245,25 @@ class FirestoreRulesSimulator {
     return false;
   }
 
-  // 8. Affiliates
+  // 8. Affiliates & Payouts (Employee DENIED; Admin + own affiliate read-only on financial fields)
   canReadAffiliate(ctx: SecurityContext, affiliateId: string): boolean {
-    if (this.isStaff(ctx)) return true;
+    if (this.isAdmin(ctx)) return true;
     const aff = this.state.affiliates[affiliateId];
     if (aff && ctx.auth && aff.userId === ctx.auth.uid) return true;
     return false;
   }
 
   canUpdateAffiliate(ctx: SecurityContext, affiliateId: string, updatedFields: Record<string, any>): boolean {
-    if (this.isStaff(ctx)) return true;
+    if (this.isAdmin(ctx)) return true;
     const aff = this.state.affiliates[affiliateId];
     if (aff && ctx.auth && aff.userId === ctx.auth.uid) {
-      const allowedKeys = ['fullName', 'phone', 'email', 'bankName', 'iban', 'accountHolder', 'socialLinks', 'updatedAt'];
+      const allowedKeys = [
+        'name', 'fullName', 'phone', 'email', 'bankName', 'iban',
+        'accountHolder', 'socialChannels', 'socialLinks', 'notes', 'updatedAt'
+      ];
       const attemptedKeys = Object.keys(updatedFields);
       const hasFinancialField = attemptedKeys.some((k) =>
-        ['totalOrders', 'totalSales', 'totalEarnings', 'pendingBalance', 'paidBalance', 'commissionValue', 'status'].includes(k)
+        ['totalOrders', 'totalSales', 'totalEarnings', 'pendingBalance', 'paidEarnings', 'commissionValue', 'status'].includes(k)
       );
       if (hasFinancialField) return false;
       return attemptedKeys.every((k) => allowedKeys.includes(k));
@@ -279,9 +271,19 @@ class FirestoreRulesSimulator {
     return false;
   }
 
-  // 9. Payouts
+  // 9. Payouts & Ledger (Server-only creation; Employee DENIED read/write; Admin processing only)
+  canReadPayout(ctx: SecurityContext, payoutId: string): boolean {
+    if (this.isAdmin(ctx)) return true;
+    const pay = this.state.payouts[payoutId];
+    return Boolean(pay && ctx.auth && (pay.affiliateId === ctx.auth.uid || pay.affiliateId === `aff_${ctx.auth.uid}`));
+  }
+
+  canCreatePayout(): boolean {
+    return false;
+  }
+
   canUpdatePayout(ctx: SecurityContext): boolean {
-    return this.isStaff(ctx);
+    return this.isAdmin(ctx);
   }
 
   // 10. Support Tickets & Confidential Staff Internal Notes
@@ -586,6 +588,7 @@ console.log('================================================================\n'
 const mockState: FirestoreState = {
   users: {
     'admin_owner': { role: 'owner', email: 'floraf.aten1@gmail.com', status: 'active', isStaff: true },
+    'admin_mgr': { role: 'admin', email: 'admin@florafaten.store', status: 'active', isStaff: true },
     'staff_emp': { role: 'employee', email: 'staff@florafaten.store', status: 'active', isStaff: true },
     'staff_suspended': { role: 'employee', email: 'suspended@florafaten.store', status: 'suspended', isStaff: true },
     'cust_123': { role: 'customer', email: 'cust1@example.com', status: 'active', displayName: 'فاطمة مكة' },
@@ -693,29 +696,30 @@ const storageSim = new StorageRulesSimulator();
 const guestCtx: SecurityContext = { auth: null };
 const customerCtx: SecurityContext = { auth: { uid: 'cust_123', token: { email: 'cust1@example.com', email_verified: true } } };
 const staffCtx: SecurityContext = { auth: { uid: 'staff_emp', token: { email: 'staff@florafaten.store', email_verified: true, role: 'employee' } } };
+const adminMgrCtx: SecurityContext = { auth: { uid: 'admin_mgr', token: { email: 'admin@florafaten.store', email_verified: true, role: 'admin' } } };
 const staffWithoutClaimCtx: SecurityContext = { auth: { uid: 'staff_emp', token: { email: 'staff@florafaten.store', email_verified: true } } };
 const suspendedStaffCtx: SecurityContext = { auth: { uid: 'staff_suspended', token: { email: 'suspended@florafaten.store', email_verified: true, role: 'employee', suspended: true } } };
 const unverifiedSuperAdminCtx: SecurityContext = { auth: { uid: 'spoofed_uid', token: { email: 'floraf.aten1@gmail.com', email_verified: false } } };
 const superAdminCtx: SecurityContext = { auth: { uid: 'admin_owner', token: { email: 'floraf.aten1@gmail.com', email_verified: true } } };
 
 // ----------------------------------------------------
-// SECTION 1: Product Stock & Catalog Security (Pillar 7)
+// SECTION 1: Product Stock & Catalog Security (Server-Only Decrement)
 // ----------------------------------------------------
-console.log('--- SECTION 1: Direct Product Stock & Pillar 7 Atomic Safeguards ---');
-assertTest('SEC-1.1', 'Non-staff (Guest) CANNOT modify product stock without atomic order linkage (BLOCKED)', sim.canUpdateProduct(guestCtx, 'prod_red_roses', { stock: 0 }) === false);
-assertTest('SEC-1.2', 'Non-staff (Customer) CANNOT inflate product stock even with atomic order (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { stock: 100, lastOrderId: 'ord_new_1' }, 'ord_new_1') === false);
-assertTest('SEC-1.3', 'Non-staff CANNOT modify product prices directly (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { price: 1, lastOrderId: 'ord_new_1' }, 'ord_new_1') === false);
-assertTest('SEC-1.4', 'Non-staff CANNOT reuse an existing orderId to decrement stock (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { stock: 4, lastOrderId: 'ord_100' }, 'ord_100') === false);
-assertTest('SEC-1.5', 'Atomic order creation CAN decrement stock with valid fresh lastOrderId (ALLOWED)', sim.canUpdateProduct(guestCtx, 'prod_red_roses', { stock: 4, lastOrderId: 'ord_new_valid' }, 'ord_new_valid') === true);
+console.log('--- SECTION 1: Direct Product Stock & Server-Only Mutation Safeguards ---');
+assertTest('SEC-1.1', 'Non-staff (Guest) CANNOT modify product stock directly (BLOCKED)', sim.canUpdateProduct(guestCtx, 'prod_red_roses', { stock: 0 }) === false);
+assertTest('SEC-1.2', 'Non-staff (Customer) CANNOT inflate product stock (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { stock: 100, lastOrderId: 'ord_new_1' }) === false);
+assertTest('SEC-1.3', 'Non-staff CANNOT modify product prices directly (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { price: 1, lastOrderId: 'ord_new_1' }) === false);
+assertTest('SEC-1.4', 'Non-staff CANNOT reuse an existing orderId to decrement stock (BLOCKED)', sim.canUpdateProduct(customerCtx, 'prod_red_roses', { stock: 4, lastOrderId: 'ord_100' }) === false);
+assertTest('SEC-1.5', 'Unauthenticated client CANNOT bypass server /api/orders/create with forged lastOrderId stock update (BLOCKED)', sim.canUpdateProduct(guestCtx, 'prod_red_roses', { stock: 4, lastOrderId: 'ord_new_valid' }) === false);
 assertTest('SEC-1.6', 'Non-staff CANNOT delete a product (BLOCKED)', sim.canDeleteProduct(customerCtx) === false);
 assertTest('SEC-1.7', 'Verified active Staff CAN update products and manage catalog (ALLOWED)', sim.canUpdateProduct(staffCtx, 'prod_red_roses', { price: 180 }) === true);
 assertTest('SEC-1.8', 'Suspended Staff CANNOT update products (BLOCKED)', sim.canUpdateProduct(suspendedStaffCtx, 'prod_red_roses', { price: 180 }) === false);
 assertTest('SEC-1.9', 'Unverified SuperAdmin email token CANNOT bypass staff checks (BLOCKED)', sim.canUpdateProduct(unverifiedSuperAdminCtx, 'prod_red_roses', { price: 1 }) === false);
 
 // ----------------------------------------------------
-// SECTION 2: Price & Order Tampering / Negative Tests (20 SAR Min)
+// SECTION 2: Server-Only Order Creation & Update Enforcement
 // ----------------------------------------------------
-console.log('\n--- SECTION 2: Price, Subtotal (20 SAR Min), Order & Delivery Boundary Tests ---');
+console.log('\n--- SECTION 2: Direct Client Order Create/Update Blocking ---');
 const validMakkahOrder = {
   customerName: 'فاطمة العتيبي',
   customerPhone: '0551122334',
@@ -729,14 +733,14 @@ const validMakkahOrder = {
   items: [{ productId: 'prod_red_roses', quantity: 1, unitPrice: 20 }]
 };
 
-assertTest('SEC-2.1', 'Valid order inside Makkah with subtotal >= 20 SAR is ACCEPTED', sim.canCreateOrder(guestCtx, validMakkahOrder) === true);
-assertTest('SEC-2.2', 'Attack: Order with delivery to Jeddah (جدة) is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, deliveryCity: 'جدة - حي الحمراء' }) === false);
-assertTest('SEC-2.3', 'Attack: Order with delivery to Riyadh (الرياض) is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, deliveryCity: 'الرياض - حي الياسمين' }) === false);
-assertTest('SEC-2.4', 'Attack: Order with subtotal < 20 SAR (e.g. 19 SAR) is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, subtotal: 19, total: 39 }) === false);
-assertTest('SEC-2.5', 'Attack: Forged total < 20 SAR is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, total: 10 }) === false);
-assertTest('SEC-2.6', 'Attack: Creating order with status "completed" is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, status: 'completed' }) === false);
-assertTest('SEC-2.7', 'Attack: Creating order with paymentStatus "paid" is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, paymentStatus: 'paid' }) === false);
-assertTest('SEC-2.8', 'Attack: Empty items array in order is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, items: [] }) === false);
+assertTest('SEC-2.1', 'Direct client order creation is STRICTLY BLOCKED even with valid payload (must use /api/orders/create)', sim.canCreateOrder(guestCtx, validMakkahOrder) === false && sim.canCreateOrder(customerCtx, validMakkahOrder) === false);
+assertTest('SEC-2.2', 'Attack: Client order outside Makkah is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, deliveryCity: 'جدة - حي الحمراء' }) === false);
+assertTest('SEC-2.3', 'Attack: Client order to Riyadh is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, deliveryCity: 'الرياض - حي الياسمين' }) === false);
+assertTest('SEC-2.4', 'Attack: Client order with subtotal < 20 SAR is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, subtotal: 19, total: 39 }) === false);
+assertTest('SEC-2.5', 'Direct client order updates (including financial/affiliate fields) are STRICTLY BLOCKED (must use /api/orders/status)', sim.canUpdateOrder(staffCtx) === false && sim.canUpdateOrder(adminMgrCtx) === false);
+assertTest('SEC-2.6', 'Attack: Creating order directly with status "completed" is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, status: 'completed' }) === false);
+assertTest('SEC-2.7', 'Attack: Creating order directly with paymentStatus "paid" is REJECTED', sim.canCreateOrder(guestCtx, { ...validMakkahOrder, paymentStatus: 'paid' }) === false);
+assertTest('SEC-2.8', 'Attack: Direct order creation by Staff/Admin from client SDK is also REJECTED', sim.canCreateOrder(adminMgrCtx, validMakkahOrder) === false);
 
 // ----------------------------------------------------
 // SECTION 3: Customer Profile & Anti-Privilege Escalation
@@ -763,17 +767,17 @@ assertTest('SEC-4.5', 'Guest/Customer CANNOT read inactive occasion (hidden_occ)
 assertTest('SEC-4.6', 'Active Staff CAN manage occasions (ALLOWED)', sim.canWriteOccasion(staffCtx) === true);
 
 // ----------------------------------------------------
-// SECTION 5: Financial Fields & Coupons Protection
+// SECTION 5: Financial Fields, Employee Isolation & Coupons Protection
 // ----------------------------------------------------
-console.log('\n--- SECTION 5: Coupons, Affiliates & Financial Data Tampering ---');
-assertTest('SEC-5.1', 'Attack: Customer arbitrarily inflating coupon usageCount without atomic order is REJECTED', sim.canUpdateCoupon(customerCtx, 'FATEN10', { usageCount: 999 }) === false);
-assertTest('SEC-5.2', 'Atomic order creation CAN increment coupon usageCount by +1 with fresh lastOrderId (ALLOWED)', sim.canUpdateCoupon(guestCtx, 'FATEN10', { usageCount: 6, lastOrderId: 'ord_new_coupon' }, 'ord_new_coupon') === true);
+console.log('\n--- SECTION 5: Coupons, Affiliates, Employee Isolation & Financial Data Tampering ---');
+assertTest('SEC-5.1', 'Attack: Customer arbitrarily inflating coupon usageCount is REJECTED', sim.canUpdateCoupon(customerCtx, 'FATEN10', { usageCount: 999 }) === false);
+assertTest('SEC-5.2', 'Unauthenticated/Customer direct coupon usage increment via lastOrderId bypass is REJECTED', sim.canUpdateCoupon(guestCtx, 'FATEN10', { usageCount: 6, lastOrderId: 'ord_new_coupon' }) === false && sim.canGetCoupon(guestCtx) === false);
 assertTest('SEC-5.3', 'Attack: Affiliate trying to inflate pendingBalance directly is REJECTED', sim.canUpdateAffiliate(customerCtx, 'aff_cust123', { pendingBalance: 5000 }) === false);
 assertTest('SEC-5.4', 'Attack: Affiliate trying to inflate totalEarnings directly is REJECTED', sim.canUpdateAffiliate(customerCtx, 'aff_cust123', { totalEarnings: 10000 }) === false);
 assertTest('SEC-5.5', 'Attack: Affiliate trying to self-approve status is REJECTED', sim.canUpdateAffiliate(customerCtx, 'aff_cust123', { status: 'approved' }) === false);
-assertTest('SEC-5.6', 'Affiliate CAN update personal bankName and IBAN (ALLOWED)', sim.canUpdateAffiliate(customerCtx, 'aff_cust123', { bankName: 'Al Rajhi Bank', iban: 'SA1234567890123456789012' }) === true);
-assertTest('SEC-5.7', 'Attack: Affiliate trying to mark payout as "paid" is REJECTED', sim.canUpdatePayout(customerCtx) === false);
-assertTest('SEC-5.8', 'Staff CAN approve and mark payout (ALLOWED)', sim.canUpdatePayout(staffCtx) === true);
+assertTest('SEC-5.6', 'Affiliate CAN update personal bankName and IBAN (ALLOWED); Employee DENIED reading affiliate/payout records', sim.canUpdateAffiliate(customerCtx, 'aff_cust123', { bankName: 'Al Rajhi Bank', iban: 'SA1234567890123456789012' }) === true && sim.canReadAffiliate(staffCtx, 'aff_cust123') === false && sim.canReadPayout(staffCtx, 'pay_1') === false);
+assertTest('SEC-5.7', 'Attack: Affiliate trying to mark payout as "paid" or create payout directly in Firestore is REJECTED', sim.canUpdatePayout(customerCtx) === false && sim.canCreatePayout() === false);
+assertTest('SEC-5.8', 'Employee CANNOT approve payouts; Admin & Owner CAN approve and mark payouts (ALLOWED)', sim.canUpdatePayout(staffCtx) === false && sim.canUpdatePayout(adminMgrCtx) === true && sim.canUpdatePayout(superAdminCtx) === true);
 
 // ----------------------------------------------------
 // SECTION 6: Orders Privacy & Cross-Customer Isolation
@@ -892,6 +896,68 @@ assertTest(
   emailCollections.every((col) => rulesSrc.includes(`match /${col}/`) && blueprintSrc.includes(`"/${col}/`)) &&
     rulesSrc.includes("'marketingOptIn'") &&
     rulesSrc.includes('allow update, delete: if false;')
+);
+
+// ----------------------------------------------------
+// SECTION 11: Tiered RBAC Hierarchy, Coupon List Lock & Static Rule Invariants
+// ----------------------------------------------------
+console.log('\n--- SECTION 11: Tiered RBAC Hierarchy, Coupon Privacy & Rule Invariants ---');
+const storageRulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf-8');
+
+assertTest(
+  'SEC-11.1',
+  'RBAC Separation: Employee CANNOT update storeSettings financial fields, coupons, affiliates, orders.delete, or any user role',
+  sim.canWriteSettings(staffCtx, ['minOrderAmount']) === false &&
+    sim.canWriteSettings(staffCtx, ['packageCustomizations', 'updatedAt']) === true &&
+    sim.canWriteSettings(adminMgrCtx, ['minOrderAmount']) === true &&
+    sim.canUpdateCoupon(staffCtx, 'FATEN10', { isActive: false }) === false &&
+    sim.canUpdateCoupon(adminMgrCtx, 'FATEN10', { isActive: false }) === true &&
+    sim.canUpdateAffiliate(staffCtx, 'aff_cust123', { status: 'approved' }) === false &&
+    sim.canUpdateAffiliate(adminMgrCtx, 'aff_cust123', { status: 'approved' }) === true &&
+    sim.canDeleteOrder(staffCtx) === false &&
+    sim.canDeleteOrder(adminMgrCtx) === true &&
+    sim.canUpdateUser(staffCtx, 'cust_123', { role: 'employee' }) === false
+);
+
+assertTest(
+  'SEC-11.2',
+  'Admin Hierarchy: Admin CANNOT promote to admin/owner or modify owner/admin accounts',
+  sim.canUpdateUser(adminMgrCtx, 'cust_123', { role: 'employee' }) === true &&
+    sim.canUpdateUser(adminMgrCtx, 'cust_123', { role: 'admin' }) === false &&
+    sim.canUpdateUser(adminMgrCtx, 'cust_123', { role: 'owner' }) === false &&
+    sim.canUpdateUser(adminMgrCtx, 'admin_owner', { status: 'suspended' }) === false
+);
+
+assertTest(
+  'SEC-11.3',
+  'Coupons Privacy Lock: Guests/Customers CANNOT read or list coupons directly from Firestore; Staff CAN list/get coupons',
+  sim.canListCoupons(guestCtx) === false &&
+    sim.canListCoupons(customerCtx) === false &&
+    sim.canGetCoupon(guestCtx) === false &&
+    sim.canGetCoupon(customerCtx) === false &&
+    sim.canListCoupons(staffCtx) === true &&
+    sim.canGetCoupon(staffCtx) === true
+);
+
+const strippedStorageRules = storageRulesSrc.replace(/\/\/.*$/gm, '');
+assertTest(
+  'SEC-11.4',
+  'Static Firestore & Storage Rules Invariants (isOwner/isAdmin, server-only orders/payouts, immutable affiliateTransactions, pending affiliates, >=50 SAR payout, immutable adminAuditLogs, no SVG/default DB in Storage)',
+  rulesSrc.includes('function isOwner()') &&
+    rulesSrc.includes('function isAdmin()') &&
+    rulesSrc.includes("match /coupons/{couponId}") &&
+    rulesSrc.includes("allow get: if isStaff() && isValidId(couponId);") &&
+    rulesSrc.includes("match /orders/{orderId}") &&
+    rulesSrc.includes("allow create: if false;") &&
+    rulesSrc.includes("incoming().status == 'pending'") &&
+    rulesSrc.includes('data.amount >= 50') &&
+    rulesSrc.includes('match /adminAuditLogs/{logId}') &&
+    blueprintSrc.includes('"/adminAuditLogs/{logId}"') &&
+    !strippedStorageRules.includes('/databases/(default)/') &&
+    !strippedStorageRules.includes('firestore.exists') &&
+    !strippedStorageRules.includes('firestore.get') &&
+    strippedStorageRules.includes('isValidRasterImage') &&
+    !strippedStorageRules.includes("image/(jpeg|png|webp|svg")
 );
 
 console.log('\n================================================================');

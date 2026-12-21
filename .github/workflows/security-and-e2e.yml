@@ -1,0 +1,88 @@
+name: Security Audit & E2E Verification Gate
+
+on:
+  push:
+    branches:
+      - security/order-hardening
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Typecheck, Rules, Integration & Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21 (required by Firebase Emulators)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify ESLint security rules & TypeScript
+        run: |
+          npx eslint firestore.rules
+          npx tsc --noEmit
+
+      - name: Run unit, policy simulator & comprehensive audit tests
+        run: |
+          npx tsx scripts/verify-audit.ts
+          npx tsx scripts/test-security-rules.ts
+          npx tsx scripts/comprehensive-tests.ts
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production bundle with local Emulator hosts for E2E
+        env:
+          VITE_FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080'
+          VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
+          VITE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199'
+        run: npm run build
+
+      - name: Run Firebase Emulator Rules, Transactional API & Playwright E2E
+        env:
+          NODE_ENV: 'production'
+          EMAIL_ENABLED: 'false'
+          PORT: '3111'
+          E2E_BASE_URL: 'http://127.0.0.1:3111'
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/firebase-emu.json"
+          {
+            "firestore": { "rules": "${{ github.workspace }}/firestore.rules" },
+            "storage": { "rules": "${{ github.workspace }}/storage.rules" },
+            "emulators": {
+              "auth": { "host": "127.0.0.1", "port": 9099 },
+              "firestore": { "host": "127.0.0.1", "port": 8080 },
+              "storage": { "host": "127.0.0.1", "port": 9199 }
+            }
+          }
+          EOF
+          npx firebase-tools emulators:exec \
+            --config "$RUNNER_TEMP/firebase-emu.json" \
+            --project gen-lang-client-0806768264 \
+            --only auth,firestore,storage \
+            "npx tsx scripts/emulator-rules-test.ts && npx tsx scripts/emulator-api-integration.ts && (npx tsx server.ts > /tmp/e2e-server.log 2>&1 & SERVER_PID=\$!; for i in \$(seq 1 30); do curl -fsS http://127.0.0.1:3111/api/health && break; sleep 1; done; npx playwright test; STATUS=\$?; kill \$SERVER_PID 2>/dev/null || true; exit \$STATUS)"
+
+      - name: Verify clean production build free of secrets & emulator hosts
+        run: |
+          npm run build
+          if grep -rnE "127\.0\.0\.1:8080|127\.0\.0\.1:9099|RESEND_API_KEY|FIREBASE_SERVICE_ACCOUNT_JSON" dist/; then
+            echo "Forbidden secret or emulator reference detected in dist/"
+            exit 1
+          fi

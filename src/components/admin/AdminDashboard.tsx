@@ -56,9 +56,11 @@ import {
   Ban,
   History,
   Calendar,
-  Mail
+  Mail,
+  Languages
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { maskIban } from '../../lib/securityUtils';
 import { 
   Product, 
   ProductColor,
@@ -103,8 +105,11 @@ import { SupportManager } from './SupportManager';
 import { EmailCenterManager } from './EmailCenterManager';
 import { AdminShareQrSection } from './AdminShareQrSection';
 import { ItemCustomizationEditor } from './ItemCustomizationEditor';
+import { TranslationManager } from './TranslationManager';
+import { TranslationStatusPanel } from './TranslationStatusPanel';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 import { ReviewImageLightbox } from '../products/ReviewImageLightbox';
+import { buildSafeCsv, canActorAssignRole } from '../../lib/securityUtils';
 
 interface AdminDashboardProps {
   initialAdminTab?: string | null;
@@ -139,7 +144,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     deleteCoupon, 
     resetToInitialData,
     currentUser,
+    userProfile,
     isOwner,
+    isAdmin,
     isStaff,
     serverStaffVerified,
     logout,
@@ -159,7 +166,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearAllMockImages
   } = useStore();
 
-  type AdminTabId = 'overview' | 'orders' | 'support' | 'email_center' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
+  type AdminTabId = 'overview' | 'orders' | 'support' | 'email_center' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'translations' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
   const [activeTab, setActiveTab] = useState<AdminTabId>(
     initialAdminTab === 'support'
       ? 'support'
@@ -246,6 +253,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // User role filter & edit state
   const [userRoleFilter, setUserRoleFilter] = useState<string>('all');
   const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [userRoleError, setUserRoleError] = useState<string | null>(null);
+  const [userRoleUpdatingUid, setUserRoleUpdatingUid] = useState<string | null>(null);
   
   // Orders filter & search
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -636,7 +645,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Export CSV
+  // Export CSV safely with spreadsheet formula neutralization and Blob download
   const handleExportCSV = () => {
     const headers = ['رقم الطلب', 'العميل', 'الجوال', 'المدينة', 'الإجمالي', 'الحالة', 'وسيلة الدفع', 'التاريخ'];
     const rows = orders.map(o => [
@@ -650,16 +659,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       new Date(o.createdAt).toLocaleDateString('ar-SA')
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' 
-      + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = buildSafeCsv(headers, rows);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', blobUrl);
     link.setAttribute('download', `flora_faten_orders_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   };
 
   // Defense-in-depth: never render admin panel DOM unless backend token verification passed
@@ -737,24 +746,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <span>إضافة منتج جديد</span>
           </button>
 
-          <button
-            onClick={handleClearAllMockImages}
-            disabled={isCleaningMockImages}
-            title="حذف جميع الصور الوهمية من قاعدة البيانات لرفع صورك الخاصة"
-            className="py-2.5 px-3.5 bg-rose-600/90 hover:bg-rose-700 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
-          >
-            {isCleaningMockImages ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-            <span>{isCleaningMockImages ? 'جاري الحذف...' : 'حذف كل الصور الوهمية'}</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={handleClearAllMockImages}
+              disabled={isCleaningMockImages}
+              title="حذف جميع الصور الوهمية من قاعدة البيانات لرفع صورك الخاصة"
+              className="py-2.5 px-3.5 bg-rose-600/90 hover:bg-rose-700 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              {isCleaningMockImages ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              <span>{isCleaningMockImages ? 'جاري الحذف...' : 'حذف كل الصور الوهمية'}</span>
+            </button>
+          )}
 
-          <button
-            onClick={resetToInitialData}
-            title="إعادة تهيئة البيانات الافتراضية إذا رغبت"
-            className="py-2.5 px-3 bg-white/20 hover:bg-white/30 text-white rounded-2xl text-xs font-medium transition flex items-center gap-1"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">تهيئة الكتالوج</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={resetToInitialData}
+              title="إعادة تهيئة البيانات الافتراضية إذا رغبت"
+              className="py-2.5 px-3 bg-white/20 hover:bg-white/30 text-white rounded-2xl text-xs font-medium transition flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">تهيئة الكتالوج</span>
+            </button>
+          )}
 
           {onNavigate && (
             <button
@@ -1064,6 +1077,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </button>
 
         <button
+          onClick={() => setActiveTab('translations')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+            activeTab === 'translations'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <Languages className="w-4 h-4 text-[#C9A46A]" />
+          <span>الترجمة واللغات</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('reviews')}
           className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 relative ${
             activeTab === 'reviews'
@@ -1104,22 +1129,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <span>التقارير المالية</span>
         </button>
 
-        <button
-          onClick={() => setActiveTab('affiliates')}
-          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 relative ${
-            activeTab === 'affiliates'
-              ? 'bg-[#AD647D] text-white shadow-xs'
-              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
-          }`}
-        >
-          <Share2 className="w-4 h-4 text-[#C9A46A]" />
-          <span>المسوقون وصناع المحتوى</span>
-          {affiliates.filter(a => a.status === 'pending').length > 0 && (
-            <span className="bg-amber-500 text-white rounded-full px-1.5 py-0.2 text-[10px] font-black">
-              {affiliates.filter(a => a.status === 'pending').length}
-            </span>
-          )}
-        </button>
+        {isAdmin && (
+          <button
+            onClick={() => setActiveTab('affiliates')}
+            className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 relative ${
+              activeTab === 'affiliates'
+                ? 'bg-[#AD647D] text-white shadow-xs'
+                : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+            }`}
+          >
+            <Share2 className="w-4 h-4 text-[#C9A46A]" />
+            <span>المسوقون وصناع المحتوى</span>
+            {affiliates.filter(a => a.status === 'pending').length > 0 && (
+              <span className="bg-amber-500 text-white rounded-full px-1.5 py-0.2 text-[10px] font-black">
+                {affiliates.filter(a => a.status === 'pending').length}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           onClick={() => setActiveTab('users')}
@@ -1456,17 +1483,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               <Printer className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => {
-                                if (confirm(`هل أنت متأكد من حذف الطلب ${ord.orderNumber} نهائيًا؟`)) {
-                                  deleteOrder(ord.id);
-                                }
-                              }}
-                              title="حذف"
-                              className="p-1.5 bg-gray-100 hover:bg-red-500 hover:text-white text-gray-500 rounded-lg transition"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                onClick={() => {
+                                  if (confirm(`هل أنت متأكد من حذف الطلب ${ord.orderNumber} نهائيًا؟`)) {
+                                    deleteOrder(ord.id);
+                                  }
+                                }}
+                                title="حذف"
+                                className="p-1.5 bg-gray-100 hover:bg-red-500 hover:text-white text-gray-500 rounded-lg transition"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1681,6 +1710,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* TAB 4B: BOTTOM NAVIGATION LINKS MANAGEMENT */}
       {activeTab === 'bottom_nav' && <BottomNavManager />}
+
+      {/* TAB 4C: BILINGUAL TRANSLATION & FREE-TIER AI MANAGER */}
+      {activeTab === 'translations' && <TranslationManager />}
 
       {/* TAB 5: INVENTORY & STOCK */}
       {activeTab === 'inventory' && (
@@ -1900,23 +1932,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <h3 className="text-sm font-bold text-[#2D141E]">
               كوبونات الخصم والعروض الترويجية ({coupons.length})
             </h3>
-            <button
-              onClick={() => {
-                setEditingCoupon({
-                  code: '',
-                  discountType: 'percentage',
-                  discountValue: 10,
-                  minOrderAmount: 150,
-                  isActive: true,
-                  usageCount: 0
-                });
-                setIsCouponModalOpen(true);
-              }}
-              className="py-2 px-4 bg-[#AD647D] text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة كود خصم جديد</span>
-            </button>
+            {isAdmin && (
+              <button
+                onClick={() => {
+                  setEditingCoupon({
+                    code: '',
+                    discountType: 'percentage',
+                    discountValue: 10,
+                    minOrderAmount: 150,
+                    isActive: true,
+                    usageCount: 0
+                  });
+                  setIsCouponModalOpen(true);
+                }}
+                className="py-2 px-4 bg-[#AD647D] text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة كود خصم جديد</span>
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
@@ -1941,24 +1975,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="text-[10px] text-gray-400">مرات الاستخدام: {c.usageCount || 0}</div>
                 </div>
 
-                <div className="pt-2 border-t border-pink-50 flex items-center justify-between text-xs">
-                  <button
-                    onClick={() => saveCoupon({ ...c, isActive: !c.isActive })}
-                    className="text-[#AD647D] font-bold hover:underline"
-                  >
-                    {c.isActive ? 'تعطيل الكود' : 'تفعيل الكود'}
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (confirm(`هل أنت متأكد من حذف كود الخصم "${c.code}"؟`)) {
-                        deleteCoupon(c.id);
-                      }
-                    }}
-                    className="text-gray-400 hover:text-red-500"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                {isAdmin && (
+                  <div className="pt-2 border-t border-pink-50 flex items-center justify-between text-xs">
+                    <button
+                      onClick={() => saveCoupon({ ...c, isActive: !c.isActive })}
+                      className="text-[#AD647D] font-bold hover:underline"
+                    >
+                      {c.isActive ? 'تعطيل الكود' : 'تفعيل الكود'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (confirm(`هل أنت متأكد من حذف كود الخصم "${c.code}"؟`)) {
+                          deleteCoupon(c.id);
+                        }
+                      }}
+                      className="text-gray-400 hover:text-red-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -2416,10 +2452,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            <div className="pt-4 flex justify-end">
+            <div className="pt-4 flex justify-end items-center gap-3">
+              {!isAdmin && (
+                <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-3 py-2 rounded-xl border border-amber-200">
+                  تعديل إعدادات المتجر محصور بصلاحية مدير النظام أو المالك
+                </span>
+              )}
               <button
                 type="submit"
-                className="py-3 px-8 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-2xl shadow-md transition"
+                disabled={!isAdmin}
+                className="py-3 px-8 bg-[#AD647D] hover:bg-[#8C465F] disabled:opacity-50 text-white text-xs font-bold rounded-2xl shadow-md transition"
               >
                 حفظ التغييرات في قاعدة البيانات
               </button>
@@ -3240,8 +3282,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* TAB 9: AFFILIATES & CREATORS MANAGEMENT */}
-      {activeTab === 'affiliates' && (
+      {/* TAB 9: AFFILIATES & CREATORS MANAGEMENT (Admin/Owner Only) */}
+      {activeTab === 'affiliates' && isAdmin && (
         <div className="space-y-6 animate-fadeIn">
           
           {/* Top Analytics Summary */}
@@ -3379,17 +3421,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <td className="py-3 px-3 font-bold text-gray-800">{aff.totalSales || 0} ر.س</td>
                             <td className="py-3 px-3 font-black text-emerald-600">{aff.pendingBalance || 0} ر.س</td>
                             <td className="py-3 px-3 text-center">
-                              <button
-                                onClick={() => {
-                                  setEditingAffiliateCommission(aff);
-                                  setEditCommissionType(aff.commissionType || 'percentage');
-                                  setEditCommissionValue(aff.commissionValue || 10);
-                                  setEditDiscountValue(aff.customerDiscountPercent || 10);
-                                }}
-                                className="py-1 px-3 bg-[#FFF0F4] hover:bg-[#F8DDE6] text-[#AD647D] rounded-xl text-[11px] font-bold transition shadow-2xs"
-                              >
-                                تعديل العمولة
-                              </button>
+                              {isAdmin ? (
+                                <button
+                                  onClick={() => {
+                                    setEditingAffiliateCommission(aff);
+                                    setEditCommissionType(aff.commissionType || 'percentage');
+                                    setEditCommissionValue(aff.commissionValue || 10);
+                                    setEditDiscountValue(aff.customerDiscountPercent || 10);
+                                  }}
+                                  className="py-1 px-3 bg-[#FFF0F4] hover:bg-[#F8DDE6] text-[#AD647D] rounded-xl text-[11px] font-bold transition shadow-2xs"
+                                >
+                                  تعديل العمولة
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-gray-400">للمدير فقط</span>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -3425,7 +3471,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <div><strong>القنوات الاجتماعية:</strong> {app.socialChannels}</div>
                           <div><strong>الكود المقترح:</strong> <span className="font-mono text-[#AD647D] font-bold">{app.referralCode}</span></div>
                           {app.bankName && (
-                            <div><strong>الحساب البنكي:</strong> {app.bankName} - {app.iban} ({app.accountHolder})</div>
+                            <div><strong>الحساب البنكي:</strong> {app.bankName} - {maskIban(app.iban)} ({app.accountHolder})</div>
                           )}
                           {app.notes && <div><strong>ملاحظات المتقدم:</strong> {app.notes}</div>}
                           <div className="text-[10px] text-gray-400 pt-1">
@@ -3433,32 +3479,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex gap-2 pt-1">
-                          <button
-                            onClick={() => {
-                              setSelectedAffiliateForApproval(app);
-                              setApprovalCode(app.referralCode || 'FLORA10');
-                              setApprovalCommissionType('percentage');
-                              setApprovalCommissionValue(10);
-                              setApprovalDiscountValue(10);
-                            }}
-                            className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 shadow-xs"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>قبول واعتماد الكود</span>
-                          </button>
-                          
-                          <button
-                            onClick={() => {
-                              if (confirm(`هل أنت متأكد من رفض طلب ${app.name}؟`)) {
-                                rejectAffiliate(app.id);
-                              }
-                            }}
-                            className="py-2 px-3 border border-red-200 text-red-600 hover:bg-red-50 rounded-xl text-xs font-bold transition"
-                          >
-                            رفض
-                          </button>
-                        </div>
+                        {isAdmin && (
+                          <div className="flex gap-2 pt-1">
+                            <button
+                              onClick={() => {
+                                setSelectedAffiliateForApproval(app);
+                                setApprovalCode(app.referralCode || 'FLORA10');
+                                setApprovalCommissionType('percentage');
+                                setApprovalCommissionValue(10);
+                                setApprovalDiscountValue(10);
+                              }}
+                              className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 shadow-xs"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>قبول واعتماد الكود</span>
+                            </button>
+                            
+                            <button
+                              onClick={async () => {
+                                if (confirm(`هل أنت متأكد من رفض طلب ${app.name}؟`)) {
+                                  try {
+                                    await rejectAffiliate(app.id);
+                                  } catch (err: any) {
+                                    alert(err?.message || 'تعذر رفض الطلب.');
+                                  }
+                                }
+                              }}
+                              className="py-2 px-3 border border-red-200 text-red-600 hover:bg-red-50 rounded-xl text-xs font-bold transition"
+                            >
+                              رفض
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -3499,7 +3551,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </td>
                             <td className="py-3 px-3 text-gray-600">
                               <div>{pay.bankName} ({pay.accountHolder})</div>
-                              <div className="font-mono text-[10px] text-gray-400">{pay.iban}</div>
+                              <div className="font-mono text-[10px] text-gray-400">{maskIban(pay.iban)}</div>
                             </td>
                             <td className="py-3 px-3 text-gray-500">
                               {new Date(pay.requestedAt).toLocaleDateString('ar-SA')}
@@ -3519,7 +3571,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {pay.transactionReference || '—'}
                             </td>
                             <td className="py-3 px-3 text-center">
-                              {pay.status === 'pending' ? (
+                              {pay.status === 'pending' && isAdmin ? (
                                 <button
                                   onClick={() => {
                                     setSelectedPayoutForProcessing(pay);
@@ -3530,6 +3582,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 >
                                   سداد واعتماد
                                 </button>
+                              ) : pay.status === 'pending' ? (
+                                <span className="text-[11px] text-gray-400">بانتظار المدير</span>
                               ) : (
                                 <span className="text-[11px] text-gray-400">مكتمل</span>
                               )}
@@ -3589,6 +3643,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
+            {/* Inline RBAC Error Banner */}
+            {userRoleError && (
+              <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{userRoleError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUserRoleError(null)}
+                  className="text-xs opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             {/* Users Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
@@ -3612,65 +3683,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         u.email?.toLowerCase().includes(userSearchQuery.toLowerCase());
                       return matchRole && matchSearch;
                     })
-                    .map((usr) => (
-                      <tr key={usr.uid} className="hover:bg-[#FFFDFD]">
-                        <td className="py-3 px-3 font-bold text-[#2D141E]">
-                          <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-full bg-pink-100 text-[#AD647D] flex items-center justify-center font-bold text-xs">
-                              {(usr.displayName || 'ع')[0]}
+                    .map((usr) => {
+                      const actorRole = isOwner ? 'owner' : (userProfile?.role || 'employee');
+                      const actorEmail = currentUser?.email || '';
+                      const isSuperTarget = usr.email?.toLowerCase() === 'floraf.aten1@gmail.com';
+                      const canEditTarget =
+                        isAdmin &&
+                        !isSuperTarget &&
+                        canActorAssignRole({
+                          actorRole,
+                          actorEmail,
+                          targetCurrentRole: usr.role,
+                          targetEmail: usr.email,
+                          nextRole: 'customer'
+                        }).allowed;
+                      const canAssignAdminRole = canActorAssignRole({
+                        actorRole,
+                        actorEmail,
+                        targetCurrentRole: usr.role,
+                        targetEmail: usr.email,
+                        nextRole: 'admin'
+                      }).allowed;
+
+                      return (
+                        <tr key={usr.uid} className="hover:bg-[#FFFDFD]">
+                          <td className="py-3 px-3 font-bold text-[#2D141E]">
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-full bg-pink-100 text-[#AD647D] flex items-center justify-center font-bold text-xs">
+                                {(usr.displayName || 'ع')[0]}
+                              </div>
+                              <span>{usr.displayName || 'مستخدم بدون اسم'}</span>
                             </div>
-                            <span>{usr.displayName || 'مستخدم بدون اسم'}</span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-gray-600 font-mono text-[11px]">{usr.email}</td>
-                        <td className="py-3 px-3 text-gray-500">{usr.phone || '—'}</td>
-                        <td className="py-3 px-3 text-gray-400">
-                          {usr.createdAt ? new Date(usr.createdAt).toLocaleDateString('ar-SA') : '—'}
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                            usr.role === 'owner'
-                              ? 'bg-purple-100 text-purple-800'
-                              : usr.role === 'admin'
-                              ? 'bg-[#C9A46A]/20 text-[#8B672E]'
-                              : usr.role === 'affiliate'
-                              ? 'bg-pink-100 text-[#AD647D]'
-                              : usr.role === 'employee'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-gray-100 text-gray-700'
-                          }`}>
-                            {usr.role === 'owner' ? 'مالك المتجر' : usr.role === 'admin' ? 'مدير النظام' : usr.role === 'affiliate' ? 'مسوق / صانع محتوى' : usr.role === 'employee' ? 'موظف' : 'عميل'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            usr.status === 'suspended' ? 'bg-red-100 text-red-700' : 'bg-emerald-50 text-emerald-700'
-                          }`}>
-                            {usr.status === 'suspended' ? 'موقوف' : 'نشط'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-center">
-                          {usr.email?.toLowerCase() === 'floraf.aten1@gmail.com' ? (
-                            <span className="text-[10px] text-gray-400 font-bold">حساب المالك الأساسي</span>
-                          ) : (
-                            <select
-                              value={usr.role}
-                              onChange={(e) => {
-                                const newRole = e.target.value as UserRole;
-                                updateUserRole(usr.uid, newRole);
-                              }}
-                              className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-1 px-2 text-xs focus:outline-hidden"
-                            >
-                              <option value="customer">عميل</option>
-                              <option value="affiliate">مسوق / صانع محتوى</option>
-                              <option value="employee">موظف</option>
-                              <option value="admin">مدير النظام</option>
-                              <option value="owner">مالك المتجر</option>
-                            </select>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="py-3 px-3 text-gray-600 font-mono text-[11px]">{usr.email}</td>
+                          <td className="py-3 px-3 text-gray-500">{usr.phone || '—'}</td>
+                          <td className="py-3 px-3 text-gray-400">
+                            {usr.createdAt ? new Date(usr.createdAt).toLocaleDateString('ar-SA') : '—'}
+                          </td>
+                          <td className="py-3 px-3">
+                            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                              usr.role === 'owner'
+                                ? 'bg-purple-100 text-purple-800'
+                                : usr.role === 'admin'
+                                ? 'bg-[#C9A46A]/20 text-[#8B672E]'
+                                : usr.role === 'affiliate'
+                                ? 'bg-pink-100 text-[#AD647D]'
+                                : usr.role === 'employee'
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-gray-100 text-gray-700'
+                            }`}>
+                              {usr.role === 'owner' ? 'مالك المتجر' : usr.role === 'admin' ? 'مدير النظام' : usr.role === 'affiliate' ? 'مسوق / صانع محتوى' : usr.role === 'employee' ? 'موظف' : 'عميل'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              usr.status === 'suspended' ? 'bg-red-100 text-red-700' : 'bg-emerald-50 text-emerald-700'
+                            }`}>
+                              {usr.status === 'suspended' ? 'موقوف' : 'نشط'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            {isSuperTarget ? (
+                              <span className="text-[10px] text-gray-400 font-bold">حساب المالك الأساسي</span>
+                            ) : !canEditTarget ? (
+                              <span className="text-[10px] text-gray-400 font-bold">عرض فقط</span>
+                            ) : (
+                              <select
+                                value={usr.role}
+                                disabled={userRoleUpdatingUid === usr.uid}
+                                onChange={async (e) => {
+                                  const newRole = e.target.value as UserRole;
+                                  setUserRoleError(null);
+                                  setUserRoleUpdatingUid(usr.uid);
+                                  try {
+                                    await updateUserRole(usr.uid, newRole);
+                                  } catch (err: any) {
+                                    setUserRoleError(err?.message || 'تعذر تعديل صلاحية المستخدم.');
+                                  } finally {
+                                    setUserRoleUpdatingUid(null);
+                                  }
+                                }}
+                                className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-1 px-2 text-xs focus:outline-hidden disabled:opacity-50"
+                              >
+                                <option value="customer">عميل</option>
+                                <option value="affiliate">مسوق / صانع محتوى</option>
+                                <option value="employee">موظف</option>
+                                {(canAssignAdminRole || usr.role === 'admin') && (
+                                  <option value="admin" disabled={!canAssignAdminRole}>مدير النظام</option>
+                                )}
+                              </select>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -3888,7 +3994,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div><strong>المبلغ:</strong> <span className="text-base font-black text-emerald-600">{selectedPayoutForProcessing.amount} ر.س</span></div>
               <div><strong>البنك:</strong> {selectedPayoutForProcessing.bankName}</div>
               <div><strong>المستفيد:</strong> {selectedPayoutForProcessing.accountHolder}</div>
-              <div className="font-mono text-[11px] text-gray-700"><strong>IBAN:</strong> {selectedPayoutForProcessing.iban}</div>
+              <div className="font-mono text-[11px] text-gray-700"><strong>IBAN:</strong> {maskIban(selectedPayoutForProcessing.iban)}</div>
             </div>
 
             <form
@@ -4548,6 +4654,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Auto-Translation Status & Manual Override Preview */}
+              <div className="pt-2 border-t border-pink-100">
+                <TranslationStatusPanel
+                  entityType="product"
+                  entityId={editingProduct.id}
+                  meta={editingProduct.translationMeta}
+                  compact
+                  fields={[
+                    { key: 'name', label: 'اسم المنتج (EN)', arValue: editingProduct.name, enValue: editingProduct.nameEn },
+                    { key: 'description', label: 'الوصف (EN)', arValue: editingProduct.description, enValue: editingProduct.descriptionEn, multiline: true },
+                    { key: 'categoryName', label: 'اسم التصنيف (EN)', arValue: editingProduct.categoryName, enValue: editingProduct.categoryNameEn },
+                    { key: 'careInstructions', label: 'تعليمات العناية (EN)', arValue: editingProduct.careInstructions, enValue: editingProduct.careInstructionsEn, multiline: true }
+                  ]}
+                  onManualChange={(key, nextValue, markAsManual) => {
+                    const currentManual = new Set(editingProduct.translationMeta?.manualOverrides || []);
+                    if (markAsManual && nextValue.trim()) {
+                      currentManual.add(key);
+                    }
+                    const nextMeta = {
+                      ...(editingProduct.translationMeta || { status: 'idle' as const }),
+                      manualOverrides: Array.from(currentManual)
+                    };
+                    if (key === 'name') setEditingProduct({ ...editingProduct, nameEn: nextValue, translationMeta: nextMeta });
+                    if (key === 'description') setEditingProduct({ ...editingProduct, descriptionEn: nextValue, translationMeta: nextMeta });
+                    if (key === 'categoryName') setEditingProduct({ ...editingProduct, categoryNameEn: nextValue, translationMeta: nextMeta });
+                    if (key === 'careInstructions') setEditingProduct({ ...editingProduct, careInstructionsEn: nextValue, translationMeta: nextMeta });
+                  }}
+                />
               </div>
 
               {/* Share & QR Code Section */}

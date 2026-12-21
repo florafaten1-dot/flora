@@ -37,6 +37,7 @@ import {
 } from '../../lib/bannerUtils';
 import { formatCurrencyAmount, resolveProductDiscount } from '../../lib/discountUtils';
 import { isSafeNavigationUrl } from '../../lib/urlSafety';
+import { TranslationStatusPanel } from './TranslationStatusPanel';
 
 const CTA_PRESETS = [
   'تسوق الآن',
@@ -73,6 +74,15 @@ export const BannerManager: React.FC = () => {
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
   const [productPickerFilter, setProductPickerFilter] = useState('');
   const lastFailedUploadRef = useRef<{ target: 'desktop' | 'mobile'; file: File } | null>(null);
+
+  const [bannerManualEn, setBannerManualEn] = useState<{
+    dirty: boolean;
+    titleEn?: string;
+    subtitleEn?: string;
+    altTextEn?: string;
+    buttonTextEn?: string;
+    manualOverrides: string[];
+  }>({ dirty: false, manualOverrides: [] });
 
   const [formData, setFormData] = useState<{
     title: string;
@@ -125,6 +135,7 @@ export const BannerManager: React.FC = () => {
 
   const handleOpenAddModal = () => {
     setEditingBanner(null);
+    setBannerManualEn({ dirty: false, manualOverrides: [] });
     setBannerUploadNotice(null);
     setProductPickerFilter('');
     lastFailedUploadRef.current = null;
@@ -149,6 +160,7 @@ export const BannerManager: React.FC = () => {
 
   const handleOpenEditModal = (banner: Banner) => {
     setEditingBanner(banner);
+    setBannerManualEn({ dirty: false, manualOverrides: banner.translationMeta?.manualOverrides || [] });
     setBannerUploadNotice(null);
     setProductPickerFilter('');
     lastFailedUploadRef.current = null;
@@ -298,6 +310,17 @@ export const BannerManager: React.FC = () => {
     try {
       setIsSaving(true);
       if (editingBanner) {
+        const manualEnUpdates: Partial<Banner> = {};
+        if (bannerManualEn.dirty) {
+          if (bannerManualEn.titleEn !== undefined) manualEnUpdates.titleEn = bannerManualEn.titleEn;
+          if (bannerManualEn.subtitleEn !== undefined) manualEnUpdates.subtitleEn = bannerManualEn.subtitleEn;
+          if (bannerManualEn.altTextEn !== undefined) manualEnUpdates.altTextEn = bannerManualEn.altTextEn;
+          if (bannerManualEn.buttonTextEn !== undefined) manualEnUpdates.buttonTextEn = bannerManualEn.buttonTextEn;
+          manualEnUpdates.translationMeta = {
+            ...(editingBanner.translationMeta || { status: 'idle' as const }),
+            manualOverrides: Array.from(bannerManualEn.manualOverrides)
+          };
+        }
         await updateBanner(editingBanner.id, {
           title: cleanTitle,
           subtitle: cleanSubtitle,
@@ -310,8 +333,10 @@ export const BannerManager: React.FC = () => {
           isActive: formData.isActive,
           startDate: cleanStartDate,
           endDate: cleanEndDate,
-          objectFit: formData.objectFit
+          objectFit: formData.objectFit,
+          ...manualEnUpdates
         });
+        setBannerManualEn({ dirty: false, manualOverrides: [] });
         showFeedback('تم تحديث البنر بنجاح في قاعدة البيانات ✅');
       } else {
         const nextOrder =
@@ -1279,6 +1304,65 @@ export const BannerManager: React.FC = () => {
                   </span>
                 </div>
               </div>
+
+              {/* Auto-Translation Status & Manual Override Preview */}
+              <TranslationStatusPanel
+                entityType="banner"
+                entityId={editingBanner?.id}
+                meta={
+                  bannerManualEn.dirty
+                    ? {
+                        ...(editingBanner?.translationMeta || { status: 'idle' as const }),
+                        manualOverrides: bannerManualEn.manualOverrides
+                      }
+                    : editingBanner?.translationMeta
+                }
+                compact
+                fields={[
+                  {
+                    key: 'title',
+                    label: 'عنوان البنر (EN)',
+                    arValue: formData.title,
+                    enValue: bannerManualEn.dirty && bannerManualEn.titleEn !== undefined ? bannerManualEn.titleEn : editingBanner?.titleEn
+                  },
+                  {
+                    key: 'subtitle',
+                    label: 'الوصف الفرعي (EN)',
+                    arValue: formData.subtitle,
+                    enValue: bannerManualEn.dirty && bannerManualEn.subtitleEn !== undefined ? bannerManualEn.subtitleEn : editingBanner?.subtitleEn,
+                    multiline: true
+                  },
+                  {
+                    key: 'altText',
+                    label: 'النص البديل للصورة (EN)',
+                    arValue: formData.altText,
+                    enValue: bannerManualEn.dirty && bannerManualEn.altTextEn !== undefined ? bannerManualEn.altTextEn : editingBanner?.altTextEn
+                  },
+                  {
+                    key: 'buttonText',
+                    label: 'نص الزر (EN)',
+                    arValue: formData.buttonText,
+                    enValue: bannerManualEn.dirty && bannerManualEn.buttonTextEn !== undefined ? bannerManualEn.buttonTextEn : editingBanner?.buttonTextEn
+                  }
+                ]}
+                onManualChange={(key, nextValue, markAsManual) => {
+                  const baseManual = new Set(
+                    bannerManualEn.dirty
+                      ? bannerManualEn.manualOverrides
+                      : editingBanner?.translationMeta?.manualOverrides || []
+                  );
+                  if (markAsManual && nextValue.trim()) baseManual.add(key);
+                  setBannerManualEn((prev) => ({
+                    ...prev,
+                    dirty: true,
+                    manualOverrides: Array.from(baseManual),
+                    ...(key === 'title' ? { titleEn: nextValue } : {}),
+                    ...(key === 'subtitle' ? { subtitleEn: nextValue } : {}),
+                    ...(key === 'altText' ? { altTextEn: nextValue } : {}),
+                    ...(key === 'buttonText' ? { buttonTextEn: nextValue } : {})
+                  }));
+                }}
+              />
 
               {/* Bottom Actions */}
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#F8DDE6]">

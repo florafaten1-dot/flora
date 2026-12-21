@@ -32,8 +32,22 @@ export function getEmailServiceAccount(): ServiceAccountCredentials | null {
   return null;
 }
 
+export function getFirestoreEmulatorHost(): string | null {
+  const raw = process.env.FIRESTORE_EMULATOR_HOST?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return cleaned || null;
+}
+
+export function getAuthEmulatorHost(): string | null {
+  const raw = process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return cleaned || null;
+}
+
 export function hasServerFirestorePrivilege(): boolean {
-  return Boolean(getEmailServiceAccount() && firebaseConfig.projectId);
+  return Boolean((getEmailServiceAccount() || getFirestoreEmulatorHost()) && firebaseConfig.projectId);
 }
 
 export async function getFirestoreAdminAccessToken(): Promise<string | null> {
@@ -89,10 +103,21 @@ export async function getFirestoreAdminAccessToken(): Promise<string | null> {
   return json.access_token;
 }
 
+export function getFirestoreRestOrigin(): string {
+  const emuHost = getFirestoreEmulatorHost();
+  return emuHost ? `http://${emuHost}` : 'https://firestore.googleapis.com';
+}
+
+export function getFirestoreDocResourcePath(collectionName: string, docId: string): string {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  return `projects/${projectId}/databases/${databaseId}/documents/${collectionName}/${docId}`;
+}
+
 export function getFirestoreRestBase(): string {
   const projectId = firebaseConfig.projectId;
   const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+  return `${getFirestoreRestOrigin()}/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
 }
 
 export function toFirestoreRestValue(val: any): any {
@@ -179,12 +204,18 @@ async function resolveAuthHeader(ctx?: ServerAuthContext): Promise<string | null
       const saToken = await getFirestoreAdminAccessToken();
       if (saToken) return `Bearer ${saToken}`;
     } catch {
-      // Fallback to caller token if available
+      // Fallback to emulator owner or caller token
+    }
+    if (getFirestoreEmulatorHost()) {
+      return 'Bearer owner';
     }
   }
   const callerToken = ctx?.bearerToken || ctx?.userIdToken;
   if (callerToken) {
     return `Bearer ${callerToken}`;
+  }
+  if (getFirestoreEmulatorHost()) {
+    return 'Bearer owner';
   }
   return null;
 }
@@ -278,22 +309,16 @@ export async function patchFirestoreDocServer(
   return true;
 }
 
-export async function listFirestoreCollectionServer<T = Record<string, any>>(
-  collectionName: string,
-  options?: {
-    limit?: number;
-    whereField?: string;
-    whereOp?: 'EQUAL' | 'ARRAY_CONTAINS';
-    whereValue?: string | boolean | number;
-    orderByField?: string;
-    orderDirection?: 'DESCENDING' | 'ASCENDING';
-  },
-  ctx?: ServerAuthContext
-): Promise<T[]> {
-  if (!firebaseConfig.projectId) return [];
-  const authHeader = await resolveAuthHeader(ctx);
-  if (!authHeader) return [];
+export interface FirestoreQueryOptions {
+  limit?: number;
+  whereField?: string;
+  whereOp?: 'EQUAL' | 'ARRAY_CONTAINS' | 'IN';
+  whereValue?: string | boolean | number | Array<string | number>;
+  orderByField?: string;
+  orderDirection?: 'DESCENDING' | 'ASCENDING';
+}
 
+function buildStructuredQuery(collectionName: string, options?: FirestoreQueryOptions): Record<string, any> {
   const structuredQuery: Record<string, any> = {
     from: [{ collectionId: collectionName }],
     limit: options?.limit ?? 100
@@ -318,6 +343,19 @@ export async function listFirestoreCollectionServer<T = Record<string, any>>(
     ];
   }
 
+  return structuredQuery;
+}
+
+export async function listFirestoreCollectionServer<T = Record<string, any>>(
+  collectionName: string,
+  options?: FirestoreQueryOptions,
+  ctx?: ServerAuthContext
+): Promise<T[]> {
+  if (!firebaseConfig.projectId) return [];
+  const authHeader = await resolveAuthHeader(ctx);
+  if (!authHeader) return [];
+
+  const structuredQuery = buildStructuredQuery(collectionName, options);
   const url = `${getFirestoreRestBase()}:runQuery`;
   const res = await fetch(url, {
     method: 'POST',
@@ -343,4 +381,267 @@ export async function listFirestoreCollectionServer<T = Record<string, any>>(
     }
   }
   return out;
+}
+
+export class FirestoreTransactionConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FirestoreTransactionConflictError';
+  }
+}
+
+export class FirestoreTransactionPreconditionError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'FirestoreTransactionPreconditionError';
+    this.code = code;
+  }
+}
+
+export interface FirestoreAdminTransactionContext {
+  get<D = Record<string, any>>(collectionName: string, docId: string): Promise<D | null>;
+  query<D = Record<string, any>>(collectionName: string, options?: FirestoreQueryOptions): Promise<D[]>;
+  create(collectionName: string, docId: string, data: Record<string, any>): void;
+  set(collectionName: string, docId: string, data: Record<string, any>): void;
+  update(collectionName: string, docId: string, updates: Record<string, any>): void;
+  delete(collectionName: string, docId: string): void;
+}
+
+function extractRestErrorStatus(errBody: string): string {
+  try {
+    const parsed = JSON.parse(errBody);
+    const status = parsed?.error?.status || parsed?.[0]?.error?.status;
+    if (typeof status === 'string') return status;
+  } catch {
+    // Ignore non-JSON body
+  }
+  return '';
+}
+
+export async function runFirestoreAdminTransaction<T>(
+  fn: (tx: FirestoreAdminTransactionContext) => Promise<T>,
+  options?: {
+    maxAttempts?: number;
+    ctx?: ServerAuthContext;
+  }
+): Promise<T> {
+  if (!firebaseConfig.projectId) {
+    throw new Error('إعدادات مشروع Firebase غير متوفرة على الخادم.');
+  }
+
+  const maxAttempts = Math.min(10, Math.max(1, options?.maxAttempts ?? 5));
+  const authCtx: ServerAuthContext = options?.ctx ?? { preferServiceAccount: true };
+  const authHeader = await resolveAuthHeader(authCtx);
+  if (!authHeader) {
+    throw new Error('بوابة الخادم الموثوقة لقاعدة البيانات غير مهيأة (FIREBASE_SERVICE_ACCOUNT_JSON).');
+  }
+
+  const docsBase = getFirestoreRestBase();
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const beginRes = await fetch(`${docsBase}:beginTransaction`, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ options: { readWrite: {} } }),
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (!beginRes.ok) {
+      const txt = await beginRes.text().catch(() => '');
+      throw new Error(`Firestore beginTransaction failed (${beginRes.status}): ${txt.slice(0, 180)}`);
+    }
+
+    const beginJson = (await beginRes.json()) as { transaction?: string };
+    const txId = beginJson.transaction;
+    if (!txId) {
+      throw new Error('Missing transaction token from Firestore beginTransaction.');
+    }
+
+    const writes: Array<Record<string, any>> = [];
+    let shouldRollback = true;
+
+    const txContext: FirestoreAdminTransactionContext = {
+      async get<D = Record<string, any>>(collectionName: string, docId: string): Promise<D | null> {
+        const res = await fetch(`${docsBase}:batchGet`, {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: JSON.stringify({
+            documents: [getFirestoreDocResourcePath(collectionName, docId)],
+            transaction: txId
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (res.status === 404) return null;
+        if (res.status === 409) {
+          throw new FirestoreTransactionConflictError('تعارض متزامن أثناء قراءة المستند.');
+        }
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          const restStatus = extractRestErrorStatus(txt);
+          if (restStatus === 'ABORTED') {
+            throw new FirestoreTransactionConflictError('تعارض متزامن في المعاملة.');
+          }
+          throw new Error(`Firestore TX GET ${collectionName}/${docId} failed (${res.status}): ${txt.slice(0, 180)}`);
+        }
+        const entries = (await res.json().catch(() => [])) as Array<{
+          found?: { name?: string; fields?: Record<string, any> };
+          missing?: string;
+        }>;
+        const first = Array.isArray(entries) ? entries[0] : undefined;
+        if (!first?.found) return null;
+        return fromFirestoreRestDoc(first.found) as D;
+      },
+
+      async query<D = Record<string, any>>(collectionName: string, qOpts?: FirestoreQueryOptions): Promise<D[]> {
+        const structuredQuery = buildStructuredQuery(collectionName, qOpts);
+        const res = await fetch(`${docsBase}:runQuery`, {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ structuredQuery, transaction: txId }),
+          signal: AbortSignal.timeout(9000)
+        });
+        if (res.status === 409) {
+          throw new FirestoreTransactionConflictError('تعارض متزامن أثناء الاستعلام.');
+        }
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          const restStatus = extractRestErrorStatus(txt);
+          if (restStatus === 'ABORTED') {
+            throw new FirestoreTransactionConflictError('تعارض متزامن في الاستعلام.');
+          }
+          throw new Error(`Firestore TX QUERY ${collectionName} failed (${res.status}): ${txt.slice(0, 180)}`);
+        }
+        const rows = (await res.json().catch(() => [])) as Array<{
+          document?: { name?: string; fields?: Record<string, any> };
+        }>;
+        const out: D[] = [];
+        for (const row of rows) {
+          if (row.document) {
+            out.push(fromFirestoreRestDoc(row.document) as D);
+          }
+        }
+        return out;
+      },
+
+      create(collectionName: string, docId: string, data: Record<string, any>) {
+        writes.push({
+          update: {
+            name: getFirestoreDocResourcePath(collectionName, docId),
+            fields: toFirestoreRestFields(data)
+          },
+          currentDocument: { exists: false }
+        });
+      },
+
+      set(collectionName: string, docId: string, data: Record<string, any>) {
+        writes.push({
+          update: {
+            name: getFirestoreDocResourcePath(collectionName, docId),
+            fields: toFirestoreRestFields(data)
+          }
+        });
+      },
+
+      update(collectionName: string, docId: string, updates: Record<string, any>) {
+        const fieldPaths = Object.keys(updates).filter((k) => updates[k] !== undefined);
+        if (fieldPaths.length === 0) return;
+        writes.push({
+          update: {
+            name: getFirestoreDocResourcePath(collectionName, docId),
+            fields: toFirestoreRestFields(updates)
+          },
+          updateMask: { fieldPaths },
+          currentDocument: { exists: true }
+        });
+      },
+
+      delete(collectionName: string, docId: string) {
+        writes.push({
+          delete: getFirestoreDocResourcePath(collectionName, docId)
+        });
+      }
+    };
+
+    try {
+      const result = await fn(txContext);
+
+      if (writes.length === 0) {
+        await fetch(`${docsBase}:rollback`, {
+          method: 'POST',
+          headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction: txId }),
+          signal: AbortSignal.timeout(5000)
+        }).catch(() => null);
+        shouldRollback = false;
+        return result;
+      }
+
+      const commitRes = await fetch(`${docsBase}:commit`, {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ transaction: txId, writes }),
+        signal: AbortSignal.timeout(10000)
+      });
+
+      if (commitRes.ok) {
+        shouldRollback = false;
+        return result;
+      }
+
+      const errTxt = await commitRes.text().catch(() => '');
+      const restStatus = extractRestErrorStatus(errTxt);
+      shouldRollback = false;
+
+      if (restStatus === 'ALREADY_EXISTS') {
+        throw new FirestoreTransactionPreconditionError('ALREADY_EXISTS', 'السجل موجود مسبقاً (ALREADY_EXISTS).');
+      }
+      if (restStatus === 'FAILED_PRECONDITION') {
+        throw new FirestoreTransactionPreconditionError('FAILED_PRECONDITION', 'تعذر تنفيذ التحديث لعدم تحقق شرط التزامن أو الوجود.');
+      }
+
+      if (commitRes.status === 409 || restStatus === 'ABORTED') {
+        if (attempt < maxAttempts) {
+          const backoffMs = 20 * attempt + Math.floor(Math.random() * 40);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        throw new FirestoreTransactionConflictError('تعذر إتمام العملية بسبب تضارب متزامن متكرر، يرجى المحاولة مجدداً.');
+      }
+
+      throw new Error(`Firestore TX commit failed (${commitRes.status}): ${errTxt.slice(0, 200)}`);
+    } catch (err: any) {
+      if (shouldRollback) {
+        await fetch(`${docsBase}:rollback`, {
+          method: 'POST',
+          headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction: txId }),
+          signal: AbortSignal.timeout(5000)
+        }).catch(() => null);
+      }
+
+      if (err instanceof FirestoreTransactionConflictError && attempt < maxAttempts) {
+        const backoffMs = 20 * attempt + Math.floor(Math.random() * 40);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+
+      throw err;
+    }
+  }
+
+  throw new FirestoreTransactionConflictError('تجاوزت المعاملة الحد الأقصى لمحاولات التزامن.');
 }

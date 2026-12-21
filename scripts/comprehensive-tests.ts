@@ -741,10 +741,15 @@ function serverTsxCheck(content: string): boolean {
 
 assert(
   firestoreRulesContent.includes("request.auth.token.email.lower() == 'floraf.aten1@gmail.com'") &&
-  firestoreRulesContent.includes("role in ['owner', 'admin', 'employee']") &&
+  firestoreRulesContent.includes("isStaffWithRoles(['owner', 'admin'])") &&
+  firestoreRulesContent.includes("isStaffWithRoles(['owner', 'admin', 'employee'])") &&
+  firestoreRulesContent.includes("u.status != 'suspended'") &&
   storageRulesContent.includes("request.auth.token.email.lower() == 'floraf.aten1@gmail.com'") &&
-  storageRulesContent.includes("role in ['owner', 'admin', 'employee']"),
-  '13.8 Firestore & Storage security rules maintain strict verified SuperAdmin and active staff RBAC parity'
+  !storageRulesContent.includes('/databases/(default)/') &&
+  storageRulesContent.includes('isValidRasterImage') &&
+  storageRulesContent.includes('reviewUploads/{userId}/{productId}/{fileName}') &&
+  storageRulesContent.includes('publicReviews/{productId}/{reviewId}/{fileName}'),
+  '13.8 Firestore & Storage security rules maintain strict verified SuperAdmin, tiered RBAC, raster-only Storage, and named-DB safety'
 );
 
 // --- 14. Boutique Directory (BottomNavSection) Category Exclusion ---
@@ -3250,7 +3255,7 @@ assert(
 
 // 27.9 Express Server Live HTTP Route Security & Integration Check
 process.env.SKIP_SERVER_LISTEN = '1';
-const { default: appServer } = await import('../server');
+const { default: appServer, timingSafeCompareSecret } = await import('../server');
 const emailTestServer = http.createServer(appServer);
 await new Promise<void>((resolve) => emailTestServer.listen(0, '127.0.0.1', () => resolve()));
 try {
@@ -3317,21 +3322,425 @@ assert(
   latestCheckoutModalContent.includes('/api/email/preferences') &&
   userAccountContent.includes('/api/email/preferences') &&
   latestStoreContextContent.includes('/api/email/events/welcome') &&
-  latestStoreContextContent.includes('/api/email/events/order-status') &&
+  latestStoreContextContent.includes('/api/orders/status') &&
+  serverTsContent.includes('triggerOrderStatusChangeEmails') &&
   latestStoreContextContent.includes('/api/email/events/stock-check') &&
   latestStoreContextContent.includes('/api/email/events/review-submitted') &&
   serverSupportContent.includes("from 'resend'") &&
   apiIndexContent.includes('/api/email/webhook'),
-  '27.10 All Email Center admin tabs, sandboxed inbound preview, opt-in checkboxes, stock-alert UI, unsubscribe page, SDK wiring, and Vercel raw-body support are integrated'
+  '27.10 All Email Center admin tabs, sandboxed inbound preview, opt-in checkboxes, stock-alert UI, unsubscribe page, server order-status notification trigger, SDK wiring, and Vercel raw-body support are integrated'
 );
+
+// --- SECTION 28: Security Hardening, RBAC Hierarchy, CSV Safety, Host Allowlist & Headers ---
+console.log('\n--- SECTION 28: Security Hardening & Production Defense-in-Depth ---');
+import {
+  buildSafeCsv,
+  canActorAssignRole,
+  canActorModifyAccountStatus,
+  isAllowedRequestOriginHost,
+  maskOrderForGuestTracking,
+  normalizeDigitsForPhoneMatch,
+  resolveSafeOriginFromHeaders,
+  sanitizeCsvCell
+} from '../src/lib/securityUtils';
+
+// 28.1 CSV Formula Injection Neutralization
+assert(
+  sanitizeCsvCell('=CMD("calc")') === '"\'=CMD(""calc"")"' &&
+  sanitizeCsvCell('+1+1') === '"\'+1+1"' &&
+  sanitizeCsvCell('-2+3') === '"\'-2+3"' &&
+  sanitizeCsvCell('@SUM(A1:A2)') === '"\'@SUM(A1:A2)"' &&
+  sanitizeCsvCell('\t=1') === '"\'\t=1"' &&
+  sanitizeCsvCell('\r=1') === '"\' =1"' &&
+  sanitizeCsvCell('فاطمة "العليا"') === '"فاطمة ""العليا"""' &&
+  buildSafeCsv(['الاسم', 'الهاتف'], [['=1+1', '0551234567']]).startsWith('\uFEFF"الاسم","الهاتف"\r\n"\'=1+1","0551234567"'),
+  '28.1 CSV export strictly neutralizes spreadsheet formula prefixes and RFC-4180 escapes quotes with UTF-8 BOM'
+);
+
+// 28.2 Host Header Allowlist & Safe Origin Resolution
+assert(
+  isAllowedRequestOriginHost('www.florafaten.store') === true &&
+  isAllowedRequestOriginHost('florafaten.store') === true &&
+  isAllowedRequestOriginHost('localhost:3000') === true &&
+  isAllowedRequestOriginHost('flora-faten-preview.vercel.app') === true &&
+  isAllowedRequestOriginHost('evil.attacker.com') === false &&
+  isAllowedRequestOriginHost('florafaten.store.evil.com') === false &&
+  resolveSafeOriginFromHeaders({
+    forwardedProto: 'https',
+    forwardedHost: 'evil.attacker.com',
+    hostHeader: 'evil.attacker.com'
+  }) === 'https://www.florafaten.store' &&
+  resolveSafeOriginFromHeaders({
+    forwardedProto: 'https',
+    forwardedHost: 'florafaten.store'
+  }) === 'https://florafaten.store',
+  '28.2 Host header allowlist rejects spoofed domains and resolves only allowlisted official, Vercel, or localhost origins'
+);
+
+// 28.3 RBAC Role & Status Hierarchy Enforcement
+assert(
+  canActorAssignRole({ actorRole: 'employee', actorEmail: 'emp@example.com', targetCurrentRole: 'customer', targetEmail: 'c@example.com', nextRole: 'employee' }).allowed === false &&
+  canActorAssignRole({ actorRole: 'admin', actorEmail: 'adm@example.com', targetCurrentRole: 'customer', targetEmail: 'c@example.com', nextRole: 'employee' }).allowed === true &&
+  canActorAssignRole({ actorRole: 'admin', actorEmail: 'adm@example.com', targetCurrentRole: 'customer', targetEmail: 'c@example.com', nextRole: 'admin' }).allowed === false &&
+  canActorAssignRole({ actorRole: 'admin', actorEmail: 'adm@example.com', targetCurrentRole: 'owner', targetEmail: 'own@example.com', nextRole: 'customer' }).allowed === false &&
+  canActorAssignRole({ actorRole: 'owner', actorEmail: 'own@example.com', targetCurrentRole: 'customer', targetEmail: 'c@example.com', nextRole: 'admin' }).allowed === true &&
+  canActorAssignRole({ actorRole: 'owner', actorEmail: 'own@example.com', targetCurrentRole: 'owner', targetEmail: 'own2@example.com', nextRole: 'customer' }).allowed === false &&
+  canActorAssignRole({ actorRole: 'owner', actorEmail: 'floraf.aten1@gmail.com', targetCurrentRole: 'owner', targetEmail: 'own2@example.com', nextRole: 'admin' }).allowed === true &&
+  canActorAssignRole({ actorRole: 'owner', actorEmail: 'own@example.com', targetCurrentRole: 'owner', targetEmail: 'floraf.aten1@gmail.com', nextRole: 'customer' }).allowed === false &&
+  canActorModifyAccountStatus({ actorRole: 'admin', actorEmail: 'adm@example.com', targetCurrentRole: 'admin', targetEmail: 'adm2@example.com' }).allowed === false &&
+  canActorModifyAccountStatus({ actorRole: 'owner', actorEmail: 'own@example.com', targetCurrentRole: 'owner', targetEmail: 'floraf.aten1@gmail.com' }).allowed === false,
+  '28.3 RBAC hierarchy enforces least privilege across SuperAdmin, Owner, Admin, Employee, and protected accounts'
+);
+
+// 28.4 Guest Order Tracking PII Masking & Constant-Time Comparison
+const maskedGuestDto = maskOrderForGuestTracking({
+  id: 'ord_mask_1',
+  orderNumber: 'FF-202612-8888',
+  userId: 'cust_secret_uid',
+  customerName: 'فاطمة مكة',
+  customerPhone: '0551112233',
+  customerEmail: 'private@example.com',
+  isGift: true,
+  recipientName: 'سارة',
+  recipientPhone: '0559998877',
+  deliveryCity: 'مكة المكرمة',
+  deliveryDistrict: 'حي العوالي',
+  deliveryAddress: 'شارع خاص مبنى 12',
+  deliveryDate: '2026-12-22',
+  deliveryTimeSlot: 'مساءً',
+  items: [{ itemType: 'product', productId: 'p1', name: 'باقة', quantity: 1, unitPrice: 120, itemTotal: 120, image: '' }],
+  subtotal: 120,
+  deliveryFee: 20,
+  discountAmount: 0,
+  tax: 15.65,
+  total: 140,
+  status: 'processing',
+  paymentMethod: 'cod',
+  paymentStatus: 'unpaid',
+  notes: 'ملاحظة خاصة',
+  driverNotes: 'اتصل عند البوابة',
+  locationUrl: 'https://maps.google.com/?q=21.4,39.8',
+  affiliateId: 'aff_secret',
+  createdAt: '2026-12-15T10:00:00Z',
+  updatedAt: '2026-12-15T10:00:00Z'
+});
+assert(
+  maskedGuestDto.orderNumber === 'FF-202612-8888' &&
+  maskedGuestDto.isGuestMasked === true &&
+  !('customerPhone' in maskedGuestDto) &&
+  !('customerEmail' in maskedGuestDto) &&
+  !('deliveryAddress' in maskedGuestDto) &&
+  !('recipientPhone' in maskedGuestDto) &&
+  !('notes' in maskedGuestDto) &&
+  !('driverNotes' in maskedGuestDto) &&
+  !('locationUrl' in maskedGuestDto) &&
+  !('userId' in maskedGuestDto) &&
+  normalizeDigitsForPhoneMatch('٠٥٥-١١١-٢٢٣٣') === '0551112233' &&
+  timingSafeCompareSecret('secret-abc-123', 'secret-abc-123') === true &&
+  timingSafeCompareSecret('secret-abc-124', 'secret-abc-123') === false &&
+  timingSafeCompareSecret('', 'secret-abc-123') === false,
+  '28.4 Guest order tracking DTO strips sensitive PII and timingSafeCompareSecret validates constant-time equality'
+);
+
+// 28.5 Security Headers & Hardened Endpoint Auth Checks
+const vercelConfigParsed = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf-8'));
+const vercelGlobalHeaders = vercelConfigParsed.headers?.find((h: any) => h.source === '/(.*)')?.headers || [];
+const hasVercelHeader = (key: string, substr?: string) =>
+  vercelGlobalHeaders.some((h: any) => h.key === key && (!substr || String(h.value).includes(substr)));
+
+const secHttpServer = http.createServer(appServer);
+await new Promise<void>((resolve) => secHttpServer.listen(0, '127.0.0.1', () => resolve()));
+try {
+  const secAddr = secHttpServer.address() as any;
+  const secBase = `http://127.0.0.1:${secAddr.port}`;
+
+  const [rootRes, roleRes, affMgrRes, payoutReqRes, payoutProcRes, badCouponRes, trackNoIdRes] = await Promise.all([
+    fetch(`${secBase}/api/health`),
+    fetch(`${secBase}/api/admin/users/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUid: 'u1', role: 'admin' })
+    }),
+    fetch(`${secBase}/api/affiliates/manage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ affiliateId: 'aff_1', action: 'approve' })
+    }),
+    fetch(`${secBase}/api/affiliates/payout-request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 100, bankName: 'AlRajhi', accountHolder: 'Test', iban: 'SA00' })
+    }),
+    fetch(`${secBase}/api/payouts/process`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payoutId: 'pay_1', status: 'paid' })
+    }),
+    fetch(`${secBase}/api/coupons/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'INVALID SPACE!', subtotal: 100 })
+    }),
+    fetch(`${secBase}/api/orders/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderNumber: '' })
+    })
+  ]);
+
+  assert(
+    rootRes.headers.get('x-powered-by') === null &&
+    rootRes.headers.get('x-frame-options') === 'DENY' &&
+    rootRes.headers.get('x-content-type-options') === 'nosniff' &&
+    rootRes.headers.get('cross-origin-opener-policy') === 'same-origin-allow-popups' &&
+    String(rootRes.headers.get('content-security-policy')).includes("object-src 'none'") &&
+    hasVercelHeader('X-Frame-Options', 'DENY') &&
+    hasVercelHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups') &&
+    hasVercelHeader('Content-Security-Policy', 'https://identitytoolkit.googleapis.com') &&
+    hasVercelHeader('Strict-Transport-Security', 'max-age=31536000') &&
+    roleRes.status === 401 &&
+    affMgrRes.status === 401 &&
+    payoutReqRes.status === 401 &&
+    payoutProcRes.status === 401 &&
+    badCouponRes.status === 400 &&
+    trackNoIdRes.status === 400,
+    '28.5 Server & Vercel set full security headers (COOP/CSP/HSTS/XFO) without X-Powered-By, and enforce auth/validation on hardened routes'
+  );
+} finally {
+  await new Promise<void>((resolve) => secHttpServer.close(() => resolve()));
+}
+
+// 28.6 Unsubscribe Fail-Closed Persistence & Valid Gemini Fallback Model Alias
+const { handleUnsubscribeRequest } = await import('../server');
+const unsubPersistFail = await handleUnsubscribeRequest(validUnsubToken, async () => false);
+const unsubPersistThrow = await handleUnsubscribeRequest(validUnsubToken, async () => {
+  throw new Error('Firestore unreachable');
+});
+const unsubPersistOk = await handleUnsubscribeRequest(validUnsubToken, async () => true);
+const serverSupportRaw = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/serverSupport.ts'), 'utf-8');
+assert(
+  unsubPersistFail.valid === true &&
+  unsubPersistFail.persistenceFailed === true &&
+  unsubPersistThrow.valid === true &&
+  unsubPersistThrow.persistenceFailed === true &&
+  unsubPersistOk.valid === true &&
+  unsubPersistOk.persistenceFailed === false &&
+  serverSupportRaw.includes('gemini-3.5-flash-lite') &&
+  !serverSupportRaw.includes("'gemini-3.1-flash-lite'"),
+  '28.6 Unsubscribe fails closed when Firestore persistence fails, and AI support uses valid gemini-3.5-flash-lite fallback'
+);
+
+// --- SECTION 29: Strict Saudi Phone Matching, IBAN Masking & Gemini Fallback Chain ---
+console.log('\n--- SECTION 29: Phone Verification, IBAN Masking & Gemini Support Fallback ---');
+import {
+  maskIban,
+  normalizeCanonicalSaudiPhone,
+  strictSaudiPhoneMatches
+} from '../src/lib/securityUtils';
+import {
+  classifyGeminiSupportError,
+  GEMINI_SUPPORT_FALLBACK_CHAIN,
+  runGeminiSupportWithFallback
+} from '../src/lib/serverSupport';
+
+// 29.1 Strict Saudi phone canonicalization & rejection of partial/last-4 suffixes
+assert(
+  normalizeCanonicalSaudiPhone('٠٥٥-١٢٣-٤٥٦٧') === '0551234567' &&
+  normalizeCanonicalSaudiPhone('+966551234567') === '0551234567' &&
+  normalizeCanonicalSaudiPhone('00966551234567') === '0551234567' &&
+  normalizeCanonicalSaudiPhone('551234567') === '0551234567' &&
+  normalizeCanonicalSaudiPhone('4567') === null &&
+  normalizeCanonicalSaudiPhone('0112345678') === null &&
+  strictSaudiPhoneMatches('+966 55 123 4567', '0551234567') === true &&
+  strictSaudiPhoneMatches('4567', '0551234567') === false &&
+  strictSaudiPhoneMatches('0551234568', '0551234567') === false,
+  '29.1 strictSaudiPhoneMatches normalizes +966/00966/Arabic numerals and strictly rejects 4-digit suffixes or mismatches'
+);
+
+// 29.2 IBAN masking preserves edges while redacting sensitive middle digits
+assert(
+  maskIban('SA4420000001234567891234').startsWith('SA44') &&
+  maskIban('SA4420000001234567891234').endsWith('1234') &&
+  maskIban('SA4420000001234567891234').includes('•') &&
+  !maskIban('SA4420000001234567891234').includes('0123456789') &&
+  maskIban('') === '—',
+  '29.2 maskIban redacts middle IBAN characters consistently'
+);
+
+// 29.3 Gemini fallback chain: 404 -> 429 -> success on verified model aliases
+const fallbackTrace: Array<{ model: string; minimal: boolean }> = [];
+const fallbackResult = await runGeminiSupportWithFallback(
+  async (model, minimal) => {
+    fallbackTrace.push({ model, minimal });
+    if (fallbackTrace.length === 1) {
+      const e: any = new Error('Model not found (NOT_FOUND)');
+      e.status = 404;
+      throw e;
+    }
+    if (fallbackTrace.length === 2) {
+      const e: any = new Error('RESOURCE_EXHAUSTED: Quota exceeded');
+      e.status = 429;
+      throw e;
+    }
+    return `OK:${model}`;
+  },
+  GEMINI_SUPPORT_FALLBACK_CHAIN,
+  async () => {}
+);
+assert(
+  fallbackResult === 'OK:gemini-3.5-flash-lite' &&
+  fallbackTrace.length === 3 &&
+  fallbackTrace[0].model === 'gemini-4-hydrogen' &&
+  fallbackTrace[0].minimal === false &&
+  fallbackTrace[1].model === 'gemini-3.5-flash' &&
+  fallbackTrace[1].minimal === true &&
+  fallbackTrace[2].model === 'gemini-3.5-flash-lite' &&
+  fallbackTrace[2].minimal === true,
+  '29.3 runGeminiSupportWithFallback falls back 404 -> 429 -> 200 across verified model aliases'
+);
+
+// 29.4 Gemini error classification & short-circuit on auth errors vs timeout retry
+let authCallCount = 0;
+let authThrew = false;
+try {
+  await runGeminiSupportWithFallback(
+    async () => {
+      authCallCount++;
+      const e: any = new Error('API_KEY_INVALID');
+      e.status = 401;
+      throw e;
+    },
+    GEMINI_SUPPORT_FALLBACK_CHAIN,
+    async () => {}
+  );
+} catch (err: any) {
+  authThrew = classifyGeminiSupportError(err) === 'auth';
+}
+
+let timeoutCallCount = 0;
+let timeoutClassified = false;
+try {
+  await runGeminiSupportWithFallback(
+    async () => {
+      timeoutCallCount++;
+      const e: any = new Error('Gemini request timeout after 15000ms');
+      e.code = 'GEMINI_TIMEOUT';
+      e.status = 504;
+      throw e;
+    },
+    GEMINI_SUPPORT_FALLBACK_CHAIN,
+    async () => {}
+  );
+} catch (err: any) {
+  timeoutClassified = classifyGeminiSupportError(err) === 'timeout';
+}
+
+assert(
+  authThrew &&
+  authCallCount === 1 &&
+  timeoutClassified &&
+  timeoutCallCount === 3 &&
+  classifyGeminiSupportError({ status: 429, message: 'RESOURCE_EXHAUSTED' }) === 'quota_or_busy',
+  '29.4 Gemini fallback short-circuits immediately on 401 auth errors and retries bounded timeouts across chain'
+);
+
+// 29.5 Live non-PII Gemini smoke test (only when GEMINI_API_KEY is configured in environment)
+const envGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+if (envGeminiKey) {
+  const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
+  const liveAi = new GoogleGenAI({ apiKey: envGeminiKey });
+  const liveResp = await runGeminiSupportWithFallback(async (model, minimal, timeoutMs) => {
+    let tid: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        liveAi.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text: 'Reply with only the single word: OK' }] }],
+          config: {
+            thinkingConfig: {
+              thinkingLevel: minimal ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW
+            }
+          }
+        }),
+        new Promise<never>((_, reject) => {
+          tid = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'GEMINI_TIMEOUT', status: 504 })), timeoutMs);
+        })
+      ]);
+    } finally {
+      if (tid) clearTimeout(tid);
+    }
+  });
+  assert(
+    Boolean(liveResp && typeof liveResp.text === 'string' && liveResp.text.trim().length > 0),
+    '29.5 Live non-PII Gemini API health ping succeeds using runGeminiSupportWithFallback'
+  );
+} else {
+  console.log('ℹ️ [INFO] 29.5 Skipped live Gemini ping (GEMINI_API_KEY not configured in local environment)');
+}
+
+// --- SECTION 30: Hardened HTTP Routes (/api/orders/* & /api/support/tickets) ---
+console.log('\n--- SECTION 30: Hardened Order, Tracking & Support Attachment HTTP Validation ---');
+const secGateServer = http.createServer(appServer);
+await new Promise<void>((resolve) => secGateServer.listen(0, '127.0.0.1', () => resolve()));
+try {
+  const gateAddr = secGateServer.address() as any;
+  const gateBase = `http://127.0.0.1:${gateAddr.port}`;
+  const svgSpoofBase64 = `data:image/png;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8').toString('base64')}`;
+
+  const [badAttachRes, trackShortPhoneRes, trackInvalidJwtRes, statusUnauthRes] = await Promise.all([
+    fetch(`${gateBase}/api/support/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: 'سارة',
+        customerPhone: '0551234567',
+        issueType: 'order_issue',
+        subject: 'اختبار مرفق',
+        description: 'تفاصيل',
+        attachmentUrl: svgSpoofBase64
+      })
+    }),
+    fetch(`${gateBase}/api/orders/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderNumberOrId: 'FF-202612-0001', phone: '4567' })
+    }),
+    fetch(`${gateBase}/api/orders/track`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer invalid.jwt.token'
+      },
+      body: JSON.stringify({ orderNumberOrId: 'FF-202612-0001', phone: '0551234567' })
+    }),
+    fetch(`${gateBase}/api/orders/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: 'ord_1', status: 'completed' })
+    })
+  ]);
+
+  const trackShortJson = (await trackShortPhoneRes.json()) as any;
+  assert(
+    badAttachRes.status === 400 &&
+    trackShortPhoneRes.status === 200 &&
+    trackShortJson.found === false &&
+    trackShortJson.order === null &&
+    trackInvalidJwtRes.status === 401 &&
+    statusUnauthRes.status === 401,
+    '30.1 /api/support/tickets rejects SVG-in-PNG uploads (400), /api/orders/track rejects 4-digit phones & invalid JWTs, and /api/orders/status rejects unauthenticated callers (401)'
+  );
+} finally {
+  secGateServer.closeAllConnections?.();
+  await new Promise<void>((resolve) => secGateServer.close(() => resolve()));
+}
 
 // --- SUMMARY ---
 console.log('\n====================================================');
 console.log(`🏁 TEST SUMMARY: ${passedTests} PASSED, ${failedTests} FAILED`);
 console.log('====================================================');
 
-if (failedTests > 0) {
-  process.exit(1);
-}
+process.exit(failedTests > 0 ? 1 : 0);
+
 
 

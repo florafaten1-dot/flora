@@ -43,6 +43,9 @@ import {
   OperationType 
 } from '../lib/firebase';
 import type { FloraLoadingPhase } from '../components/common/FloraLoadingScreen';
+import i18n from '../i18n';
+import { buildLocalizedPathname, extractLanguageFromPath } from '../lib/i18nHelpers';
+import type { TranslationEntityType } from '../types';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { 
   Product, 
@@ -79,7 +82,6 @@ import {
   STORE_OCCASIONS,
   INITIAL_CATEGORIES, 
   INITIAL_SETTINGS, 
-  INITIAL_COUPONS,
   DEFAULT_ANNOUNCEMENT_SETTINGS,
   INITIAL_BANNERS,
   DEFAULT_BANNER_SLIDER_SETTINGS,
@@ -194,93 +196,6 @@ async function reencodeImageBlobWithoutExif(
   });
 }
 
-// Initial sample affiliates to seed if empty
-const INITIAL_AFFILIATES: AffiliateProfile[] = [
-  {
-    id: 'aff_fatima',
-    userId: 'user_fatima_demo',
-    name: 'فاطمة أحمد الشهري',
-    email: 'fatima.creator@example.com',
-    phone: '0551234567',
-    status: 'approved',
-    referralCode: 'FATIMA10',
-    commissionType: 'percentage',
-    commissionValue: 10, // 10% commission
-    customerDiscountPercent: 10, // 10% discount for buyers
-    totalClicks: 148,
-    totalOrders: 19,
-    totalSales: 4850,
-    totalEarnings: 485,
-    paidEarnings: 300,
-    pendingBalance: 185,
-    bankName: 'مصرف الراجحي',
-    accountHolder: 'فاطمة أحمد الشهري',
-    iban: 'SA4480000123608010123456',
-    socialChannels: 'Snapchat: @fatima_flora / Instagram: @fatima.lifestyle',
-    notes: 'صانعة محتوى مهتمة بتنسيق المناسبات والهدايا في منطقة مكة المكرمة',
-    appliedAt: new Date(Date.now() - 30 * 86400000).toISOString(),
-    approvedAt: new Date(Date.now() - 28 * 86400000).toISOString()
-  },
-  {
-    id: 'aff_sarah',
-    userId: 'user_sarah_demo',
-    name: 'سارة الهذلي',
-    email: 'sarah.makkah@example.com',
-    phone: '0569876543',
-    status: 'approved',
-    referralCode: 'SARAH15',
-    commissionType: 'percentage',
-    commissionValue: 12,
-    customerDiscountPercent: 15,
-    totalClicks: 92,
-    totalOrders: 11,
-    totalSales: 3120,
-    totalEarnings: 374,
-    paidEarnings: 200,
-    pendingBalance: 174,
-    bankName: 'البنك الأهلي السعودي (SNB)',
-    accountHolder: 'سارة الهذلي',
-    iban: 'SA0310000001234567890123',
-    socialChannels: 'TikTok: @sarah_gifts / X: @sarah_makkah',
-    notes: 'تغطيات حفلات التخرج والزفاف في مكة المكرمة',
-    appliedAt: new Date(Date.now() - 20 * 86400000).toISOString(),
-    approvedAt: new Date(Date.now() - 18 * 86400000).toISOString()
-  }
-];
-
-const INITIAL_PAYOUTS: PayoutRequest[] = [
-  {
-    id: 'pay_1',
-    affiliateId: 'aff_fatima',
-    affiliateName: 'فاطمة أحمد الشهري',
-    affiliateEmail: 'fatima.creator@example.com',
-    amount: 300,
-    bankName: 'مصرف الراجحي',
-    accountHolder: 'فاطمة أحمد الشهري',
-    iban: 'SA4480000123608010123456',
-    status: 'paid',
-    requestedAt: new Date(Date.now() - 15 * 86400000).toISOString(),
-    processedAt: new Date(Date.now() - 14 * 86400000).toISOString(),
-    transactionReference: 'TRX-RAJ-8849201',
-    adminNotes: 'تم التحويل لحساب الراجحي بنجاح'
-  },
-  {
-    id: 'pay_2',
-    affiliateId: 'aff_sarah',
-    affiliateName: 'سارة الهذلي',
-    affiliateEmail: 'sarah.makkah@example.com',
-    amount: 200,
-    bankName: 'البنك الأهلي السعودي (SNB)',
-    accountHolder: 'سارة الهذلي',
-    iban: 'SA0310000001234567890123',
-    status: 'paid',
-    requestedAt: new Date(Date.now() - 10 * 86400000).toISOString(),
-    processedAt: new Date(Date.now() - 9 * 86400000).toISOString(),
-    transactionReference: 'TRX-SNB-5510294',
-    adminNotes: 'تم سداد المستحقات بالكامل'
-  }
-];
-
 interface StoreContextType {
   // Auth
   currentUser: User | null;
@@ -339,10 +254,15 @@ interface StoreContextType {
   reorderCategories: (orderedCategories: Category[]) => Promise<void>;
   reassignProductsCategory: (fromSlug: string, toSlug: string) => Promise<number>;
 
-  // Language
+  // Language & AI Auto-Translation
   language: 'ar' | 'en';
   setLanguage: (lang: 'ar' | 'en') => void;
   toggleLanguage: () => void;
+  triggerAutoTranslate: (
+    entityType: TranslationEntityType,
+    entityId: string,
+    opts?: { forceRetranslate?: boolean; forceOverwriteManual?: boolean }
+  ) => Promise<{ success: boolean; status?: string; error?: string; deferred?: boolean }>;
   coupons: Coupon[];
   orders: Order[];
   reviews: ProductReview[];
@@ -408,10 +328,10 @@ interface StoreContextType {
   appliedCoupon: Coupon | null;
   appliedAffiliate: AffiliateProfile | null;
   activeReferralCode: string | null;
-  applyCoupon: (code: string) => { success: boolean; message: string };
+  applyCoupon: (code: string) => Promise<{ success: boolean; message: string }>;
   removeCoupon: () => void;
   createOrder: (orderPayload: Omit<Order, 'id' | 'orderNumber' | 'createdAt' | 'updatedAt'>, customOrderId?: string) => Promise<Order>;
-  trackOrder: (orderNumberOrId: string) => Promise<Order | null>;
+  trackOrder: (orderNumberOrId: string, phone?: string) => Promise<{ order: Order | null; error?: string }>;
 
   // Affiliate & Creators Program
   affiliates: AffiliateProfile[];
@@ -521,6 +441,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [banners, setBanners] = useState<Banner[]>(INITIAL_BANNERS);
   const [language, setLanguageState] = useState<'ar' | 'en'>(() => {
     try {
+      if (typeof window !== 'undefined') {
+        const pathLang = extractLanguageFromPath(window.location.pathname).lang;
+        if (pathLang === 'en' || pathLang === 'ar') return pathLang;
+        const queryLang = new URLSearchParams(window.location.search).get('lang');
+        if (queryLang === 'en' || queryLang === 'ar') return queryLang;
+      }
       return (localStorage.getItem('flora_lang') as 'ar' | 'en') || 'ar';
     } catch {
       return 'ar';
@@ -531,6 +457,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       document.documentElement.dir = language === 'en' ? 'ltr' : 'rtl';
       document.documentElement.lang = language === 'en' ? 'en' : 'ar';
+      if (i18n.language !== language) {
+        i18n.changeLanguage(language).catch(() => {});
+      }
     } catch {}
   }, [language]);
 
@@ -538,6 +467,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setLanguageState(next);
     try {
       localStorage.setItem('flora_lang', next);
+      i18n.changeLanguage(next).catch(() => {});
+      if (typeof window !== 'undefined') {
+        const currentUrl = new URL(window.location.href);
+        const isAdminRoute =
+          currentUrl.searchParams.get('tab') === 'admin' ||
+          currentUrl.pathname.toLowerCase().includes('/admin');
+        if (!isAdminRoute) {
+          const nextPath =
+            next === 'en'
+              ? buildLocalizedPathname(currentUrl.pathname, 'en')
+              : extractLanguageFromPath(currentUrl.pathname).strippedPath || '/';
+          if (nextPath !== currentUrl.pathname) {
+            currentUrl.pathname = nextPath;
+            window.history.replaceState(window.history.state, '', `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`);
+          }
+        }
+      }
     } catch {}
   }, []);
 
@@ -545,16 +491,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const next = language === 'ar' ? 'en' : 'ar';
     setLanguage(next);
   };
+
+  const triggerAutoTranslate = useCallback(
+    async (
+      entityType: TranslationEntityType,
+      entityId: string,
+      opts: { forceRetranslate?: boolean; forceOverwriteManual?: boolean } = {}
+    ): Promise<{ success: boolean; status?: string; error?: string; deferred?: boolean }> => {
+      try {
+        if (!auth.currentUser) {
+          return { success: false, error: 'يجب تسجيل الدخول بحساب إداري.' };
+        }
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch('/api/admin/translate/entity', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({
+            entityType,
+            entityId,
+            forceRetranslate: Boolean(opts.forceRetranslate),
+            forceOverwriteManual: Boolean(opts.forceOverwriteManual)
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        return {
+          success: Boolean(data?.success),
+          status: data?.status,
+          error: data?.error,
+          deferred: Boolean(data?.deferred)
+        };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'تعذر الاتصال بخدمة الترجمة.' };
+      }
+    },
+    []
+  );
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_SETTINGS);
-  const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [reviewAuditLogs, setReviewAuditLogs] = useState<ReviewAuditLog[]>([]);
   const inFlightReviewKeysRef = React.useRef<Set<string>>(new Set());
   const recentReviewSubmissionsRef = React.useRef<Map<string, number>>(new Map());
-  const [affiliates, setAffiliates] = useState<AffiliateProfile[]>(INITIAL_AFFILIATES);
-  const [payouts, setPayouts] = useState<PayoutRequest[]>(INITIAL_PAYOUTS);
+  const [affiliates, setAffiliates] = useState<AffiliateProfile[]>([]);
+  const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [loadingPhase, setLoadingPhase] = useState<FloraLoadingPhase>('connecting');
   const [packagesLoading, setPackagesLoading] = useState(true);
@@ -667,18 +651,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const params = new URLSearchParams(window.location.search);
       const refParam = params.get('ref') || params.get('aff');
       if (refParam) {
-        const code = refParam.trim().toUpperCase();
+        const code = refParam.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (!code || code.length < 2) return;
         setActiveReferralCode(code);
         localStorage.setItem('flora_ref', code);
-        // Find affiliate and increment clicks in Firestore
-        const affDocRef = doc(db, 'affiliates', code);
-        getDoc(affDocRef).then((snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as AffiliateProfile;
-            updateDoc(affDocRef, {
-              totalClicks: (data.totalClicks || 0) + 1
-            }).catch(() => {});
-          }
+        fetch('/api/affiliates/track-click', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code })
         }).catch(() => {});
       }
     } catch (e) {
@@ -1057,20 +1037,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         unsubs.push(unsubProducts);
 
-        // 4. Coupons
-        const couponsRef = collection(db, 'coupons');
-        const unsubCoupons = onSnapshot(couponsRef, async (querySnap) => {
-          if (!querySnap.empty) {
-            const coupList: Coupon[] = [];
-            querySnap.forEach((d) => coupList.push({ ...d.data(), id: d.id } as Coupon));
-            setCoupons(coupList);
-          } else {
-            setCoupons([]);
-          }
-        }, (err) => console.warn('Coupons snapshot:', err));
-        unsubs.push(unsubCoupons);
-
-        // 10. Banners collection (Preserve all existing banners and normalize safely)
+        // 4. Banners collection (Preserve all existing banners and normalize safely)
         const bannersRef = collection(db, 'banners');
         const unsubBanners = onSnapshot(bannersRef, async (querySnap) => {
           if (!querySnap.empty) {
@@ -1614,24 +1581,48 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }, (err) => console.warn('Staff orders snapshot:', err));
       unsubs.push(unsubOrders);
 
-      // 2. Staff can view all affiliates
-      const affiliatesRef = collection(db, 'affiliates');
-      const unsubAffiliates = onSnapshot(affiliatesRef, (querySnap) => {
-        const affList: AffiliateProfile[] = [];
-        querySnap.forEach((d) => affList.push({ ...d.data(), id: d.id } as AffiliateProfile));
-        setAffiliates(affList.length > 0 ? affList : INITIAL_AFFILIATES);
-      }, (err) => console.warn('Staff affiliates snapshot:', err));
-      unsubs.push(unsubAffiliates);
+      if (isAdmin) {
+        // 2. Owner/Admin ONLY can view all affiliates
+        const affiliatesRef = collection(db, 'affiliates');
+        const unsubAffiliates = onSnapshot(affiliatesRef, (querySnap) => {
+          const affList: AffiliateProfile[] = [];
+          querySnap.forEach((d) => affList.push({ ...d.data(), id: d.id } as AffiliateProfile));
+          setAffiliates(affList);
+        }, (err) => console.warn('Admin affiliates snapshot:', err));
+        unsubs.push(unsubAffiliates);
 
-      // 3. Staff can view all payouts
-      const payoutsRef = collection(db, 'payouts');
-      const unsubPayouts = onSnapshot(payoutsRef, (querySnap) => {
-        const payList: PayoutRequest[] = [];
-        querySnap.forEach((d) => payList.push({ ...d.data(), id: d.id } as PayoutRequest));
-        payList.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
-        setPayouts(payList.length > 0 ? payList : INITIAL_PAYOUTS);
-      }, (err) => console.warn('Staff payouts snapshot:', err));
-      unsubs.push(unsubPayouts);
+        // 3. Owner/Admin ONLY can view all payouts
+        const payoutsRef = collection(db, 'payouts');
+        const unsubPayouts = onSnapshot(payoutsRef, (querySnap) => {
+          const payList: PayoutRequest[] = [];
+          querySnap.forEach((d) => payList.push({ ...d.data(), id: d.id } as PayoutRequest));
+          payList.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+          setPayouts(payList);
+        }, (err) => console.warn('Admin payouts snapshot:', err));
+        unsubs.push(unsubPayouts);
+      } else if (currentUser) {
+        // Non-admin staff (employees) only listen to their own affiliate profile/payouts if any
+        const ownAffQuery = query(collection(db, 'affiliates'), where('userId', '==', currentUser.uid));
+        unsubs.push(
+          onSnapshot(ownAffQuery, (querySnap) => {
+            const affList: AffiliateProfile[] = [];
+            querySnap.forEach((d) => affList.push({ ...d.data(), id: d.id } as AffiliateProfile));
+            setAffiliates(affList);
+          }, (err) => console.warn('Staff own affiliates snapshot:', err))
+        );
+        const ownPayQuery = query(
+          collection(db, 'payouts'),
+          where('affiliateId', 'in', [currentUser.uid, `aff_${currentUser.uid}`])
+        );
+        unsubs.push(
+          onSnapshot(ownPayQuery, (querySnap) => {
+            const payList: PayoutRequest[] = [];
+            querySnap.forEach((d) => payList.push({ ...d.data(), id: d.id } as PayoutRequest));
+            payList.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+            setPayouts(payList);
+          }, (err) => console.warn('Staff own payouts snapshot:', err))
+        );
+      }
 
       // 4. Staff can view users
       const usersRef = collection(db, 'users');
@@ -1651,7 +1642,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setSupportTickets(tList);
       }, (err) => console.warn('Staff supportTickets snapshot:', err));
       unsubs.push(unsubTickets);
+
+      // 6. Only verified staff load full coupons catalog
+      const couponsRef = collection(db, 'coupons');
+      const unsubCoupons = onSnapshot(couponsRef, (querySnap) => {
+        const coupList: Coupon[] = [];
+        querySnap.forEach((d) => coupList.push({ ...d.data(), id: d.id } as Coupon));
+        setCoupons(coupList);
+      }, (err) => console.warn('Staff coupons snapshot:', err));
+      unsubs.push(unsubCoupons);
     } else if (currentUser) {
+      setCoupons([]);
+      setAllUsers([]);
+
+      // Authenticated user: listen ONLY to their own affiliate profile & payouts
+      const userAffiliateQuery = query(collection(db, 'affiliates'), where('userId', '==', currentUser.uid));
+      const unsubUserAffiliates = onSnapshot(userAffiliateQuery, (querySnap) => {
+        const affList: AffiliateProfile[] = [];
+        querySnap.forEach((d) => affList.push({ ...d.data(), id: d.id } as AffiliateProfile));
+        setAffiliates(affList);
+      }, (err) => console.warn('User affiliates snapshot:', err));
+      unsubs.push(unsubUserAffiliates);
+
+      const userPayoutsQuery = query(
+        collection(db, 'payouts'),
+        where('affiliateId', 'in', [currentUser.uid, `aff_${currentUser.uid}`])
+      );
+      const unsubUserPayouts = onSnapshot(userPayoutsQuery, (querySnap) => {
+        const payList: PayoutRequest[] = [];
+        querySnap.forEach((d) => payList.push({ ...d.data(), id: d.id } as PayoutRequest));
+        payList.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+        setPayouts(payList);
+      }, (err) => console.warn('User payouts snapshot:', err));
+      unsubs.push(unsubUserPayouts);
+
       // Authenticated customer: listen ONLY to their own orders
       const userOrdersQuery = query(collection(db, 'orders'), where('userId', '==', currentUser.uid));
       const unsubUserOrders = onSnapshot(userOrdersQuery, (querySnap) => {
@@ -1672,6 +1696,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }, (err) => console.warn('User supportTickets snapshot:', err));
       unsubs.push(unsubUserTickets);
     } else {
+      setCoupons([]);
+      setAffiliates([]);
+      setPayouts([]);
+      setAllUsers([]);
       setSupportTickets([]);
       // Guest visitor: load their own saved orders from local storage
       try {
@@ -1685,7 +1713,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       unsubs.forEach((unsub) => unsub());
     };
-  }, [isStaff, currentUser]);
+  }, [isStaff, isAdmin, currentUser]);
 
   // Role-Scoped Real-Time Product Reviews & Moderation Audit Logs Listeners
   useEffect(() => {
@@ -1933,19 +1961,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Update user role (by Owner or Admin)
+  // Update user role (by Owner or Admin via verified server endpoint)
   const updateUserRole = async (uid: string, role: UserRole, status?: 'active' | 'suspended') => {
-    try {
-      const ref = doc(db, 'users', uid);
-      const payload: any = { role };
-      if (status) payload.status = status;
-      await updateDoc(ref, payload);
-      // update state
-      setAllUsers(prev => prev.map(u => u.uid === uid ? { ...u, role, status: status || u.status } : u));
-    } catch (err) {
-      console.error('Update user role error:', err);
-      throw err;
+    if (!currentUser) {
+      throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً.');
     }
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/admin/users/role', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ uid, role, status })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر تحديث صلاحية المستخدم.');
+    }
+    setAllUsers(prev => prev.map(u => u.uid === uid ? { ...u, role: data.role || role, status: data.status || status || u.status } : u));
   };
 
   // Cart operations
@@ -2459,48 +2493,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return (curated.length > 0 ? curated : visibleProducts).slice(0, limit);
   }, [orders, visibleProducts]);
 
-  // Coupons & Affiliate attribution in cart
-  const applyCoupon = (code: string) => {
+  // Coupons & Affiliate attribution in cart (validated server-side)
+  const applyCoupon = async (code: string): Promise<{ success: boolean; message: string }> => {
     const trimmed = code.trim().toUpperCase();
+    if (!trimmed) {
+      return { success: false, message: 'يرجى إدخال كود الخصم.' };
+    }
 
-    // 1. Check standard coupon catalog
-    const standardCoupon = coupons.find(c => c.code.toUpperCase() === trimmed && c.isActive);
-    if (standardCoupon) {
-      if (cartSubtotal < standardCoupon.minOrderAmount) {
-        return { 
-          success: false, 
-          message: `الحد الأدنى لاستخدام هذا الكود هو ${standardCoupon.minOrderAmount} ر.س` 
+    try {
+      const response = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: trimmed, subtotal: cartSubtotal })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.valid && data.coupon) {
+        setAppliedCoupon(data.coupon as Coupon);
+        setAppliedAffiliate((data.affiliate as AffiliateProfile) || null);
+        return {
+          success: true,
+          message: data.message || 'تم تفعيل كود الخصم بنجاح! 🎉'
         };
       }
-      setAppliedCoupon(standardCoupon);
-      setAppliedAffiliate(null);
-      return { success: true, message: `تم تفعيل كود الخصم بنجاح! 🎉` };
-    }
-
-    // 2. Check if code belongs to an approved affiliate
-    const matchedAffiliate = affiliates.find(a => 
-      a.referralCode?.toUpperCase() === trimmed && a.status === 'approved'
-    );
-    if (matchedAffiliate) {
-      const discountPercent = matchedAffiliate.customerDiscountPercent || 10;
-      const syntheticCoupon: Coupon = {
-        id: `aff_coupon_${matchedAffiliate.id}`,
-        code: matchedAffiliate.referralCode,
-        discountType: 'percentage',
-        discountValue: discountPercent,
-        minOrderAmount: 50,
-        isActive: true,
-        usageCount: 0
+      return {
+        success: false,
+        message: data?.message || 'كود الخصم غير صالح أو منتهي الصلاحية'
       };
-      setAppliedCoupon(syntheticCoupon);
-      setAppliedAffiliate(matchedAffiliate);
-      return { 
-        success: true, 
-        message: `تم تطبيق كود المسوق (${matchedAffiliate.name}) بخصم ${discountPercent}%! 🎉` 
+    } catch {
+      return {
+        success: false,
+        message: 'تعذر التحقق من كود الخصم حالياً. يرجى المحاولة مجدداً.'
       };
     }
-
-    return { success: false, message: 'كود الخصم غير صالح أو منتهي الصلاحية' };
   };
 
   const removeCoupon = () => {
@@ -2722,6 +2746,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       headers,
       body: JSON.stringify({
         ...orderPayload,
+        affiliateCode:
+          orderPayload.affiliateCode || appliedAffiliate?.referralCode || activeReferralCode || undefined,
         userId: currentUser?.uid || null,
         items: preparedItems,
         customOrderId
@@ -2748,36 +2774,53 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return committedOrder;
   };
 
-  // Dedicated single-order tracking lookup for customer privacy
-  const trackOrder = async (orderNumberOrId: string): Promise<Order | null> => {
+  // Dedicated single-order tracking lookup via verified server endpoint
+  const trackOrder = async (
+    orderNumberOrId: string,
+    phone?: string
+  ): Promise<{ order: Order | null; error?: string }> => {
     const term = orderNumberOrId.trim();
-    if (!term) return null;
+    if (!term) return { order: null };
 
-    // Check memory first
-    const inMem = orders.find(o => 
-      o.orderNumber.toLowerCase() === term.toLowerCase() || 
-      o.id.toLowerCase() === term.toLowerCase()
-    );
-    if (inMem) return inMem;
-
-    try {
-      // Query by orderNumber in Firestore
-      const q = query(collection(db, 'orders'), where('orderNumber', '==', term.toUpperCase()));
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        return { ...snap.docs[0].data(), id: snap.docs[0].id } as Order;
-      }
-
-      // Query by document ID in Firestore
-      const directDoc = await getDoc(doc(db, 'orders', term));
-      if (directDoc.exists()) {
-        return { ...directDoc.data(), id: directDoc.id } as Order;
-      }
-    } catch (e) {
-      console.warn('Track order lookup error:', e);
+    // Only bypass phone check when an authenticated owner/staff/customer inspects an exact loaded order they own
+    if (isStaff || currentUser) {
+      const inMem = orders.find(
+        (o) =>
+          (o.orderNumber?.toLowerCase() === term.toLowerCase() ||
+            o.id?.toLowerCase() === term.toLowerCase()) &&
+          (isStaff || (currentUser && o.userId === currentUser.uid))
+      );
+      if (inMem) return { order: inMem };
     }
 
-    return null;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (currentUser) {
+        try {
+          const idToken = await currentUser.getIdToken();
+          headers.Authorization = `Bearer ${idToken}`;
+        } catch {
+          // Proceed as guest if token refresh fails
+        }
+      }
+
+      const response = await fetch('/api/orders/track', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ orderNumberOrId: term, phone: phone?.trim() || '' })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.found && data.order) {
+        return { order: data.order as Order };
+      }
+      return {
+        order: null,
+        error: typeof data.error === 'string' ? data.error : undefined
+      };
+    } catch (e) {
+      console.warn('Track order lookup error:', e);
+      return { order: null, error: 'تعذر الاتصال بخدمة تتبع الطلبات حالياً.' };
+    }
   };
 
   // Affiliate Program Actions
@@ -2837,84 +2880,90 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     customerDiscountPercent: number, 
     referralCode: string
   ) => {
-    try {
-      const affRef = doc(db, 'affiliates', affiliateId);
-      const updates = {
-        status: 'approved',
+    if (!currentUser) throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً.');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/affiliates/manage', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        affiliateId,
+        action: 'approve',
         commissionType,
-        commissionValue: Number(commissionValue),
-        customerDiscountPercent: Number(customerDiscountPercent),
-        referralCode: referralCode.trim().toUpperCase(),
-        approvedAt: new Date().toISOString()
-      };
-      await updateDoc(affRef, updates);
-
-      // Find user and update role to affiliate only if not already privileged staff
-      const aff = affiliates.find(a => a.id === affiliateId);
-      if (aff && aff.userId) {
-        const targetUserRef = doc(db, 'users', aff.userId);
-        const targetUserSnap = await getDoc(targetUserRef).catch(() => null);
-        const existingRole = targetUserSnap?.exists() ? (targetUserSnap.data() as UserProfile).role : undefined;
-        if (!existingRole || !['owner', 'admin', 'employee'].includes(existingRole)) {
-          await updateDoc(targetUserRef, {
-            role: 'affiliate'
-          }).catch(() => {});
-        }
-      }
-    } catch (err) {
-      console.error('Approve affiliate error:', err);
-      throw err;
+        commissionValue,
+        customerDiscountPercent,
+        referralCode
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر اعتماد طلب المسوق.');
     }
   };
 
   const rejectAffiliate = async (affiliateId: string, notes?: string) => {
-    try {
-      const affRef = doc(db, 'affiliates', affiliateId);
-      await updateDoc(affRef, {
-        status: 'rejected',
-        notes: notes || 'تم رفض الطلب من قبل الإدارة'
-      });
-    } catch (err) {
-      console.error('Reject affiliate error:', err);
-      throw err;
+    if (!currentUser) throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً.');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/affiliates/manage', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        affiliateId,
+        action: 'reject',
+        notes
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر رفض طلب المسوق.');
     }
   };
 
   const updateAffiliate = async (affiliateId: string, updates: Partial<AffiliateProfile>) => {
-    try {
-      const affRef = doc(db, 'affiliates', affiliateId);
-      await updateDoc(affRef, updates);
-    } catch (err) {
-      console.error('Update affiliate error:', err);
-      throw err;
+    if (!currentUser) throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً.');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/affiliates/manage', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        affiliateId,
+        action: 'update',
+        updates
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر تحديث بيانات المسوق.');
     }
   };
 
   const requestPayout = async (amount: number, bankName: string, accountHolder: string, iban: string) => {
-    if (!currentAffiliateProfile) throw new Error('لا يوجد حساب مسوق مرتبط');
-    if (amount <= 0 || amount > (currentAffiliateProfile.pendingBalance || 0)) {
-      throw new Error('المبلغ المطلوب غير متاح في رصيدك المعلق');
-    }
-
-    const payoutId = `payout_${Date.now()}`;
-    const newPayout: PayoutRequest = {
-      id: payoutId,
-      affiliateId: currentAffiliateProfile.id,
-      affiliateName: currentAffiliateProfile.name,
-      affiliateEmail: currentAffiliateProfile.email,
-      amount,
-      bankName,
-      accountHolder,
-      iban,
-      status: 'pending',
-      requestedAt: new Date().toISOString()
-    };
-
-    try {
-      await setDoc(doc(db, 'payouts', payoutId), newPayout);
-    } catch (err) {
-      console.error('Request payout error:', err);
-      throw err;
+    if (!currentUser || !currentAffiliateProfile) throw new Error('لا يوجد حساب مسوق مرتبط');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/affiliates/payout-request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        amount,
+        bankName,
+        accountHolder,
+        iban
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر تسجيل طلب السحب.');
     }
   };
 
@@ -2924,70 +2973,49 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     notes?: string, 
     transactionRef?: string
   ) => {
-    try {
-      const pRef = doc(db, 'payouts', payoutId);
-      const targetPayout = payouts.find(p => p.id === payoutId);
-      const updates: any = {
+    if (!currentUser) throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً.');
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch('/api/payouts/process', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        payoutId,
         status,
-        processedAt: new Date().toISOString(),
-        adminNotes: notes || '',
-        transactionReference: transactionRef || ''
-      };
-      await updateDoc(pRef, updates);
-
-      // If marked as paid, deduct from affiliate's pending balance and add to paidEarnings
-      if (status === 'paid' && targetPayout) {
-        const aff = affiliates.find(a => a.id === targetPayout.affiliateId);
-        if (aff) {
-          const affDocRef = doc(db, 'affiliates', aff.id);
-          await updateDoc(affDocRef, {
-            pendingBalance: Math.max(0, (aff.pendingBalance || 0) - targetPayout.amount),
-            paidEarnings: (aff.paidEarnings || 0) + targetPayout.amount
-          }).catch(() => {});
-        }
-      }
-    } catch (err) {
-      console.error('Process payout error:', err);
-      throw err;
+        notes,
+        transactionRef
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر معالجة طلب السحب.');
     }
   };
 
-  // Management functions
+  // Management functions (Server-authoritative order status + idempotent affiliate ledger updates)
   const updateOrderStatus = async (orderId: string, status: OrderStatus) => {
-    try {
-      const orderRef = doc(db, 'orders', orderId);
-      const targetOrder = orders.find(o => o.id === orderId);
-
-      const updates: any = {
-        status,
-        updatedAt: new Date().toISOString()
-      };
-
-      // If order is completed or paid, update affiliate commissionStatus to 'approved'
-      if ((status === 'completed' || status === 'paid') && targetOrder?.affiliateId) {
-        updates.commissionStatus = 'approved';
-      } else if ((status === 'cancelled' || status === 'refunded') && targetOrder?.affiliateId) {
-        updates.commissionStatus = 'cancelled';
-      }
-
-      await updateDoc(orderRef, updates);
-
-      // Non-blocking customer status notification & completion review reminder
-      if (auth.currentUser) {
-        auth.currentUser
-          .getIdToken()
-          .then((idToken) =>
-            fetch('/api/email/events/order-status', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-              body: JSON.stringify({ orderId, language })
-            })
-          )
-          .catch(() => {});
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
-      throw error;
+    const actor = currentUser || auth.currentUser;
+    if (!actor) {
+      throw new Error('يرجى تسجيل الدخول بحساب الإدارة أو الموظف أولاً.');
+    }
+    const idToken = await actor.getIdToken();
+    const response = await fetch('/api/orders/status', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ orderId, status, language })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'تعذر تحديث حالة الطلب حالياً.');
+    }
+    if (data.order) {
+      const updatedOrder = data.order as Order;
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...updatedOrder } : o)));
     }
   };
 
@@ -3056,16 +3084,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error(addonsValidation.error || 'بيانات الإضافات الفاخرة غير صالحة.');
     }
 
+    const prevProd = rawProducts.find((p) => p.id === prodId);
     const fullProductRaw: Record<string, any> = {
       id: prodId,
       name: productData.name,
-      nameEn: productData.nameEn || '',
+      nameEn: productData.nameEn ?? prevProd?.nameEn ?? '',
       description: productData.description || '',
+      descriptionEn: productData.descriptionEn ?? prevProd?.descriptionEn ?? '',
+      ...((productData.careInstructions ?? prevProd?.careInstructions)
+        ? { careInstructions: productData.careInstructions ?? prevProd?.careInstructions }
+        : {}),
+      ...((productData.careInstructionsEn ?? prevProd?.careInstructionsEn)
+        ? { careInstructionsEn: productData.careInstructionsEn ?? prevProd?.careInstructionsEn }
+        : {}),
       price: discountValidation.normalizedPrice,
       discountEnabled: discountValidation.discountEnabled,
       discountNoEndDate: discountValidation.discountNoEndDate,
       category: productData.category,
       categoryName: categories.find(c => c.slug === productData.category)?.name || 'عام',
+      ...((productData.categoryNameEn ?? categories.find(c => c.slug === productData.category)?.nameEn ?? prevProd?.categoryNameEn)
+        ? { categoryNameEn: productData.categoryNameEn ?? categories.find(c => c.slug === productData.category)?.nameEn ?? prevProd?.categoryNameEn }
+        : {}),
       image: cleanImg,
       images: cleanImgs.length ? cleanImgs : (cleanImg ? [cleanImg] : []),
       stock: computedStock,
@@ -3081,6 +3120,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       rating: typeof productData.rating === 'number' ? productData.rating : 0,
       reviewsCount: typeof productData.reviewsCount === 'number' ? productData.reviewsCount : 0,
       allowCardMessage: productData.allowCardMessage ?? true,
+      ...((productData.translationMeta ?? prevProd?.translationMeta)
+        ? { translationMeta: productData.translationMeta ?? prevProd?.translationMeta }
+        : {}),
       createdAt: productData.createdAt || timestamp,
       updatedAt: timestamp
     };
@@ -3151,6 +3193,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ).catch(() => {});
       }
       notifyStockChange();
+      // Non-blocking background AI translation (never blocks saving the Arabic product)
+      void triggerAutoTranslate('product', prodId);
       return prodId;
     } catch (error: any) {
       const code = String(error?.code || '');
@@ -3297,6 +3341,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         packageCustomizations: nextCustomizations
       }));
+      void triggerAutoTranslate('package', pkgId);
       return pkgId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `packages/${pkgId}`);
@@ -3363,23 +3408,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const occasionId = rawId.startsWith('occ') || occasionData.id ? rawId : `occ_${rawId}`;
     const timestamp = new Date().toISOString();
 
+    const prevOcc = customOccasions.find((o) => o.id === occasionId);
     const fullOccasion: OccasionInfo = {
       id: occasionId,
       name: occasionData.name.trim(),
-      nameEn: (occasionData.nameEn || occasionData.name).trim(),
+      nameEn: (occasionData.nameEn ?? prevOcc?.nameEn ?? occasionData.name).trim(),
       emoji: (occasionData.emoji || '💐').trim(),
       description: (occasionData.description || '').trim(),
+      ...((occasionData.descriptionEn ?? prevOcc?.descriptionEn)
+        ? { descriptionEn: occasionData.descriptionEn ?? prevOcc?.descriptionEn }
+        : {}),
       badge: (occasionData.badge || 'مناسبة خاصة').trim(),
+      ...((occasionData.badgeEn ?? prevOcc?.badgeEn)
+        ? { badgeEn: occasionData.badgeEn ?? prevOcc?.badgeEn }
+        : {}),
       bgGradient: occasionData.bgGradient || 'from-pink-500/15 via-rose-400/10 to-amber-200/15',
       isActive: occasionData.isActive ?? true,
       order: occasionData.order ?? (occasions.length + 1),
       isDefault: occasionData.isDefault ?? false,
+      ...((occasionData.translationMeta ?? prevOcc?.translationMeta)
+        ? { translationMeta: occasionData.translationMeta ?? prevOcc?.translationMeta }
+        : {}),
       createdAt: occasionData.createdAt || timestamp,
       updatedAt: timestamp
     };
 
     try {
       await setDoc(doc(db, 'occasions', occasionId), fullOccasion);
+      void triggerAutoTranslate('occasion', occasionId);
       return occasionId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `occasions/${occasionId}`);
@@ -3401,19 +3457,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const catId = categoryData.id
       ? categoryData.id.replace(/[^a-zA-Z0-9_-]/g, '_')
       : `cat_${cleanSlug}`;
+    const prevCat = categories.find((c) => c.id === catId);
     const cleanCatImg = (categoryData.image && !categoryData.image.includes('unsplash.com')) ? categoryData.image : '';
     const fullCategory: Category = {
       id: catId,
       name: categoryData.name.trim(),
-      nameEn: (categoryData.nameEn || '').trim(),
+      nameEn: (categoryData.nameEn ?? prevCat?.nameEn ?? '').trim(),
       slug: cleanSlug,
       image: cleanCatImg,
       description: (categoryData.description || '').trim(),
-      order: Number(categoryData.order ?? (categories.length + 1))
+      ...((categoryData.descriptionEn ?? prevCat?.descriptionEn)
+        ? { descriptionEn: categoryData.descriptionEn ?? prevCat?.descriptionEn }
+        : {}),
+      order: Number(categoryData.order ?? (categories.length + 1)),
+      ...((categoryData.translationMeta ?? prevCat?.translationMeta)
+        ? { translationMeta: categoryData.translationMeta ?? prevCat?.translationMeta }
+        : {})
     };
 
     try {
       await setDoc(doc(db, 'categories', catId), fullCategory);
+      void triggerAutoTranslate('category', catId);
       // Sync categoryName on linked products if name was updated
       const linkedProducts = products.filter(p => p.category === cleanSlug && p.categoryName !== fullCategory.name);
       if (linkedProducts.length > 0) {
@@ -3501,6 +3565,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       await setDoc(doc(db, 'storeSettings', 'general'), payload);
+      void triggerAutoTranslate('settings', 'general');
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'storeSettings/general');
       throw error;
@@ -3605,7 +3670,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const saveCoupon = async (couponData: Partial<Coupon> & { code: string; discountValue: number }) => {
     const couponId = couponData.id || `coup_${Date.now()}`;
-    const fullCoupon: Coupon = {
+    const fullCoupon: Coupon = stripUndefinedDeep({
       id: couponId,
       code: couponData.code.toUpperCase(),
       discountType: couponData.discountType || 'percentage',
@@ -3613,8 +3678,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       minOrderAmount: Number(couponData.minOrderAmount || 100),
       isActive: couponData.isActive ?? true,
       usageCount: couponData.usageCount || 0,
-      expiresAt: couponData.expiresAt
-    };
+      ...(couponData.expiresAt ? { expiresAt: couponData.expiresAt } : {}),
+      ...(typeof couponData.maxUses === 'number' ? { maxUses: couponData.maxUses } : {}),
+      updatedAt: new Date().toISOString()
+    });
 
     try {
       await setDoc(doc(db, 'coupons', couponId), fullCoupon);
@@ -3835,6 +3902,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : [...prev, bannerState];
         return next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       });
+      void triggerAutoTranslate('banner', bannerId);
       return bannerId;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'banners');
@@ -3855,6 +3923,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .map((b) => (b.id === id ? applyToBannerState(b) : b))
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       );
+      if (updates.title !== undefined || updates.subtitle !== undefined || updates.altText !== undefined || updates.buttonText !== undefined) {
+        void triggerAutoTranslate('banner', id);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `banners/${id}`);
       throw error;
@@ -4220,6 +4291,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       language,
       setLanguage,
       toggleLanguage,
+      triggerAutoTranslate,
       coupons,
       orders,
       loadingData,

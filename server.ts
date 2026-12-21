@@ -5,10 +5,30 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
+import { getFirestore, connectFirestoreEmulator, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
-import { parseDirectItemRoute } from './src/lib/shareLinks.js';
+import { parseDirectItemRoute, resolvePublicStoreBaseUrl } from './src/lib/shareLinks.js';
+import { isSafeNavigationUrl } from './src/lib/urlSafety.js';
+import { extractLanguageFromPath } from './src/lib/i18nHelpers.js';
+import {
+  getCollectionForEntityType,
+  getOrInitializeBatchJob,
+  getTranslationQuotaStatus,
+  pauseBatchTranslationJob,
+  runBatchTranslationStep,
+  scanCatalogTranslationOverview,
+  translateEntityRecord
+} from './src/lib/serverTranslation.js';
+import {
+  canActorAssignRole,
+  canActorModifyAccountStatus,
+  maskOrderForGuestTracking,
+  normalizeCanonicalSaudiPhone,
+  normalizeDigitsForPhoneMatch,
+  resolveSafeOriginFromHeaders,
+  strictSaudiPhoneMatches
+} from './src/lib/securityUtils.js';
 import {
   mergePackageCustomizations,
   mergeProductDiscountSchedule,
@@ -49,7 +69,8 @@ import type {
   SupportIssueType,
   SupportMessage,
   SupportTicket,
-  SupportTicketStatus
+  SupportTicketStatus,
+  TranslationEntityType
 } from './src/types/index.js';
 import { firebaseServerConfig as firebaseConfig } from './src/lib/firebaseServerConfig.js';
 import {
@@ -92,10 +113,16 @@ import {
   writeEmailAuditLog
 } from './src/lib/serverEmailService.js';
 import {
+  FirestoreTransactionConflictError,
+  FirestoreTransactionPreconditionError,
+  getAuthEmulatorHost,
   getFirestoreDocServer,
+  getFirestoreEmulatorHost,
+  getFirestoreRestBase,
   hasServerFirestorePrivilege,
   listFirestoreCollectionServer,
   patchFirestoreDocServer,
+  runFirestoreAdminTransaction,
   setFirestoreDocServer,
   type ServerAuthContext
 } from './src/lib/serverFirestoreAdmin.js';
@@ -105,6 +132,11 @@ try {
   if (firebaseConfig.projectId) {
     const firebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
     dbInstance = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId || '(default)');
+    const emuHost = getFirestoreEmulatorHost();
+    if (emuHost) {
+      const [h, p] = emuHost.split(':');
+      connectFirestoreEmulator(dbInstance, h || '127.0.0.1', Number(p) || 8080);
+    }
   }
 } catch (initErr) {
   console.error(
@@ -119,7 +151,52 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
+
+export function timingSafeCompareSecret(candidate: string | null | undefined, expected: string | null | undefined): boolean {
+  if (!candidate || !expected) return false;
+  const aDigest = crypto.createHash('sha256').update(String(candidate), 'utf8').digest();
+  const bDigest = crypto.createHash('sha256').update(String(expected), 'utf8').digest();
+  return crypto.timingSafeEqual(aDigest, bDigest);
+}
+
+const HAS_LOCAL_EMULATOR =
+  process.env.VERCEL !== '1' &&
+  Boolean(
+    process.env.FIRESTORE_EMULATOR_HOST?.trim() ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim() ||
+      process.env.FIREBASE_STORAGE_EMULATOR_HOST?.trim()
+  );
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://apis.google.com https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https:" + (HAS_LOCAL_EMULATOR ? ' http://127.0.0.1:* http://localhost:*' : ''),
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app wss://*.firebaseio.com" +
+    (HAS_LOCAL_EMULATOR ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''),
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+  "form-action 'self'"
+].join('; ');
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+  if (req.secure || proto === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
 
 const jsonBody1mb = express.json({ limit: '1mb' });
 const jsonBody8mb = express.json({ limit: '8mb' });
@@ -273,6 +350,29 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     throw new TokenVerificationError('Malformed Firebase ID token payload.');
   }
 
+  const authEmulatorHost = getAuthEmulatorHost();
+  if (authEmulatorHost && header.alg === 'none') {
+    const projectId = firebaseConfig.projectId;
+    if (!projectId || payload.aud !== projectId) {
+      throw new TokenVerificationError('Firebase Emulator ID token audience mismatch.');
+    }
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+      throw new TokenVerificationError('Firebase Emulator ID token issuer mismatch.');
+    }
+    const nowSecEmu = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp === 'number' && payload.exp <= nowSecEmu) {
+      throw new TokenVerificationError('Firebase Emulator ID token has expired.');
+    }
+    if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
+      throw new TokenVerificationError('Firebase Emulator ID token subject (uid) is missing.');
+    }
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : undefined,
+      emailVerified: payload.email_verified === true
+    };
+  }
+
   if (header.alg !== 'RS256' || !header.kid) {
     throw new TokenVerificationError('Unsupported Firebase ID token algorithm.');
   }
@@ -353,10 +453,7 @@ async function fetchUserProfileWithToken(
   if (!projectId) {
     throw new UpstreamServiceError('إعدادات مشروع Firebase غير متوفرة على الخادم.');
   }
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
+  const url = `${getFirestoreRestBase()}/users/${encodeURIComponent(uid)}`;
 
   let res: Response;
   try {
@@ -539,6 +636,14 @@ app.post('/api/admin/verify', async (req, res) => {
 // ==========================================
 app.post('/api/reviews/verify-image', async (req, res) => {
   try {
+    const rate = checkEmailRateLimit(`verify-img:${getClientIpKey(req)}`, 20, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'تم إرسال عدد كبير من صور التحقق خلال وقت قصير. يرجى الانتظار قليلاً.'
+      });
+    }
+
     const token = extractBearerToken(req);
     if (!token) {
       return res.status(401).json({
@@ -713,6 +818,14 @@ app.post('/api/reviews/verify-staging-image', async (req, res) => {
 
 app.post('/api/reviews/verify-purchase', async (req, res) => {
   try {
+    const rate = checkEmailRateLimit(`verify-purchase:${getClientIpKey(req)}`, 30, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'تم تجاوز حد طلبات التحقق مؤقتاً. يرجى المحاولة بعد قليل.'
+      });
+    }
+
     const token = extractBearerToken(req);
     if (!token) {
       return res.status(401).json({
@@ -986,7 +1099,15 @@ app.post('/api/reviews/delete-storage-objects', async (req, res) => {
 // Trusted Server-Side Order Creation & Atomic Inventory / Package Deduction
 app.post('/api/orders/create', async (req, res) => {
   try {
-    const payload = req.body;
+    const rate = checkEmailRateLimit(`order-create:${getClientIpKey(req)}`, 15, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'تم إرسال عدة طلبات خلال وقت قصير. يرجى الانتظار قليلاً ثم المحاولة مجدداً.'
+      });
+    }
+
+    const payload = req.body || {};
 
     // 0. If userId is supplied, verify caller's Firebase ID Token to prevent spoofing
     let verifiedUid: string | null = null;
@@ -1012,30 +1133,71 @@ app.post('/api/orders/create', async (req, res) => {
       }
     }
 
+    // 0.5 Validate customer contact fields and string caps
+    const cleanCustomerName = typeof payload.customerName === 'string' ? payload.customerName.trim().slice(0, 150) : '';
+    if (cleanCustomerName.length < 2) {
+      return res.status(400).json({
+        success: false,
+        error: 'يرجى إدخال اسم العميل بشكل صحيح (حرفين على الأقل).'
+      });
+    }
+
+    const rawCustomerPhone = typeof payload.customerPhone === 'string' ? payload.customerPhone.trim() : '';
+    const phoneCheck = validateAndFormatSaudiPhone(rawCustomerPhone);
+    if (!phoneCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        error: phoneCheck.error || 'رقم الجوال المدخل غير صالح.'
+      });
+    }
+    const formattedCustomerPhone = phoneCheck.formatted;
+
+    const rawEmail = typeof payload.customerEmail === 'string' ? payload.customerEmail.trim() : '';
+    let cleanCustomerEmail = '';
+    if (rawEmail) {
+      const sanitized = sanitizeEmailAddress(rawEmail);
+      if (!sanitized) {
+        return res.status(400).json({
+          success: false,
+          error: 'صيغة البريد الإلكتروني غير صالحة.'
+        });
+      }
+      cleanCustomerEmail = sanitized;
+    }
+
     // 1. Strict Makkah delivery validation
     const forbiddenCities = [
       'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
       'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
       'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
     ];
-    const deliveryCity = (payload.deliveryCity || '').toLowerCase();
-    const deliveryDistrict = (payload.deliveryDistrict || '').toLowerCase();
-    const deliveryAddress = (payload.deliveryAddress || '').toLowerCase();
+    const cleanDeliveryCity = typeof payload.deliveryCity === 'string' ? payload.deliveryCity.trim().slice(0, 150) : '';
+    const cleanDeliveryDistrict = typeof payload.deliveryDistrict === 'string' ? payload.deliveryDistrict.trim().slice(0, 150) : '';
+    const cleanDeliveryAddress = typeof payload.deliveryAddress === 'string' ? payload.deliveryAddress.trim().slice(0, 500) : '';
+    const deliveryCity = cleanDeliveryCity.toLowerCase();
+    const deliveryDistrict = cleanDeliveryDistrict.toLowerCase();
+    const deliveryAddress = cleanDeliveryAddress.toLowerCase();
     const combinedAddress = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`;
 
     const containsForbiddenCity = forbiddenCities.some((city) => combinedAddress.includes(city));
-    if (containsForbiddenCity || !deliveryCity.includes('مكة')) {
+    if (containsForbiddenCity || !deliveryCity.includes('مكة') || cleanDeliveryDistrict.length < 2 || cleanDeliveryAddress.length < 3) {
       return res.status(400).json({
         success: false,
         error: 'خدمة التوصيل لدى متجر فلورا فاتن متاحة حصرياً لجميع أحياء مكة المكرمة دون استثناء. لا يمكن إتمام الطلب لأي مدينة أخرى.'
       });
     }
 
-    // 2. Validate items presence
+    // 2. Validate items presence & upper bound
     if (!Array.isArray(payload.items) || payload.items.length === 0) {
       return res.status(400).json({
         success: false,
         error: 'سلة المشتريات فارغة. يرجى إضافة باقات إلى السلة قبل إتمام الطلب.'
+      });
+    }
+    if (payload.items.length > 50) {
+      return res.status(400).json({
+        success: false,
+        error: 'تجاوزت السلة الحد الأقصى لعدد الأصناف في الطلب الواحد (50 صنفاً).'
       });
     }
 
@@ -1047,36 +1209,16 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    // 4. Fetch store settings for authoritative fee & discount schedule resolution (minOrderAmount default = 20 SAR)
-    let minOrderAmount = 20;
-    let freeDeliveryThreshold = 300;
-    let deliveryFeeDefault = 20;
-    let storeCities: any[] = [];
-    let productDiscountsMap: Record<string, any> = {};
-    let packageCustomizationsMap: Record<string, any> = {};
-
-    const serverDb = getServerFirestore();
-
-    let storeSettingsObj: Partial<StoreSettings> = {};
-    try {
-      const settingsSnap = await getDoc(doc(serverDb, 'storeSettings', 'general'));
-      if (settingsSnap.exists()) {
-        const sData = settingsSnap.data();
-        storeSettingsObj = sData as Partial<StoreSettings>;
-        if (typeof sData.minOrderAmount === 'number') minOrderAmount = sData.minOrderAmount;
-        if (typeof sData.freeDeliveryThreshold === 'number') freeDeliveryThreshold = sData.freeDeliveryThreshold;
-        if (typeof sData.deliveryFeeDefault === 'number') deliveryFeeDefault = sData.deliveryFeeDefault;
-        if (Array.isArray(sData.cities)) storeCities = sData.cities;
-        if (sData.productDiscounts && typeof sData.productDiscounts === 'object') {
-          productDiscountsMap = sData.productDiscounts;
-        }
-        if (sData.packageCustomizations && typeof sData.packageCustomizations === 'object') {
-          packageCustomizationsMap = sData.packageCustomizations;
-        }
-      }
-    } catch {
-      // Use defaults if settings fetch fails
+    // 4. Require authoritative server-side database privilege for transactional order creation
+    if (!hasServerFirestorePrivilege()) {
+      return res.status(503).json({
+        success: false,
+        code: 'ORDER_SERVICE_UNCONFIGURED',
+        error: 'بوابة إنشاء الطلبات الموثوقة على الخادم غير مهيأة حالياً. يرجى المحاولة لاحقاً.'
+      });
     }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
 
     // 5. Identifiers
     const timestamp = new Date().toISOString();
@@ -1091,484 +1233,583 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    const orderRef = doc(serverDb, 'orders', orderId);
+    const rawCouponCode =
+      typeof payload.couponCode === 'string' && payload.couponCode.trim()
+        ? payload.couponCode.trim().toUpperCase().slice(0, 64)
+        : '';
+    const rawAffiliateCode =
+      typeof payload.affiliateCode === 'string' && payload.affiliateCode.trim()
+        ? payload.affiliateCode.trim().toUpperCase().slice(0, 64)
+        : '';
+
     let createdOrder: any = null;
+    let storeSettingsObj: Partial<StoreSettings> = {};
 
-    // 6. Execute atomic transaction for idempotency, authoritative pricing, package expansion & stock deduction
-    await runTransaction(serverDb, async (transaction) => {
-      // A. Idempotency check FIRST
-      const existingOrderSnap = await transaction.get(orderRef);
-      if (existingOrderSnap.exists()) {
-        const existingData = existingOrderSnap.data();
-        const isMatchUser = Boolean(verifiedUid && existingData.userId === verifiedUid);
-        const isMatchPhone = Boolean(
-          !existingData.userId &&
-          payload.customerPhone &&
-          existingData.customerPhone === payload.customerPhone
-        );
+    // 6. Execute atomic Firestore REST transaction (reads-before-writes + idempotency + authoritative pricing + stock + coupon + affiliate)
+    try {
+      await runFirestoreAdminTransaction(
+        async (tx) => {
+          let minOrderAmount = 20;
+          let freeDeliveryThreshold = 300;
+          let deliveryFeeDefault = 20;
+          let storeCities: any[] = [];
+          let productDiscountsMap: Record<string, any> = {};
+          let packageCustomizationsMap: Record<string, any> = {};
 
-        if (!isMatchUser && !isMatchPhone) {
-          throw new Error('تعارض في معرّف الطلب (Idempotency Key Conflict). يرجى المحاولة برقم طلب جديد.');
-        }
-
-        createdOrder = {
-          id: existingData.id,
-          orderNumber: existingData.orderNumber,
-          status: existingData.status,
-          total: existingData.total,
-          deliveryDate: existingData.deliveryDate,
-          isDuplicate: true
-        };
-        return;
-      }
-
-      // B. Pre-validate line inputs and collect unique Package IDs & Product IDs for reads-before-writes
-      const uniquePackageIds = new Set<string>();
-      const directProductIds = new Set<string>();
-
-      for (const item of payload.items) {
-        const qty = Number(item.quantity);
-        if (!Number.isInteger(qty) || qty <= 0) {
-          throw new Error('الكمية المطلوبة غير صالحة.');
-        }
-
-        if (item.itemType === 'package') {
-          const pkgId = item.packageId || item.productId;
-          if (!pkgId || typeof pkgId !== 'string') {
-            throw new Error('بيانات الباقة في السلة غير صالحة.');
+          const sData = await tx.get<Record<string, any>>('storeSettings', 'general');
+          if (sData) {
+            storeSettingsObj = sData as Partial<StoreSettings>;
+            if (typeof sData.minOrderAmount === 'number') minOrderAmount = sData.minOrderAmount;
+            if (typeof sData.freeDeliveryThreshold === 'number') freeDeliveryThreshold = sData.freeDeliveryThreshold;
+            if (typeof sData.deliveryFeeDefault === 'number') deliveryFeeDefault = sData.deliveryFeeDefault;
+            if (Array.isArray(sData.cities)) storeCities = sData.cities;
+            if (sData.productDiscounts && typeof sData.productDiscounts === 'object') {
+              productDiscountsMap = sData.productDiscounts;
+            }
+            if (sData.packageCustomizations && typeof sData.packageCustomizations === 'object') {
+              packageCustomizationsMap = sData.packageCustomizations;
+            }
           }
-          uniquePackageIds.add(pkgId);
-        } else {
-          if (!item.productId || typeof item.productId !== 'string') {
-            throw new Error('بيانات المنتج في السلة غير صالحة.');
+
+          // A. Idempotency check FIRST
+          const existingData = await tx.get<Record<string, any>>('orders', orderId);
+          if (existingData) {
+            const isMatchUser = Boolean(verifiedUid && existingData.userId === verifiedUid);
+            const isMatchGuestOrder = Boolean(
+              !existingData.userId &&
+              existingData.customerPhone === formattedCustomerPhone &&
+              existingData.customerName === cleanCustomerName &&
+              existingData.deliveryDate === payload.deliveryDate &&
+              Array.isArray(existingData.items) &&
+              existingData.items.length === payload.items.length
+            );
+
+            if (!isMatchUser && !isMatchGuestOrder) {
+              throw new Error('تعارض في معرّف الطلب (Idempotency Key Conflict). يرجى المحاولة برقم طلب جديد.');
+            }
+
+            createdOrder = {
+              ...existingData,
+              isDuplicate: true
+            };
+            return;
           }
-          directProductIds.add(item.productId);
-        }
-      }
 
-      // C. Read all referenced Packages
-      const packageMap = new Map<string, any>();
-      for (const pkgId of uniquePackageIds) {
-        const pkgRef = doc(serverDb, 'packages', pkgId);
-        const pkgSnap = await transaction.get(pkgRef);
-        if (!pkgSnap.exists()) {
-          throw new Error(`عذراً، الباقة المطلوبة لم تعد متاحة في المتجر.`);
-        }
-        const rawPkgData = pkgSnap.data();
-        if (rawPkgData.isActive !== true) {
-          throw new Error(`عذراً، الباقة "${rawPkgData.name}" غير متاحة حالياً للطلب.`);
-        }
-        if (!Array.isArray(rawPkgData.items) || rawPkgData.items.length === 0) {
-          throw new Error(`بيانات مكونات الباقة "${rawPkgData.name}" غير مكتملة.`);
-        }
-        const pkgData = mergePackageCustomizations(
-          { ...rawPkgData, id: pkgId } as any,
-          packageCustomizationsMap
-        );
-        packageMap.set(pkgId, pkgData);
-        for (const comp of pkgData.items) {
-          if (!comp.productId || !comp.quantity || comp.quantity <= 0) {
-            throw new Error(`مكون غير صالح داخل الباقة "${pkgData.name}".`);
+          // B. Pre-validate line inputs and collect unique Package IDs & Product IDs
+          const uniquePackageIds = new Set<string>();
+          const directProductIds = new Set<string>();
+
+          for (const item of payload.items) {
+            const qty = Number(item.quantity);
+            if (!Number.isInteger(qty) || qty <= 0 || qty > 100) {
+              throw new Error('الكمية المطلوبة غير صالحة (يجب أن تكون بين 1 و 100).');
+            }
+
+            if (item.itemType === 'package') {
+              const pkgId = item.packageId || item.productId;
+              if (!pkgId || typeof pkgId !== 'string') {
+                throw new Error('بيانات الباقة في السلة غير صالحة.');
+              }
+              uniquePackageIds.add(pkgId);
+            } else {
+              if (!item.productId || typeof item.productId !== 'string') {
+                throw new Error('بيانات المنتج في السلة غير صالحة.');
+              }
+              directProductIds.add(item.productId);
+            }
           }
-          directProductIds.add(comp.productId);
-        }
-      }
 
-      // D. Read all unique Products (individual + package components) in one pass
-      const productMap = new Map<string, { ref: any; data: any }>();
-      for (const prodId of directProductIds) {
-        const prodRef = doc(serverDb, 'products', prodId);
-        const prodSnap = await transaction.get(prodRef);
-        if (!prodSnap.exists()) {
-          throw new Error(`المنتج "${prodId}" لم يعد متاحاً في المتجر.`);
-        }
-        const rawProdData = prodSnap.data();
-        if (rawProdData.isActive === false) {
-          throw new Error(`عذراً، المنتج "${rawProdData.name}" مخفي أو غير متاح حالياً.`);
-        }
-        const prodData = mergeProductDiscountSchedule(
-          { ...rawProdData, id: prodId } as any,
-          productDiscountsMap
-        );
-        productMap.set(prodId, { ref: prodRef, data: prodData });
-      }
+          // C. Read all referenced Packages
+          const packageMap = new Map<string, any>();
+          for (const pkgId of uniquePackageIds) {
+            const rawPkgData = await tx.get<Record<string, any>>('packages', pkgId);
+            if (!rawPkgData) {
+              throw new Error(`عذراً، الباقة المطلوبة لم تعد متاحة في المتجر.`);
+            }
+            if (rawPkgData.isActive !== true) {
+              throw new Error(`عذراً، الباقة "${rawPkgData.name}" غير متاحة حالياً للطلب.`);
+            }
+            if (!Array.isArray(rawPkgData.items) || rawPkgData.items.length === 0) {
+              throw new Error(`بيانات مكونات الباقة "${rawPkgData.name}" غير مكتملة.`);
+            }
+            const pkgData = mergePackageCustomizations(
+              { ...rawPkgData, id: pkgId } as any,
+              packageCustomizationsMap
+            );
+            packageMap.set(pkgId, pkgData);
+            for (const comp of pkgData.items) {
+              if (!comp.productId || !comp.quantity || comp.quantity <= 0) {
+                throw new Error(`مكون غير صالح داخل الباقة "${pkgData.name}".`);
+              }
+              directProductIds.add(comp.productId);
+            }
+          }
 
-      // E. Read coupon doc BEFORE any writes (if supplied)
-      let couponSnap: any = null;
-      let couponRef: any = null;
-      if (payload.couponCode && typeof payload.couponCode === 'string') {
-        couponRef = doc(serverDb, 'coupons', payload.couponCode.trim().toUpperCase());
-        couponSnap = await transaction.get(couponRef);
-      }
+          // D. Read all unique Products
+          const productMap = new Map<string, any>();
+          for (const prodId of directProductIds) {
+            const rawProdData = await tx.get<Record<string, any>>('products', prodId);
+            if (!rawProdData) {
+              throw new Error(`المنتج "${prodId}" لم يعد متاحاً في المتجر.`);
+            }
+            if (rawProdData.isActive === false) {
+              throw new Error(`عذراً، المنتج "${rawProdData.name}" مخفي أو غير متاح حالياً.`);
+            }
+            const prodData = mergeProductDiscountSchedule(
+              { ...rawProdData, id: prodId } as any,
+              productDiscountsMap
+            );
+            productMap.set(prodId, prodData);
+          }
 
-      // F. Aggregate demand across ALL direct items & package expansions + compute authoritative subtotal
-      interface ProductDemand {
-        totalQty: number;
-        colorQty: Record<string, number>;
-      }
-      const demandByProduct = new Map<string, ProductDemand>();
-
-      const addDemand = (productId: string, qty: number, colorId?: string) => {
-        const entry = demandByProduct.get(productId) || { totalQty: 0, colorQty: {} };
-        entry.totalQty += qty;
-        if (colorId) {
-          entry.colorQty[colorId] = (entry.colorQty[colorId] || 0) + qty;
-        }
-        demandByProduct.set(productId, entry);
-      };
-
-      let verifiedSubtotal = 0;
-      const verifiedItems: any[] = [];
-
-      for (const item of payload.items) {
-        const qty = Number(item.quantity);
-
-        if (item.itemType === 'package') {
-          const pkgId = item.packageId || item.productId;
-          const pkgData = packageMap.get(pkgId);
-          const pkgBasePrice = Number(pkgData.price);
-          const pkgBaseOrig =
-            typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > pkgBasePrice
-              ? Number(pkgData.originalPrice)
+          // E. Read coupon doc & affiliate doc BEFORE any writes
+          const couponData =
+            rawCouponCode && /^[A-Z0-9_-]{2,64}$/.test(rawCouponCode)
+              ? await tx.get<Record<string, any>>('coupons', rawCouponCode)
               : null;
 
-          let verifiedSize: any = null;
-          if (item.selectedSize) {
-            const matchSize = (pkgData.sizes || []).find(
-              (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
-            );
-            if (matchSize) {
-              verifiedSize = {
-                id: matchSize.id,
-                name: matchSize.name,
-                ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
-                ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
-                ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
-                  ? { originalPrice: matchSize.originalPrice }
-                  : {}),
-                priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
-              };
+          const affiliateLookupCode =
+            !couponData && rawCouponCode
+              ? rawCouponCode
+              : rawAffiliateCode;
+
+          let affiliateDoc: Record<string, any> | null = null;
+          let affiliateFromCouponField = false;
+          if (affiliateLookupCode && /^[A-Z0-9_-]{2,64}$/.test(affiliateLookupCode)) {
+            const affMatches = await tx.query<Record<string, any>>('affiliates', {
+              whereField: 'referralCode',
+              whereOp: 'EQUAL',
+              whereValue: affiliateLookupCode,
+              limit: 1
+            });
+            const matchedAff = affMatches[0];
+            if (matchedAff && matchedAff.status === 'approved') {
+              affiliateDoc = matchedAff;
+              affiliateFromCouponField = Boolean(!couponData && rawCouponCode && matchedAff.referralCode === rawCouponCode);
             }
           }
 
-          const verifiedAddons: any[] = [];
-          let addonsDelta = 0;
-          if (Array.isArray(item.selectedAddons)) {
-            for (const a of item.selectedAddons) {
-              const matchAddon = (pkgData.addons || []).find(
-                (addon: any) => addon.id === a.id || addon.name === a.name
-              );
-              if (matchAddon) {
-                const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
-                verifiedAddons.push({
-                  id: matchAddon.id,
-                  name: matchAddon.name,
-                  price: addonPrice,
-                  icon: matchAddon.icon || ''
-                });
-                addonsDelta += addonPrice;
-              }
+          // Block affiliate self-referral cleanly
+          if (affiliateDoc && verifiedUid && affiliateDoc.userId === verifiedUid) {
+            if (affiliateFromCouponField) {
+              throw new Error('عذراً، لا يمكن استخدام كود الإحالة الخاص بك على طلباتك الشخصية.');
             }
+            affiliateDoc = null;
           }
 
-          const sizePricing = resolveSizeOptionDiscount(pkgBasePrice, pkgBaseOrig, verifiedSize);
-          const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
-          const verifiedOriginalPrice =
-            sizePricing.originalPrice !== null
-              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
-              : undefined;
-          const itemTotal = roundCurrency(verifiedUnitPrice * qty);
-          verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
+          // F. Aggregate demand & compute authoritative subtotal
+          interface ProductDemand {
+            totalQty: number;
+            colorQty: Record<string, number>;
+          }
+          const demandByProduct = new Map<string, ProductDemand>();
 
-          const contentsSnapshot: any[] = [];
-          for (const comp of pkgData.items) {
-            const compEntry = productMap.get(comp.productId)!;
-            const compData = compEntry.data;
-            const totalDeducted = Number(comp.quantity) * qty;
+          const addDemand = (productId: string, qty: number, colorId?: string) => {
+            const entry = demandByProduct.get(productId) || { totalQty: 0, colorQty: {} };
+            entry.totalQty += qty;
+            if (colorId) {
+              entry.colorQty[colorId] = (entry.colorQty[colorId] || 0) + qty;
+            }
+            demandByProduct.set(productId, entry);
+          };
 
-            // Validate selected color on component if specified
-            let verifiedCompColorName = comp.colorName;
-            if (comp.colorId) {
-              const colorsList = Array.isArray(compData.colors) ? compData.colors : [];
-              const matchedColor = colorsList.find((c: any) => c.id === comp.colorId);
-              if (!matchedColor || matchedColor.isActive === false) {
-                throw new Error(
-                  `عذراً، اللون المحدد ضمن باقة "${pkgData.name}" للمنتج "${compData.name}" غير متاح حالياً.`
+          let verifiedSubtotal = 0;
+          const verifiedItems: any[] = [];
+
+          for (const item of payload.items) {
+            const qty = Number(item.quantity);
+
+            if (item.itemType === 'package') {
+              const pkgId = item.packageId || item.productId;
+              const pkgData = packageMap.get(pkgId);
+              const pkgBasePrice = Number(pkgData.price);
+              const pkgBaseOrig =
+                typeof pkgData.originalPrice === 'number' && pkgData.originalPrice > pkgBasePrice
+                  ? Number(pkgData.originalPrice)
+                  : null;
+
+              let verifiedSize: any = null;
+              if (item.selectedSize) {
+                const matchSize = (pkgData.sizes || []).find(
+                  (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
                 );
+                if (matchSize) {
+                  verifiedSize = {
+                    id: matchSize.id,
+                    name: matchSize.name,
+                    ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+                    ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+                    ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                      ? { originalPrice: matchSize.originalPrice }
+                      : {}),
+                    priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+                  };
+                }
               }
-              verifiedCompColorName = matchedColor.name;
+
+              const verifiedAddons: any[] = [];
+              let addonsDelta = 0;
+              if (Array.isArray(item.selectedAddons)) {
+                for (const a of item.selectedAddons) {
+                  const matchAddon = (pkgData.addons || []).find(
+                    (addon: any) => addon.id === a.id || addon.name === a.name
+                  );
+                  if (matchAddon) {
+                    const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+                    verifiedAddons.push({
+                      id: matchAddon.id,
+                      name: matchAddon.name,
+                      price: addonPrice,
+                      icon: matchAddon.icon || ''
+                    });
+                    addonsDelta += addonPrice;
+                  }
+                }
+              }
+
+              const sizePricing = resolveSizeOptionDiscount(pkgBasePrice, pkgBaseOrig, verifiedSize);
+              const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+              const verifiedOriginalPrice =
+                sizePricing.originalPrice !== null
+                  ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+                  : undefined;
+              const itemTotal = roundCurrency(verifiedUnitPrice * qty);
+              verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
+
+              const contentsSnapshot: any[] = [];
+              for (const comp of pkgData.items) {
+                const compData = productMap.get(comp.productId)!;
+                const totalDeducted = Number(comp.quantity) * qty;
+
+                let verifiedCompColorName = comp.colorName;
+                if (comp.colorId) {
+                  const colorsList = Array.isArray(compData.colors) ? compData.colors : [];
+                  const matchedColor = colorsList.find((c: any) => c.id === comp.colorId);
+                  if (!matchedColor || matchedColor.isActive === false) {
+                    throw new Error(
+                      `عذراً، اللون المحدد ضمن باقة "${pkgData.name}" للمنتج "${compData.name}" غير متاح حالياً.`
+                    );
+                  }
+                  verifiedCompColorName = matchedColor.name;
+                }
+
+                addDemand(comp.productId, totalDeducted, comp.colorId);
+
+                contentsSnapshot.push({
+                  productId: comp.productId,
+                  productName: compData.name,
+                  ...(comp.colorId ? { colorId: comp.colorId } : {}),
+                  ...(verifiedCompColorName ? { colorName: verifiedCompColorName } : {}),
+                  quantityPerPackage: Number(comp.quantity),
+                  totalQuantityDeducted: totalDeducted
+                });
+              }
+
+              verifiedItems.push({
+                itemType: 'package',
+                productId: pkgId,
+                packageId: pkgId,
+                name: pkgData.name,
+                image: pkgData.image || '',
+                quantity: qty,
+                unitPrice: verifiedUnitPrice,
+                ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
+                itemTotal,
+                packageContentsSnapshot: contentsSnapshot,
+                ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
+                selectedAddons: verifiedAddons,
+                customRibbonText: typeof item.customRibbonText === 'string' ? item.customRibbonText.trim().slice(0, 120) : ''
+              });
+            } else {
+              const prodData = productMap.get(item.productId)!;
+
+              let verifiedColor: any = null;
+              const productColors = Array.isArray(prodData.colors) ? prodData.colors : [];
+              if (item.selectedColor?.id || item.selectedColor?.name) {
+                const matchedColor = productColors.find(
+                  (c: any) =>
+                    (item.selectedColor.id && c.id === item.selectedColor.id) ||
+                    (item.selectedColor.name && c.name === item.selectedColor.name)
+                );
+                if (!matchedColor || matchedColor.isActive === false) {
+                  throw new Error(`عذراً، اللون المختار للمنتج "${prodData.name}" غير متاح حالياً.`);
+                }
+                verifiedColor = {
+                  id: matchedColor.id,
+                  name: matchedColor.name,
+                  ...(matchedColor.hex ? { hex: matchedColor.hex } : {})
+                };
+              } else if (productColors.length > 0) {
+                throw new Error(`يرجى اختيار لون المنتج "${prodData.name}" قبل إتمام الطلب.`);
+              }
+
+              addDemand(item.productId, qty, verifiedColor?.id);
+
+              const resolvedDiscount = resolveProductDiscount(prodData);
+
+              let verifiedSize: any = null;
+              if (item.selectedSize) {
+                const matchSize = (prodData.sizes || []).find(
+                  (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
+                );
+                if (matchSize) {
+                  verifiedSize = {
+                    id: matchSize.id,
+                    name: matchSize.name,
+                    ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
+                    ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
+                    ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
+                      ? { originalPrice: matchSize.originalPrice }
+                      : {}),
+                    priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
+                  };
+                }
+              }
+
+              const verifiedAddons: any[] = [];
+              let addonsDelta = 0;
+              if (Array.isArray(item.selectedAddons)) {
+                for (const a of item.selectedAddons) {
+                  const matchAddon = (prodData.addons || []).find(
+                    (addon: any) => addon.id === a.id || addon.name === a.name
+                  );
+                  if (matchAddon) {
+                    const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
+                    verifiedAddons.push({
+                      id: matchAddon.id,
+                      name: matchAddon.name,
+                      price: addonPrice,
+                      icon: matchAddon.icon || ''
+                    });
+                    addonsDelta += addonPrice;
+                  }
+                }
+              }
+
+              const sizePricing = resolveSizeOptionDiscount(
+                resolvedDiscount.currentPrice,
+                resolvedDiscount.originalPrice,
+                verifiedSize
+              );
+              const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
+              const verifiedOriginalPrice =
+                sizePricing.originalPrice !== null
+                  ? roundCurrency(sizePricing.originalPrice + addonsDelta)
+                  : undefined;
+              const itemTotal = roundCurrency(verifiedUnitPrice * qty);
+              verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
+
+              verifiedItems.push({
+                itemType: 'product',
+                productId: item.productId,
+                name: prodData.name,
+                image: prodData.image || '',
+                quantity: qty,
+                unitPrice: verifiedUnitPrice,
+                ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
+                itemTotal,
+                ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
+                ...(verifiedColor ? { selectedColor: verifiedColor } : {}),
+                selectedAddons: verifiedAddons,
+                customRibbonText: typeof item.customRibbonText === 'string' ? item.customRibbonText.trim().slice(0, 120) : ''
+              });
+            }
+          }
+
+          // G. Verify total stock & per-color stock BEFORE any write
+          const productStockUpdates: { prodId: string; newStock?: number; newColors?: any[] }[] = [];
+
+          for (const [prodId, demand] of demandByProduct.entries()) {
+            const prodData = productMap.get(prodId)!;
+            const currentStock = prodData.stock;
+
+            if (typeof currentStock === 'number' && currentStock < demand.totalQty) {
+              throw new Error(
+                `عذراً، الكمية المطلوبة من "${prodData.name}" تتجاوز المخزون المتاح (${currentStock} متبقي).`
+              );
             }
 
-            addDemand(comp.productId, totalDeducted, comp.colorId);
+            let updatedColors: any[] | undefined = undefined;
+            if (Array.isArray(prodData.colors) && prodData.colors.length > 0 && Object.keys(demand.colorQty).length > 0) {
+              updatedColors = prodData.colors.map((c: any) => {
+                const neededForColor = demand.colorQty[c.id] || 0;
+                if (neededForColor > 0) {
+                  const availColorStock = typeof c.stock === 'number' ? c.stock : 0;
+                  if (availColorStock < neededForColor) {
+                    throw new Error(
+                      `عذراً، نفدت الكمية المطلوبة للون "${c.name}" من منتج "${prodData.name}" (المتاح: ${availColorStock}).`
+                    );
+                  }
+                  return { ...c, stock: Math.max(0, availColorStock - neededForColor) };
+                }
+                return c;
+              });
+            }
 
-            contentsSnapshot.push({
-              productId: comp.productId,
-              productName: compData.name,
-              ...(comp.colorId ? { colorId: comp.colorId } : {}),
-              ...(verifiedCompColorName ? { colorName: verifiedCompColorName } : {}),
-              quantityPerPackage: Number(comp.quantity),
-              totalQuantityDeducted: totalDeducted
+            productStockUpdates.push({
+              prodId,
+              newStock: typeof currentStock === 'number' ? Math.max(0, currentStock - demand.totalQty) : undefined,
+              newColors: updatedColors
             });
           }
 
-          verifiedItems.push({
-            itemType: 'package',
-            productId: pkgId,
-            packageId: pkgId,
-            name: pkgData.name,
-            image: pkgData.image || '',
-            quantity: qty,
-            unitPrice: verifiedUnitPrice,
-            ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
-            itemTotal,
-            packageContentsSnapshot: contentsSnapshot,
-            ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
-            selectedAddons: verifiedAddons,
-            customRibbonText: item.customRibbonText || ''
-          });
-        } else {
-          const prodEntry = productMap.get(item.productId)!;
-          const prodData = prodEntry.data;
+          // H. Authoritative discount & affiliate commission computation
+          let verifiedDiscount = 0;
+          let shouldUpdateCoupon = false;
+          let couponNextCount = 0;
+          let appliedAffiliateId: string | undefined;
+          let appliedAffiliateCode: string | undefined;
+          let appliedCommissionAmount = 0;
 
-          // Authoritative color verification if product defines colors or item selected a color
-          let verifiedColor: any = null;
-          const productColors = Array.isArray(prodData.colors) ? prodData.colors : [];
-          if (item.selectedColor?.id || item.selectedColor?.name) {
-            const matchedColor = productColors.find(
-              (c: any) =>
-                (item.selectedColor.id && c.id === item.selectedColor.id) ||
-                (item.selectedColor.name && c.name === item.selectedColor.name)
-            );
-            if (!matchedColor || matchedColor.isActive === false) {
-              throw new Error(`عذراً، اللون المختار للمنتج "${prodData.name}" غير متاح حالياً.`);
+          if (couponData) {
+            const notExpired = !couponData.expiresAt || new Date(couponData.expiresAt) >= new Date();
+            const withinUsageCap =
+              typeof couponData.maxUses !== 'number' ||
+              couponData.maxUses <= 0 ||
+              (couponData.usageCount || 0) < couponData.maxUses;
+            if (
+              couponData.isActive !== false &&
+              notExpired &&
+              withinUsageCap &&
+              (!couponData.minOrderAmount || verifiedSubtotal >= couponData.minOrderAmount)
+            ) {
+              if (couponData.discountType === 'percentage') {
+                const safePct = Math.min(100, Math.max(0, Number(couponData.discountValue) || 0));
+                verifiedDiscount = Math.round((verifiedSubtotal * safePct) / 100);
+              } else {
+                verifiedDiscount = Math.min(verifiedSubtotal, Math.max(0, Number(couponData.discountValue) || 0));
+              }
+              shouldUpdateCoupon = true;
+              couponNextCount = (couponData.usageCount || 0) + 1;
             }
-            verifiedColor = {
-              id: matchedColor.id,
-              name: matchedColor.name,
-              ...(matchedColor.hex ? { hex: matchedColor.hex } : {})
+          } else if (affiliateDoc) {
+            appliedAffiliateId = affiliateDoc.id;
+            appliedAffiliateCode = affiliateDoc.referralCode || affiliateLookupCode;
+            if (affiliateFromCouponField && verifiedSubtotal >= 50) {
+              const custDiscPct = Math.min(50, Math.max(0, Number(affiliateDoc.customerDiscountPercent ?? 10)));
+              verifiedDiscount = Math.round((verifiedSubtotal * custDiscPct) / 100);
+            }
+          }
+
+          const netProductsAmount = roundCurrency(Math.max(0, verifiedSubtotal - verifiedDiscount));
+
+          // I. Enforce authoritative minimum order amount (default 20 SAR)
+          if (netProductsAmount < minOrderAmount) {
+            throw new Error(
+              `الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrderAmount} ر.س. القيمة الحالية للمنتجات هي ${netProductsAmount} ر.س.`
+            );
+          }
+
+          if (affiliateDoc && appliedAffiliateId) {
+            const commType = affiliateDoc.commissionType === 'fixed' ? 'fixed' : 'percentage';
+            const commVal = Math.max(0, Number(affiliateDoc.commissionValue || 0));
+            appliedCommissionAmount =
+              commType === 'fixed'
+                ? roundCurrency(Math.min(netProductsAmount, commVal))
+                : roundCurrency((netProductsAmount * Math.min(50, commVal)) / 100);
+          }
+
+          // J. Authoritative delivery fee (free if >= 300 SAR)
+          const matchedCity = storeCities.find((c: any) => c.name === payload.deliveryCity);
+          const rawDeliveryFee =
+            matchedCity && typeof matchedCity.fee === 'number' ? matchedCity.fee : deliveryFeeDefault;
+          const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
+          const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+
+          // K. Inclusive 15% Saudi VAT extraction & total
+          const verifiedTax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
+          const verifiedTotal = roundCurrency(netProductsAmount + verifiedDeliveryFee);
+
+          // L. Queue all atomic transaction writes
+          for (const update of productStockUpdates) {
+            const updateFields: Record<string, any> = {
+              lastOrderId: orderId,
+              updatedAt: timestamp
             };
-          } else if (productColors.length > 0) {
-            throw new Error(`يرجى اختيار لون المنتج "${prodData.name}" قبل إتمام الطلب.`);
+            if (typeof update.newStock === 'number') {
+              updateFields.stock = update.newStock;
+            }
+            if (update.newColors) {
+              updateFields.colors = update.newColors;
+            }
+            tx.update('products', update.prodId, updateFields);
           }
 
-          addDemand(item.productId, qty, verifiedColor?.id);
-
-          const resolvedDiscount = resolveProductDiscount(prodData);
-
-          // Authoritative size pricing (supports explicit size price + before-discount price OR legacy priceDelta)
-          let verifiedSize: any = null;
-          if (item.selectedSize) {
-            const matchSize = (prodData.sizes || []).find(
-              (s: any) => s.id === item.selectedSize?.id || s.name === item.selectedSize?.name
-            );
-            if (matchSize) {
-              verifiedSize = {
-                id: matchSize.id,
-                name: matchSize.name,
-                ...(matchSize.capacity ? { capacity: matchSize.capacity } : {}),
-                ...(typeof matchSize.price === 'number' && matchSize.price > 0 ? { price: matchSize.price } : {}),
-                ...(typeof matchSize.originalPrice === 'number' && matchSize.originalPrice > 0
-                  ? { originalPrice: matchSize.originalPrice }
-                  : {}),
-                priceDelta: typeof matchSize.priceDelta === 'number' ? Math.max(0, matchSize.priceDelta) : 0
-              };
-            }
+          if (shouldUpdateCoupon && rawCouponCode) {
+            tx.update('coupons', rawCouponCode, {
+              usageCount: couponNextCount,
+              lastOrderId: orderId,
+              updatedAt: timestamp
+            });
           }
 
-          // Authoritative addons pricing (strictly limited to product's enabled addons)
-          const verifiedAddons: any[] = [];
-          let addonsDelta = 0;
-          if (Array.isArray(item.selectedAddons)) {
-            for (const a of item.selectedAddons) {
-              const matchAddon = (prodData.addons || []).find(
-                (addon: any) => addon.id === a.id || addon.name === a.name
-              );
-              if (matchAddon) {
-                const addonPrice = typeof matchAddon.price === 'number' ? Math.max(0, matchAddon.price) : 0;
-                verifiedAddons.push({
-                  id: matchAddon.id,
-                  name: matchAddon.name,
-                  price: addonPrice,
-                  icon: matchAddon.icon || ''
-                });
-                addonsDelta += addonPrice;
-              }
-            }
-          }
+          const itemProductIds = Array.from(
+            new Set([...Array.from(directProductIds), ...Array.from(uniquePackageIds)])
+          ).slice(0, 200);
 
-          const sizePricing = resolveSizeOptionDiscount(
-            resolvedDiscount.currentPrice,
-            resolvedDiscount.originalPrice,
-            verifiedSize
-          );
-          const verifiedUnitPrice = roundCurrency(sizePricing.currentPrice + addonsDelta);
-          const verifiedOriginalPrice =
-            sizePricing.originalPrice !== null
-              ? roundCurrency(sizePricing.originalPrice + addonsDelta)
-              : undefined;
-          const itemTotal = roundCurrency(verifiedUnitPrice * qty);
-          verifiedSubtotal = roundCurrency(verifiedSubtotal + itemTotal);
+          const finalOrder: Record<string, any> = {
+            id: orderId,
+            orderNumber,
+            userId: verifiedUid || null,
+            customerName: cleanCustomerName,
+            customerPhone: formattedCustomerPhone,
+            customerEmail: cleanCustomerEmail,
+            isGift: Boolean(payload.isGift),
+            recipientName: typeof payload.recipientName === 'string' ? payload.recipientName.trim().slice(0, 150) : '',
+            recipientPhone: typeof payload.recipientPhone === 'string' ? payload.recipientPhone.trim().slice(0, 30) : '',
+            deliveryCity: cleanDeliveryCity,
+            deliveryDistrict: cleanDeliveryDistrict,
+            deliveryAddress: cleanDeliveryAddress,
+            deliveryDate: payload.deliveryDate,
+            deliveryTimeSlot: typeof payload.deliveryTimeSlot === 'string' ? payload.deliveryTimeSlot.trim().slice(0, 100) : '',
+            giftCardMessage: typeof payload.giftCardMessage === 'string' ? payload.giftCardMessage.trim().slice(0, 1000) : '',
+            giftSenderName: typeof payload.giftSenderName === 'string' ? payload.giftSenderName.trim().slice(0, 150) : '',
+            surpriseRecipient: Boolean(payload.surpriseRecipient),
+            items: verifiedItems,
+            itemProductIds,
+            subtotal: verifiedSubtotal,
+            deliveryFee: verifiedDeliveryFee,
+            discountAmount: verifiedDiscount,
+            couponCode: shouldUpdateCoupon ? rawCouponCode : null,
+            ...(appliedAffiliateId ? {
+              affiliateId: appliedAffiliateId,
+              affiliateCode: appliedAffiliateCode,
+              commissionAmount: appliedCommissionAmount,
+              commissionStatus: 'pending'
+            } : {}),
+            tax: verifiedTax,
+            total: verifiedTotal,
+            status: 'new',
+            paymentMethod: 'cod',
+            paymentStatus: 'unpaid',
+            createdAt: timestamp,
+            updatedAt: timestamp
+          };
 
-          verifiedItems.push({
-            itemType: 'product',
-            productId: item.productId,
-            name: prodData.name,
-            image: prodData.image || '',
-            quantity: qty,
-            unitPrice: verifiedUnitPrice,
-            ...(verifiedOriginalPrice !== undefined ? { originalPrice: verifiedOriginalPrice } : {}),
-            itemTotal,
-            ...(verifiedSize ? { selectedSize: verifiedSize } : {}),
-            ...(verifiedColor ? { selectedColor: verifiedColor } : {}),
-            selectedAddons: verifiedAddons,
-            customRibbonText: item.customRibbonText || ''
-          });
-        }
-      }
-
-      // G. Verify total stock & per-color stock for EVERY product before any write
-      const productStockUpdates: { ref: any; newStock?: number; newColors?: any[] }[] = [];
-
-      for (const [prodId, demand] of demandByProduct.entries()) {
-        const { ref: prodRef, data: prodData } = productMap.get(prodId)!;
-        const currentStock = prodData.stock;
-
-        if (typeof currentStock === 'number' && currentStock < demand.totalQty) {
-          throw new Error(
-            `عذراً، الكمية المطلوبة من "${prodData.name}" تتجاوز المخزون المتاح (${currentStock} متبقي).`
-          );
-        }
-
-        let updatedColors: any[] | undefined = undefined;
-        if (Array.isArray(prodData.colors) && prodData.colors.length > 0 && Object.keys(demand.colorQty).length > 0) {
-          updatedColors = prodData.colors.map((c: any) => {
-            const neededForColor = demand.colorQty[c.id] || 0;
-            if (neededForColor > 0) {
-              const availColorStock = typeof c.stock === 'number' ? c.stock : 0;
-              if (availColorStock < neededForColor) {
-                throw new Error(
-                  `عذراً، نفدت الكمية المطلوبة للون "${c.name}" من منتج "${prodData.name}" (المتاح: ${availColorStock}).`
-                );
-              }
-              return { ...c, stock: Math.max(0, availColorStock - neededForColor) };
-            }
-            return c;
-          });
-        }
-
-        productStockUpdates.push({
-          ref: prodRef,
-          newStock: typeof currentStock === 'number' ? Math.max(0, currentStock - demand.totalQty) : undefined,
-          newColors: updatedColors
-        });
-      }
-
-      // H. Authoritative discount calculation & coupon update prep
-      let verifiedDiscount = 0;
-      let shouldUpdateCoupon = false;
-      let couponNextCount = 0;
-
-      if (couponSnap && couponSnap.exists()) {
-        const cData = couponSnap.data();
-        const notExpired = !cData.expiresAt || new Date(cData.expiresAt) >= new Date();
+          tx.create('orders', orderId, finalOrder);
+          createdOrder = finalOrder;
+        },
+        { maxAttempts: 6, ctx: adminCtx }
+      );
+    } catch (txErr: any) {
+      if (txErr instanceof FirestoreTransactionPreconditionError && txErr.code === 'ALREADY_EXISTS') {
+        const racedOrder = await getFirestoreDocServer<Record<string, any>>('orders', orderId, adminCtx).catch(() => null);
         if (
-          cData.isActive !== false &&
-          notExpired &&
-          (!cData.minOrderAmount || verifiedSubtotal >= cData.minOrderAmount)
+          racedOrder &&
+          ((verifiedUid && racedOrder.userId === verifiedUid) ||
+            (!racedOrder.userId &&
+              racedOrder.customerPhone === formattedCustomerPhone &&
+              racedOrder.customerName === cleanCustomerName &&
+              racedOrder.deliveryDate === payload.deliveryDate))
         ) {
-          if (cData.discountType === 'percentage') {
-            verifiedDiscount = Math.round((verifiedSubtotal * cData.discountValue) / 100);
-          } else {
-            verifiedDiscount = cData.discountValue;
-          }
-          shouldUpdateCoupon = true;
-          couponNextCount = (cData.usageCount || 0) + 1;
+          createdOrder = { ...racedOrder, isDuplicate: true };
+        } else {
+          throw new Error('تعارض في معرّف الطلب. يرجى المحاولة برقم طلب جديد.');
         }
+      } else {
+        throw txErr;
       }
-
-      const netProductsAmount = Math.max(0, verifiedSubtotal - verifiedDiscount);
-
-      // I. Enforce authoritative minimum order amount (default 20 SAR)
-      if (netProductsAmount < minOrderAmount) {
-        throw new Error(
-          `الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minOrderAmount} ر.س. القيمة الحالية للمنتجات هي ${netProductsAmount} ر.س.`
-        );
-      }
-
-      // J. Authoritative delivery fee (free if >= 300 SAR)
-      const matchedCity = storeCities.find((c: any) => c.name === payload.deliveryCity);
-      const rawDeliveryFee =
-        matchedCity && typeof matchedCity.fee === 'number' ? matchedCity.fee : deliveryFeeDefault;
-      const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
-      const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
-
-      // K. Inclusive 15% Saudi VAT extraction: Gross * 15 / 115
-      const verifiedTax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
-      const verifiedTotal = netProductsAmount + verifiedDeliveryFee;
-
-      // L. Apply all atomic writes (after all reads have completed!)
-      for (const update of productStockUpdates) {
-        const updateFields: Record<string, any> = {
-          lastOrderId: orderId,
-          updatedAt: timestamp
-        };
-        if (typeof update.newStock === 'number') {
-          updateFields.stock = update.newStock;
-        }
-        if (update.newColors) {
-          updateFields.colors = update.newColors;
-        }
-        transaction.update(update.ref, updateFields);
-      }
-
-      if (shouldUpdateCoupon && couponRef) {
-        transaction.update(couponRef, {
-          usageCount: couponNextCount,
-          lastOrderId: orderId,
-          updatedAt: timestamp
-        });
-      }
-
-      const itemProductIds = Array.from(
-        new Set([...Array.from(directProductIds), ...Array.from(uniquePackageIds)])
-      ).slice(0, 200);
-
-      const finalOrder = {
-        id: orderId,
-        orderNumber,
-        userId: verifiedUid || null,
-        customerName: payload.customerName,
-        customerPhone: payload.customerPhone,
-        customerEmail: payload.customerEmail || '',
-        isGift: Boolean(payload.isGift),
-        recipientName: payload.recipientName || '',
-        recipientPhone: payload.recipientPhone || '',
-        deliveryCity: payload.deliveryCity,
-        deliveryDistrict: payload.deliveryDistrict,
-        deliveryAddress: payload.deliveryAddress,
-        deliveryDate: payload.deliveryDate,
-        deliveryTimeSlot: payload.deliveryTimeSlot || '',
-        giftCardMessage: payload.giftCardMessage || '',
-        giftSenderName: payload.giftSenderName || '',
-        surpriseRecipient: Boolean(payload.surpriseRecipient),
-        items: verifiedItems,
-        itemProductIds,
-        subtotal: verifiedSubtotal,
-        deliveryFee: verifiedDeliveryFee,
-        discountAmount: verifiedDiscount,
-        couponCode: payload.couponCode || null,
-        tax: verifiedTax,
-        total: verifiedTotal,
-        status: 'new',
-        paymentMethod: 'cod',
-        paymentStatus: 'unpaid',
-        createdAt: timestamp,
-        updatedAt: timestamp
-      };
-
-      transaction.set(orderRef, finalOrder);
-      createdOrder = finalOrder;
-    });
+    }
 
     // Non-blocking order confirmation + admin alert via Flora Faten Email Center
     if (createdOrder && !createdOrder.isDuplicate) {
@@ -1592,7 +1833,8 @@ app.post('/api/orders/create', async (req, res) => {
     });
   } catch (error: any) {
     console.error('Order creation error:', error);
-    return res.status(400).json({
+    const httpStatus = error instanceof FirestoreTransactionConflictError ? 409 : 400;
+    return res.status(httpStatus).json({
       success: false,
       error: error.message || 'حدث خطأ أثناء معالجة الطلب.'
     });
@@ -1624,31 +1866,982 @@ function validateSupportAttachmentUrl(raw: unknown): string | undefined {
   if (/^https:\/\/(firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(trimmed)) {
     return trimmed;
   }
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+  const dataMatch = trimmed.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (dataMatch) {
+    const declaredMime = dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
+    const buf = Buffer.from(dataMatch[2], 'base64');
+    const check = validateReviewImageBuffer(buf, declaredMime);
+    if (!check.valid) {
+      throw new Error(check.error || 'ملف الصورة المرفق غير صالح أو محتواه لا يطابق صيغة الصورة.');
+    }
     return trimmed;
   }
   throw new Error('نوع المرفق غير مدعوم. يُسمح فقط بصور JPEG أو PNG أو WebP.');
 }
 
 function buildTrustedAdminTicketUrl(req: express.Request, ticketId: string): string {
-  const configuredOrigin = process.env.APP_URL?.trim();
-  let origin = 'http://localhost:3000';
-  if (configuredOrigin && /^https?:\/\/[a-zA-Z0-9.:-]+(\/.*)?$/i.test(configuredOrigin)) {
-    origin = configuredOrigin.replace(/\/+$/, '');
-  } else {
-    const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
-    const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'http';
-    const hostHeader = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
-    if (/^[a-zA-Z0-9.:-]+$/.test(hostHeader)) {
-      origin = `${proto}://${hostHeader}`;
-    }
-  }
+  const origin = resolveSafeOriginFromHeaders({
+    configuredAppUrl: process.env.APP_URL,
+    forwardedProto: req.headers['x-forwarded-proto'] as string | undefined,
+    forwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+    hostHeader: req.get('host'),
+    fallbackProtocol: req.protocol
+  });
   return `${origin}/?tab=admin&adminTab=support&ticketId=${encodeURIComponent(ticketId)}`;
 }
+
+// ==========================================
+// Server-Side Coupon Validation, Masked Order Tracking, RBAC & Affiliate Actions
+// ==========================================
+async function writeAdminAuditLogServer(
+  entry: {
+    actorUid: string;
+    actorEmail?: string;
+    actorRole: string;
+    action: string;
+    targetCollection: string;
+    targetId: string;
+    details?: string;
+  },
+  ctx: ServerAuthContext
+) {
+  const nowIso = new Date().toISOString();
+  const id = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+  await setFirestoreDocServer(
+    'adminAuditLogs',
+    id,
+    {
+      id,
+      actorUid: entry.actorUid,
+      ...(entry.actorEmail ? { actorEmail: entry.actorEmail } : {}),
+      actorRole: entry.actorRole,
+      action: entry.action,
+      targetCollection: entry.targetCollection,
+      targetId: entry.targetId,
+      ...(entry.details ? { details: entry.details.slice(0, 500) } : {}),
+      createdAt: nowIso
+    },
+    ctx
+  ).catch(() => false);
+}
+
+app.post('/api/coupons/validate', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`coupon:${getClientIpKey(req)}`, 25, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        valid: false,
+        message: 'تمت محاولة إدخال أكواد كثيرة مؤقتاً. يرجى الانتظار قليلاً.'
+      });
+    }
+
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    const subtotal = Number(req.body?.subtotal || 0);
+    if (!/^[A-Z0-9_-]{2,64}$/.test(rawCode)) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        message: 'صيغة كود الخصم غير صالحة.'
+      });
+    }
+
+    let cData: any = null;
+    let couponId = rawCode;
+    if (hasServerFirestorePrivilege()) {
+      cData = await getFirestoreDocServer<any>('coupons', rawCode, { preferServiceAccount: true }).catch(() => null);
+    }
+    if (!cData) {
+      const serverDb = getServerFirestore();
+      const couponSnap = await getDoc(doc(serverDb, 'coupons', rawCode)).catch(() => null);
+      if (couponSnap && couponSnap.exists()) {
+        cData = couponSnap.data();
+        couponId = couponSnap.id;
+      }
+    }
+
+    if (cData) {
+      if (cData.isActive === false) {
+        return res.status(200).json({ success: true, valid: false, message: 'كود الخصم متوقف حالياً.' });
+      }
+      if (cData.expiresAt && new Date(cData.expiresAt) < new Date()) {
+        return res.status(200).json({ success: true, valid: false, message: 'انتهت صلاحية كود الخصم.' });
+      }
+      if (typeof cData.maxUses === 'number' && cData.maxUses > 0 && (cData.usageCount || 0) >= cData.maxUses) {
+        return res.status(200).json({ success: true, valid: false, message: 'تم استنفاد الحد الأقصى لاستخدام هذا الكود.' });
+      }
+      const minOrderAmount = typeof cData.minOrderAmount === 'number' ? Math.max(0, cData.minOrderAmount) : 0;
+      if (subtotal < minOrderAmount) {
+        return res.status(200).json({
+          success: true,
+          valid: false,
+          message: `الحد الأدنى لاستخدام هذا الكود هو ${minOrderAmount} ر.س`
+        });
+      }
+      const discountType = cData.discountType === 'fixed' ? 'fixed' : 'percentage';
+      const rawVal = Number(cData.discountValue) || 0;
+      const discountValue = discountType === 'percentage' ? Math.min(100, Math.max(0, rawVal)) : Math.max(0, rawVal);
+
+      return res.status(200).json({
+        success: true,
+        valid: true,
+        message: 'تم تفعيل كود الخصم بنجاح! 🎉',
+        coupon: {
+          id: couponId,
+          code: cData.code || rawCode,
+          discountType,
+          discountValue,
+          minOrderAmount,
+          isActive: true,
+          usageCount: Number(cData.usageCount || 0)
+        }
+      });
+    }
+
+    if (hasServerFirestorePrivilege()) {
+      const matchedAffs = await listFirestoreCollectionServer<any>(
+        'affiliates',
+        { whereField: 'referralCode', whereOp: 'EQUAL', whereValue: rawCode, limit: 1 }
+      ).catch(() => []);
+      const aff = matchedAffs[0];
+      if (aff && aff.status === 'approved') {
+        const discountPercent = Math.min(50, Math.max(1, Number(aff.customerDiscountPercent || 10)));
+        if (subtotal < 50) {
+          return res.status(200).json({
+            success: true,
+            valid: false,
+            message: 'الحد الأدنى لاستخدام كود المسوق هو 50 ر.س'
+          });
+        }
+        return res.status(200).json({
+          success: true,
+          valid: true,
+          message: `تم تطبيق كود المسوق بخصم ${discountPercent}%! 🎉`,
+          coupon: {
+            id: `aff_coupon_${aff.id}`,
+            code: rawCode,
+            discountType: 'percentage',
+            discountValue: discountPercent,
+            minOrderAmount: 50,
+            isActive: true,
+            usageCount: 0
+          },
+          affiliate: {
+            id: aff.id,
+            name: aff.name || '',
+            referralCode: rawCode,
+            customerDiscountPercent: discountPercent
+          }
+        });
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      valid: false,
+      message: 'كود الخصم غير صالح أو منتهي الصلاحية'
+    });
+  } catch (error: any) {
+    console.error('[POST /api/coupons/validate] error:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      valid: false,
+      message: 'تعذر التحقق من كود الخصم حالياً.'
+    });
+  }
+});
+
+const GENERIC_TRACK_NOT_FOUND_MSG = 'تعذر العثور على طلب يطابق رقم الطلب ورقم جوال العميل المدخلين.';
+
+app.post('/api/orders/track', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`track:${getClientIpKey(req)}`, 20, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        found: false,
+        error: 'تم تجاوز حد البحث عن الطلبات مؤقتاً. يرجى الانتظار دقيقة.'
+      });
+    }
+
+    const rawTerm = typeof req.body?.orderNumberOrId === 'string' ? req.body.orderNumberOrId.trim().slice(0, 128) : '';
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : '';
+    if (!rawTerm) {
+      return res.status(400).json({ success: false, found: false, error: 'يرجى إدخال رقم الطلب.' });
+    }
+
+    const token = extractBearerToken(req);
+    let authUser: { uid: string; isStaff: boolean; token: string } | null = null;
+    if (token) {
+      try {
+        const staffResult = await verifyStaffAuthorization(token);
+        authUser = {
+          uid: staffResult.uid,
+          isStaff: staffResult.authorized,
+          token
+        };
+      } catch {
+        return res.status(401).json({
+          success: false,
+          found: false,
+          error: 'جلسة الدخول غير صالحة أو منتهية.'
+        });
+      }
+    }
+
+    const normalizedTermUpper = rawTerm.toUpperCase();
+
+    if (authUser?.isStaff) {
+      const ctx: ServerAuthContext = { userIdToken: authUser.token, preferServiceAccount: false };
+      let found: Order | null = null;
+      if (/^[a-zA-Z0-9_-]{1,128}$/.test(rawTerm)) {
+        found = await getFirestoreDocServer<Order>('orders', rawTerm, ctx).catch(() => null);
+      }
+      if (!found) {
+        const list = await listFirestoreCollectionServer<Order>(
+          'orders',
+          { whereField: 'orderNumber', whereOp: 'EQUAL', whereValue: normalizedTermUpper, limit: 1 },
+          ctx
+        ).catch(() => []);
+        found = list[0] || null;
+      }
+      return res.status(200).json({
+        success: true,
+        found: Boolean(found),
+        order: found,
+        ...(found ? {} : { error: GENERIC_TRACK_NOT_FOUND_MSG })
+      });
+    }
+
+    // Strict Non-Staff (Guest OR Signed-in Customer):
+    // 1. Always require full valid Saudi customer phone number (no last-4, no recipientPhone, no order-existence hint).
+    const canonicalPhone = normalizeCanonicalSaudiPhone(rawPhone);
+    if (!canonicalPhone) {
+      return res.status(200).json({
+        success: true,
+        found: false,
+        order: null,
+        error: GENERIC_TRACK_NOT_FOUND_MSG
+      });
+    }
+
+    if (!hasServerFirestorePrivilege()) {
+      // Fallback for signed-in own orders when SA is absent
+      if (authUser) {
+        const ctx: ServerAuthContext = { userIdToken: authUser.token, preferServiceAccount: false };
+        const ownOrders = await listFirestoreCollectionServer<Order>(
+          'orders',
+          { whereField: 'userId', whereOp: 'EQUAL', whereValue: authUser.uid, limit: 50 },
+          ctx
+        ).catch(() => []);
+        const matchedOwn = ownOrders.find(
+          (o) =>
+            (o.id?.toLowerCase() === rawTerm.toLowerCase() ||
+              o.orderNumber?.toUpperCase() === normalizedTermUpper) &&
+            strictSaudiPhoneMatches(rawPhone, o.customerPhone)
+        );
+        if (matchedOwn) {
+          return res.status(200).json({ success: true, found: true, order: maskOrderForGuestTracking(matchedOwn) });
+        }
+      }
+      return res.status(200).json({
+        success: true,
+        found: false,
+        order: null,
+        error: GENERIC_TRACK_NOT_FOUND_MSG
+      });
+    }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    let candidate: Order | null = null;
+    if (/^[a-zA-Z0-9_-]{1,128}$/.test(rawTerm)) {
+      candidate = await getFirestoreDocServer<Order>('orders', rawTerm, adminCtx).catch(() => null);
+    }
+    if (!candidate) {
+      const list = await listFirestoreCollectionServer<Order>(
+        'orders',
+        { whereField: 'orderNumber', whereOp: 'EQUAL', whereValue: normalizedTermUpper, limit: 1 },
+        adminCtx
+      ).catch(() => []);
+      candidate = list[0] || null;
+    }
+
+    // Prevent cross-user leakage & verify full customerPhone match — uniform generic failure on ALL mismatches
+    const isCrossUserAttempt = Boolean(authUser && candidate?.userId && candidate.userId !== authUser.uid);
+    const isCustomerPhoneMatch = Boolean(candidate && strictSaudiPhoneMatches(rawPhone, candidate.customerPhone));
+
+    if (!candidate || isCrossUserAttempt || !isCustomerPhoneMatch) {
+      return res.status(200).json({
+        success: true,
+        found: false,
+        order: null,
+        error: GENERIC_TRACK_NOT_FOUND_MSG
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      found: true,
+      order: maskOrderForGuestTracking(candidate)
+    });
+  } catch (error: any) {
+    console.error('[POST /api/orders/track] error:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      found: false,
+      error: 'تعذر تتبع الطلب حالياً.'
+    });
+  }
+});
+
+// Authoritative Staff Order Status Update + Idempotent Affiliate Commission Credit/Reversal
+const ALLOWED_ORDER_STATUSES = [
+  'new',
+  'pending_payment',
+  'paid',
+  'processing',
+  'out_for_delivery',
+  'completed',
+  'cancelled',
+  'refunded'
+] as const;
+
+app.post('/api/orders/status', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+    const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const language = req.body?.language === 'en' ? 'en' : 'ar';
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(orderId)) {
+      return res.status(400).json({ success: false, error: 'معرّف الطلب غير صالح.' });
+    }
+    if (!(ALLOWED_ORDER_STATUSES as readonly string[]).includes(nextStatus)) {
+      return res.status(400).json({ success: false, error: 'حالة الطلب المطلوبة غير صالحة.' });
+    }
+    if (!hasServerFirestorePrivilege()) {
+      return res.status(503).json({
+        success: false,
+        error: 'بوابة تحديث الطلبات على الخادم غير مهيأة حالياً.'
+      });
+    }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const nowIso = new Date().toISOString();
+
+    let updatedOrderSnapshot: Record<string, any> | null = null;
+    let previousStatus = 'new';
+
+    await runFirestoreAdminTransaction(
+      async (tx) => {
+        const order = await tx.get<Record<string, any>>('orders', orderId);
+        if (!order) {
+          throw new Error('ORDER_NOT_FOUND');
+        }
+
+        previousStatus = String(order.status || 'new');
+        const updates: Record<string, any> = {
+          status: nextStatus,
+          updatedAt: nowIso
+        };
+
+        const affId = typeof order.affiliateId === 'string' && order.affiliateId ? order.affiliateId : null;
+        const commission = roundCurrency(Math.max(0, Number(order.commissionAmount || 0)));
+        const netOrderSales = roundCurrency(Math.max(0, Number(order.subtotal || 0) - Number(order.discountAmount || 0)));
+        const ledgerId = `afftx_${orderId}`;
+
+        let affDoc: Record<string, any> | null = null;
+        let ledgerDoc: Record<string, any> | null = null;
+
+        if (affId && commission > 0) {
+          affDoc = await tx.get<Record<string, any>>('affiliates', affId);
+          ledgerDoc = await tx.get<Record<string, any>>('affiliateTransactions', ledgerId);
+        }
+
+        if (affId && commission > 0) {
+          if (nextStatus === 'completed' || nextStatus === 'paid') {
+            updates.commissionStatus = 'approved';
+            if (affDoc && (!ledgerDoc || ledgerDoc.status === 'reversed')) {
+              tx.update('affiliates', affId, {
+                totalOrders: Number(affDoc.totalOrders || 0) + 1,
+                totalSales: roundCurrency(Number(affDoc.totalSales || 0) + netOrderSales),
+                totalEarnings: roundCurrency(Number(affDoc.totalEarnings || 0) + commission),
+                pendingBalance: roundCurrency(Number(affDoc.pendingBalance || 0) + commission),
+                updatedAt: nowIso
+              });
+              tx.set('affiliateTransactions', ledgerId, {
+                id: ledgerId,
+                affiliateId: affId,
+                orderId,
+                orderNumber: order.orderNumber || orderId,
+                orderNetAmount: netOrderSales,
+                commissionAmount: commission,
+                status: 'credited',
+                creditedAt: nowIso,
+                updatedAt: nowIso
+              });
+              const commAuditId = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+              tx.create('adminAuditLogs', commAuditId, {
+                id: commAuditId,
+                actorUid: auth.staff.uid,
+                ...(auth.staff.email ? { actorEmail: auth.staff.email } : {}),
+                actorRole: auth.staff.role,
+                action: 'approve_affiliate_commission',
+                targetCollection: 'affiliateTransactions',
+                targetId: ledgerId,
+                details: `Order=${order.orderNumber || orderId}, Affiliate=${affId}, Commission=${commission}`,
+                createdAt: nowIso
+              });
+            }
+          } else if (nextStatus === 'cancelled' || nextStatus === 'refunded') {
+            updates.commissionStatus = 'cancelled';
+            if (affDoc && ledgerDoc && ledgerDoc.status === 'credited') {
+              const revSales = Number(ledgerDoc.orderNetAmount ?? netOrderSales);
+              const revComm = Number(ledgerDoc.commissionAmount ?? commission);
+              tx.update('affiliates', affId, {
+                totalOrders: Math.max(0, Number(affDoc.totalOrders || 0) - 1),
+                totalSales: Math.max(0, roundCurrency(Number(affDoc.totalSales || 0) - revSales)),
+                totalEarnings: Math.max(0, roundCurrency(Number(affDoc.totalEarnings || 0) - revComm)),
+                pendingBalance: Math.max(0, roundCurrency(Number(affDoc.pendingBalance || 0) - revComm)),
+                updatedAt: nowIso
+              });
+              tx.update('affiliateTransactions', ledgerId, {
+                status: 'reversed',
+                reversedAt: nowIso,
+                updatedAt: nowIso
+              });
+              const revAuditId = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+              tx.create('adminAuditLogs', revAuditId, {
+                id: revAuditId,
+                actorUid: auth.staff.uid,
+                ...(auth.staff.email ? { actorEmail: auth.staff.email } : {}),
+                actorRole: auth.staff.role,
+                action: 'reverse_affiliate_commission',
+                targetCollection: 'affiliateTransactions',
+                targetId: ledgerId,
+                details: `Order=${order.orderNumber || orderId}, Affiliate=${affId}, Reversed=${revComm}`,
+                createdAt: nowIso
+              });
+            }
+          }
+        }
+
+        tx.update('orders', orderId, updates);
+
+        const auditId = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+        tx.create('adminAuditLogs', auditId, {
+          id: auditId,
+          actorUid: auth.staff.uid,
+          ...(auth.staff.email ? { actorEmail: auth.staff.email } : {}),
+          actorRole: auth.staff.role,
+          action: 'update_order_status',
+          targetCollection: 'orders',
+          targetId: orderId,
+          previousValue: previousStatus,
+          newValue: nextStatus,
+          details: `Order=${order.orderNumber || orderId}`,
+          createdAt: nowIso
+        });
+
+        updatedOrderSnapshot = { ...order, ...updates };
+      },
+      { maxAttempts: 5, ctx: adminCtx }
+    );
+
+    if (updatedOrderSnapshot && previousStatus !== nextStatus) {
+      const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
+      void triggerOrderStatusChangeEmails({
+        order: updatedOrderSnapshot as Order,
+        language,
+        siteOrigin,
+        authCtx: { userIdToken: auth.token }
+      }).catch(() => {});
+    }
+
+    return res.status(200).json({
+      success: true,
+      order: updatedOrderSnapshot
+    });
+  } catch (error: any) {
+    if (error?.message === 'ORDER_NOT_FOUND') {
+      return res.status(404).json({ success: false, error: 'الطلب غير موجود.' });
+    }
+    const status = error instanceof FirestoreTransactionConflictError ? 409 : 500;
+    return res.status(status).json({
+      success: false,
+      error: redactSensitiveError(error?.message) || 'تعذر تحديث حالة الطلب.'
+    });
+  }
+});
+
+app.post('/api/admin/users/role', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const targetUid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
+    const nextRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : '';
+    const nextStatus =
+      req.body?.status === 'active' || req.body?.status === 'suspended' ? req.body.status : undefined;
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      return res.status(400).json({ success: false, error: 'معرّف المستخدم غير صالح.' });
+    }
+
+    const ctx: ServerAuthContext = { userIdToken: auth.token, preferServiceAccount: false };
+    const targetUser = await getFirestoreDocServer<any>('users', targetUid, ctx);
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: 'حساب المستخدم غير موجود.' });
+    }
+
+    const roleCheck = canActorAssignRole({
+      actorRole: auth.staff.role,
+      actorEmail: auth.staff.email,
+      targetCurrentRole: targetUser.role,
+      targetEmail: targetUser.email,
+      nextRole
+    });
+    if (!roleCheck.allowed) {
+      return res.status(403).json({ success: false, error: roleCheck.reason || 'غير مصرح بهذا التعديل.' });
+    }
+
+    if (nextStatus) {
+      const statusCheck = canActorModifyAccountStatus({
+        actorRole: auth.staff.role,
+        actorEmail: auth.staff.email,
+        targetCurrentRole: targetUser.role,
+        targetEmail: targetUser.email
+      });
+      if (!statusCheck.allowed) {
+        return res.status(403).json({ success: false, error: statusCheck.reason || 'غير مصرح بتعديل الحالة.' });
+      }
+    }
+
+    const updates: Record<string, any> = {
+      role: nextRole,
+      updatedAt: new Date().toISOString()
+    };
+    if (nextStatus) updates.status = nextStatus;
+
+    await patchFirestoreDocServer('users', targetUid, updates, ctx);
+    await writeAdminAuditLogServer(
+      {
+        actorUid: auth.staff.uid,
+        actorEmail: auth.staff.email,
+        actorRole: auth.staff.role,
+        action: 'update_user_role',
+        targetCollection: 'users',
+        targetId: targetUid,
+        details: `${targetUser.role} -> ${nextRole}${nextStatus ? ` (status=${nextStatus})` : ''}`
+      },
+      ctx
+    );
+
+    return res.status(200).json({ success: true, uid: targetUid, role: nextRole, status: nextStatus || targetUser.status || 'active' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) || 'تعذر تحديث صلاحية المستخدم.' });
+  }
+});
+
+app.post('/api/affiliates/track-click', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`aff-click:${getClientIpKey(req)}`, 30, 60_000);
+    if (!rate.allowed) {
+      return res.status(200).json({ success: true, tracked: false });
+    }
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9_-]{2,64}$/.test(rawCode) || !hasServerFirestorePrivilege()) {
+      return res.status(200).json({ success: true, tracked: false });
+    }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const matched = await listFirestoreCollectionServer<any>(
+      'affiliates',
+      { whereField: 'referralCode', whereOp: 'EQUAL', whereValue: rawCode, limit: 1 },
+      adminCtx
+    ).catch(() => []);
+    const aff = matched[0];
+    if (!aff || aff.status !== 'approved') {
+      return res.status(200).json({ success: true, tracked: false });
+    }
+
+    await patchFirestoreDocServer(
+      'affiliates',
+      aff.id,
+      { totalClicks: Number(aff.totalClicks || 0) + 1, updatedAt: new Date().toISOString() },
+      adminCtx
+    ).catch(() => false);
+
+    return res.status(200).json({ success: true, tracked: true });
+  } catch {
+    return res.status(200).json({ success: true, tracked: false });
+  }
+});
+
+app.post('/api/affiliates/payout-request', async (req, res) => {
+  try {
+    const rate = checkEmailRateLimit(`payout-req:${getClientIpKey(req)}`, 10, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({ success: false, error: 'تم إرسال طلبات سحب كثيرة مؤقتاً. يرجى الانتظار.' });
+    }
+
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول أولاً.' });
+    }
+    const decoded = await verifyFirebaseIdToken(token);
+
+    if (!hasServerFirestorePrivilege()) {
+      return res.status(503).json({
+        success: false,
+        error: 'بوابة طلبات السحب الموثوقة على الخادم غير مهيأة حالياً.'
+      });
+    }
+
+    const amount = roundCurrency(Number(req.body?.amount));
+    const bankName = typeof req.body?.bankName === 'string' ? req.body.bankName.trim().slice(0, 120) : '';
+    const accountHolder = typeof req.body?.accountHolder === 'string' ? req.body.accountHolder.trim().slice(0, 150) : '';
+    const iban = typeof req.body?.iban === 'string' ? req.body.iban.replace(/\s+/g, '').toUpperCase().slice(0, 64) : '';
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(req.body.idempotencyKey.trim())
+        ? req.body.idempotencyKey.trim()
+        : null;
+
+    if (!Number.isFinite(amount) || amount < 50 || amount > 100000) {
+      return res.status(400).json({ success: false, error: 'الحد الأدنى لطلب السحب هو 50 ر.س.' });
+    }
+    if (!bankName || bankName.length < 2 || !accountHolder || accountHolder.length < 2 || !/^SA\d{22}$/.test(iban)) {
+      return res.status(400).json({
+        success: false,
+        error: 'يرجى استكمال اسم البنك وصاحب الحساب ورقم الآيبان السعودي الصحيح (SA متبوعاً بـ 22 رقماً).'
+      });
+    }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const affId = `aff_${decoded.uid}`;
+    const payoutId = idempotencyKey ? `payout_${idempotencyKey}` : `payout_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+
+    const createdPayout = await runFirestoreAdminTransaction(
+      async (tx) => {
+        if (idempotencyKey) {
+          const existingIdem = await tx.get<Record<string, any>>('payouts', payoutId);
+          if (existingIdem) {
+            if (existingIdem.affiliateId !== affId) {
+              throw new Error('AUTH_FORBIDDEN_PAYOUT');
+            }
+            return existingIdem;
+          }
+        }
+
+        const affiliate = await tx.get<Record<string, any>>('affiliates', affId);
+        if (!affiliate || affiliate.status !== 'approved') {
+          throw new Error('AFFILIATE_NOT_APPROVED');
+        }
+
+        const existingPayouts = await tx.query<Record<string, any>>('payouts', {
+          whereField: 'affiliateId',
+          whereOp: 'EQUAL',
+          whereValue: affId,
+          limit: 100
+        });
+
+        const outstandingRequested = existingPayouts
+          .filter((p) => p.status === 'pending' || p.status === 'approved')
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+        const availableBalance = roundCurrency(Math.max(0, Number(affiliate.pendingBalance || 0) - outstandingRequested));
+        if (amount > availableBalance) {
+          throw new Error(`EXCEEDS_BALANCE:${availableBalance}`);
+        }
+
+        const nowIso = new Date().toISOString();
+        const newPayout = {
+          id: payoutId,
+          affiliateId: affId,
+          affiliateName: affiliate.name || accountHolder,
+          affiliateEmail: affiliate.email || decoded.email || '',
+          amount,
+          bankName,
+          accountHolder,
+          iban,
+          status: 'pending',
+          requestedAt: nowIso
+        };
+
+        tx.create('payouts', payoutId, newPayout);
+        // Serialize concurrent payout requests by writing affiliates/{affId} within the same atomic transaction
+        tx.update('affiliates', affId, { updatedAt: nowIso });
+        return newPayout;
+      },
+      { maxAttempts: 6, ctx: adminCtx }
+    );
+
+    return res.status(200).json({ success: true, payout: createdPayout });
+  } catch (error: any) {
+    if (error instanceof TokenVerificationError) {
+      return res.status(401).json({ success: false, error: error.message });
+    }
+    if (error?.message === 'AFFILIATE_NOT_APPROVED' || error?.message === 'AUTH_FORBIDDEN_PAYOUT') {
+      return res.status(403).json({ success: false, error: 'حساب التسويق بالعمولة غير معتمد أو غير مصرح به.' });
+    }
+    if (typeof error?.message === 'string' && error.message.startsWith('EXCEEDS_BALANCE:')) {
+      const avail = error.message.split(':')[1] || '0';
+      return res.status(400).json({
+        success: false,
+        error: `المبلغ يتجاوز الرصيد المتاح بعد احتساب طلبات السحب المعلقة (${avail} ر.س).`
+      });
+    }
+    if (error instanceof FirestoreTransactionConflictError) {
+      return res.status(409).json({ success: false, error: error.message });
+    }
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) || 'تعذر تسجيل طلب السحب.' });
+  }
+});
+
+app.post('/api/affiliates/manage', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const affiliateId = typeof req.body?.affiliateId === 'string' ? req.body.affiliateId.trim() : '';
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(affiliateId)) {
+      return res.status(400).json({ success: false, error: 'معرّف المسوق غير صالح.' });
+    }
+
+    const ctx: ServerAuthContext = { userIdToken: auth.token, preferServiceAccount: false };
+    const existing = await getFirestoreDocServer<any>('affiliates', affiliateId, ctx);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'ملف المسوق غير موجود.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    if (action === 'approve') {
+      const commissionType = req.body?.commissionType === 'fixed' ? 'fixed' : 'percentage';
+      const rawComm = Number(req.body?.commissionValue);
+      const commissionValue =
+        commissionType === 'percentage'
+          ? Math.min(50, Math.max(1, Number.isFinite(rawComm) ? rawComm : 10))
+          : Math.min(1000, Math.max(1, Number.isFinite(rawComm) ? rawComm : 10));
+      const rawDisc = Number(req.body?.customerDiscountPercent);
+      const customerDiscountPercent = Math.min(50, Math.max(0, Number.isFinite(rawDisc) ? rawDisc : 10));
+      const referralCode = String(req.body?.referralCode || existing.referralCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '');
+
+      if (referralCode.length < 2 || referralCode.length > 40) {
+        return res.status(400).json({ success: false, error: 'كود الإحالة يجب أن يتكون من أحرف إنجليزية وأرقام فقط.' });
+      }
+
+      await patchFirestoreDocServer(
+        'affiliates',
+        affiliateId,
+        {
+          status: 'approved',
+          commissionType,
+          commissionValue,
+          customerDiscountPercent,
+          referralCode,
+          approvedAt: nowIso,
+          updatedAt: nowIso
+        },
+        ctx
+      );
+
+      if (existing.userId && /^[a-zA-Z0-9_-]{1,128}$/.test(existing.userId)) {
+        const targetUser = await getFirestoreDocServer<any>('users', existing.userId, ctx).catch(() => null);
+        if (targetUser && targetUser.role === 'customer' && targetUser.email?.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
+          await patchFirestoreDocServer('users', existing.userId, { role: 'affiliate', updatedAt: nowIso }, ctx).catch(() => false);
+        }
+      }
+
+      await writeAdminAuditLogServer(
+        {
+          actorUid: auth.staff.uid,
+          actorEmail: auth.staff.email,
+          actorRole: auth.staff.role,
+          action: 'approve_affiliate',
+          targetCollection: 'affiliates',
+          targetId: affiliateId,
+          details: `Code=${referralCode}, Comm=${commissionValue}(${commissionType}), Disc=${customerDiscountPercent}%`
+        },
+        ctx
+      );
+      return res.status(200).json({ success: true });
+    }
+
+    if (action === 'reject') {
+      const notes = typeof req.body?.notes === 'string' && req.body.notes.trim()
+        ? req.body.notes.trim().slice(0, 500)
+        : 'تم رفض الطلب من قبل الإدارة';
+      await patchFirestoreDocServer(
+        'affiliates',
+        affiliateId,
+        { status: 'rejected', notes, updatedAt: nowIso },
+        ctx
+      );
+      await writeAdminAuditLogServer(
+        {
+          actorUid: auth.staff.uid,
+          actorEmail: auth.staff.email,
+          actorRole: auth.staff.role,
+          action: 'reject_affiliate',
+          targetCollection: 'affiliates',
+          targetId: affiliateId,
+          details: notes
+        },
+        ctx
+      );
+      return res.status(200).json({ success: true });
+    }
+
+    if (action === 'update') {
+      const rawUpdates = req.body?.updates || {};
+      const allowedUpdates: Record<string, any> = { updatedAt: nowIso };
+      if (rawUpdates.status && ['pending', 'approved', 'rejected', 'suspended'].includes(rawUpdates.status)) {
+        allowedUpdates.status = rawUpdates.status;
+      }
+      if (rawUpdates.commissionType === 'percentage' || rawUpdates.commissionType === 'fixed') {
+        allowedUpdates.commissionType = rawUpdates.commissionType;
+      }
+      if (typeof rawUpdates.commissionValue === 'number' && Number.isFinite(rawUpdates.commissionValue)) {
+        allowedUpdates.commissionValue = Math.min(1000, Math.max(0, rawUpdates.commissionValue));
+      }
+      if (typeof rawUpdates.customerDiscountPercent === 'number' && Number.isFinite(rawUpdates.customerDiscountPercent)) {
+        allowedUpdates.customerDiscountPercent = Math.min(50, Math.max(0, rawUpdates.customerDiscountPercent));
+      }
+      if (typeof rawUpdates.notes === 'string') {
+        allowedUpdates.notes = rawUpdates.notes.trim().slice(0, 500);
+      }
+
+      await patchFirestoreDocServer('affiliates', affiliateId, allowedUpdates, ctx);
+      await writeAdminAuditLogServer(
+        {
+          actorUid: auth.staff.uid,
+          actorEmail: auth.staff.email,
+          actorRole: auth.staff.role,
+          action: 'update_affiliate',
+          targetCollection: 'affiliates',
+          targetId: affiliateId,
+          details: Object.keys(allowedUpdates).join(',')
+        },
+        ctx
+      );
+      return res.status(200).json({ success: true });
+    }
+
+    return res.status(400).json({ success: false, error: 'إجراء غير معروف.' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) || 'تعذر تنفيذ إجراء المسوق.' });
+  }
+});
+
+app.post('/api/payouts/process', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const payoutId = typeof req.body?.payoutId === 'string' ? req.body.payoutId.trim() : '';
+    const nextStatus = req.body?.status;
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 500) : '';
+    const transactionRef = typeof req.body?.transactionRef === 'string' ? req.body.transactionRef.trim().slice(0, 120) : '';
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(payoutId) || !['approved', 'paid', 'rejected'].includes(nextStatus)) {
+      return res.status(400).json({ success: false, error: 'بيانات معالجة الدفعة غير صالحة.' });
+    }
+    if (!hasServerFirestorePrivilege()) {
+      return res.status(503).json({
+        success: false,
+        error: 'بوابة معالجة السحوبات على الخادم غير مهيأة حالياً.'
+      });
+    }
+
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const nowIso = new Date().toISOString();
+
+    await runFirestoreAdminTransaction(
+      async (tx) => {
+        const payout = await tx.get<Record<string, any>>('payouts', payoutId);
+        if (!payout) {
+          throw new Error('PAYOUT_NOT_FOUND');
+        }
+
+        if (payout.status === 'paid' || payout.status === 'rejected') {
+          throw new Error('PAYOUT_ALREADY_FINALIZED');
+        }
+
+        const amount = roundCurrency(Math.max(0, Number(payout.amount) || 0));
+        if (nextStatus === 'paid' && payout.affiliateId) {
+          const aff = await tx.get<Record<string, any>>('affiliates', payout.affiliateId);
+          if (!aff) {
+            throw new Error('AFFILIATE_NOT_FOUND');
+          }
+          const currentPending = roundCurrency(Number(aff.pendingBalance || 0));
+          if (currentPending < amount) {
+            throw new Error(`INSUFFICIENT_PENDING_BALANCE:${currentPending}`);
+          }
+          tx.update('affiliates', aff.id, {
+            pendingBalance: roundCurrency(currentPending - amount),
+            paidEarnings: roundCurrency(Number(aff.paidEarnings || 0) + amount),
+            updatedAt: nowIso
+          });
+        }
+
+        tx.update('payouts', payoutId, {
+          status: nextStatus,
+          processedAt: nowIso,
+          adminNotes: notes,
+          transactionReference: transactionRef
+        });
+
+        const auditId = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+        tx.create('adminAuditLogs', auditId, {
+          id: auditId,
+          actorUid: auth.staff.uid,
+          ...(auth.staff.email ? { actorEmail: auth.staff.email } : {}),
+          actorRole: auth.staff.role,
+          action: `process_payout_${nextStatus}`,
+          targetCollection: 'payouts',
+          targetId: payoutId,
+          details: `Affiliate=${payout.affiliateId}, Amount=${amount}${transactionRef ? `, Ref=${transactionRef}` : ''}`,
+          createdAt: nowIso
+        });
+      },
+      { maxAttempts: 5, ctx: adminCtx }
+    );
+
+    return res.status(200).json({ success: true });
+  } catch (error: any) {
+    if (error?.message === 'PAYOUT_NOT_FOUND') {
+      return res.status(404).json({ success: false, error: 'طلب السحب غير موجود.' });
+    }
+    if (error?.message === 'PAYOUT_ALREADY_FINALIZED') {
+      return res.status(400).json({ success: false, error: 'تمت تسوية أو إغلاق طلب السحب هذا مسبقاً.' });
+    }
+    if (typeof error?.message === 'string' && error.message.startsWith('INSUFFICIENT_PENDING_BALANCE:')) {
+      return res.status(400).json({ success: false, error: 'رصيد المسوق المعلق غير كافٍ لإتمام هذه الدفعة.' });
+    }
+    if (error instanceof FirestoreTransactionConflictError) {
+      return res.status(409).json({ success: false, error: error.message });
+    }
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) || 'تعذر معالجة طلب السحب.' });
+  }
+});
 
 // 1. Grounded Gemini AI Customer Service Chat
 app.post('/api/support/chat', async (req, res) => {
   try {
+    const rate = checkEmailRateLimit(`support-chat:${getClientIpKey(req)}`, 30, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'تم إرسال عدد كبير من الرسائل خلال وقت قصير. يرجى الانتظار قليلاً.'
+      });
+    }
+
     const { message, history, language } = req.body || {};
     if (typeof message !== 'string' || message.trim().length === 0) {
       return res.status(400).json({
@@ -1714,6 +2907,14 @@ app.post('/api/support/chat', async (req, res) => {
 // 2. Create Support Ticket + Send Server-Side Admin Email Notification
 app.post('/api/support/tickets', async (req, res) => {
   try {
+    const rate = checkEmailRateLimit(`support-ticket:${getClientIpKey(req)}`, 15, 60_000);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'تم إرسال عدة تذاكر خلال وقت قصير. يرجى الانتظار قليلاً.'
+      });
+    }
+
     const body = req.body || {};
     const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
     const customerEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
@@ -2064,7 +3265,7 @@ async function requireStaffAuth(
   try {
     const staffAuth = await verifyStaffAuthorization(token);
     if (!staffAuth.authorized) {
-      res.status(403).json({ success: false, code: 'FORBIDDEN_NOT_STAFF', error: 'هذا الحساب لا يملك صلاحيات مركز البريد الإلكتروني.' });
+      res.status(403).json({ success: false, code: 'FORBIDDEN_NOT_STAFF', error: 'هذا الحساب لا يملك صلاحيات الوصول الإداري.' });
       return null;
     }
     return { token, staff: { uid: staffAuth.uid, email: staffAuth.email, role: staffAuth.role } };
@@ -2080,6 +3281,23 @@ async function requireStaffAuth(
     res.status(500).json({ success: false, code: 'AUTH_ERROR', error: 'تعذر التحقق من صلاحيات الإدارة.' });
     return null;
   }
+}
+
+async function requireAdminOrOwnerAuth(
+  req: express.Request,
+  res: express.Response
+): Promise<{ token: string; staff: { uid: string; email?: string; role: string } } | null> {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return null;
+  if (auth.staff.role !== 'owner' && auth.staff.role !== 'admin') {
+    res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_ADMIN_ONLY',
+      error: 'هذا الإجراء متاح فقط لمالك المتجر أو مدير النظام.'
+    });
+    return null;
+  }
+  return auth;
 }
 
 async function loadPublicStoreSettingsFast(): Promise<Partial<StoreSettings>> {
@@ -2144,7 +3362,10 @@ app.post('/api/email/webhook', async (req, res) => {
 });
 
 // 2. Signed Unsubscribe Endpoints (GET + POST)
-async function handleUnsubscribeRequest(rawToken: string) {
+export async function handleUnsubscribeRequest(
+  rawToken: string,
+  persistDoc?: (subId: string, doc: EmailSubscriberRecord) => Promise<boolean>
+) {
   const verified = verifyUnsubscribeToken(rawToken);
   if (!verified) {
     return { valid: false as const };
@@ -2169,11 +3390,31 @@ async function handleUnsubscribeRequest(rawToken: string) {
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso
   };
-  await setFirestoreDocServer('emailSubscribers', subId, nextDoc).catch(() => false);
+
+  const isCustomPersist = typeof persistDoc === 'function';
+  const writer =
+    persistDoc || ((id: string, doc: EmailSubscriberRecord) => setFirestoreDocServer('emailSubscribers', id, doc));
+  let persisted = true;
+  if (hasServerFirestorePrivilege() || isCustomPersist) {
+    try {
+      const saved = await writer(subId, nextDoc);
+      if (!saved) {
+        persisted = false;
+      }
+    } catch (err: any) {
+      console.error('[handleUnsubscribeRequest] Firestore persistence error:', redactSensitiveError(err?.message || err));
+      persisted = false;
+    }
+  }
+
+  if (!persisted) {
+    return { valid: true as const, persistenceFailed: true as const };
+  }
 
   const masked = verified.email.replace(/^(.{2})[^@]+(@.*)$/, '$1***$2');
   return {
     valid: true as const,
+    persistenceFailed: false as const,
     emailMasked: masked,
     scope: verified.scope
   };
@@ -2205,6 +3446,12 @@ app.post('/api/email/unsubscribe', async (req, res) => {
   const outcome = await handleUnsubscribeRequest(token);
   if (!outcome.valid) {
     return res.status(400).json({ success: false, error: 'رابط إلغاء الاشتراك غير صالح أو تالف.' });
+  }
+  if (outcome.persistenceFailed) {
+    return res.status(503).json({
+      success: false,
+      error: 'تعذر حفظ إلغاء الاشتراك في قاعدة البيانات حالياً. يرجى المحاولة مرة أخرى.'
+    });
   }
   return res.status(200).json({
     success: true,
@@ -2634,7 +3881,7 @@ app.post('/api/email/admin/logs/:logId/retry', async (req, res) => {
 });
 
 app.post('/api/email/admin/send-manual', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   const rate = checkEmailRateLimit(`manual-send:${auth.staff.uid}`, 20, 60_000);
@@ -2708,6 +3955,11 @@ app.post('/api/email/admin/send-manual', async (req, res) => {
       });
     }
 
+    const rawCtaUrl = typeof req.body?.ctaUrl === 'string' ? req.body.ctaUrl.trim() : '';
+    if (rawCtaUrl && !isSafeNavigationUrl(rawCtaUrl)) {
+      return res.status(400).json({ success: false, error: 'رابط الزر المرفق غير آمن أو غير صالح.' });
+    }
+
     const settings = await loadPublicStoreSettingsFast();
     const rendered = buildManualOrCampaignEmail({
       language,
@@ -2716,7 +3968,7 @@ app.post('/api/email/admin/send-manual', async (req, res) => {
       bodyHtmlOrText: bodyText,
       customerName: typeof req.body?.recipientName === 'string' ? req.body.recipientName.trim() : undefined,
       ctaLabel: typeof req.body?.ctaLabel === 'string' ? req.body.ctaLabel.trim() : undefined,
-      ctaUrl: typeof req.body?.ctaUrl === 'string' ? req.body.ctaUrl.trim() : undefined,
+      ctaUrl: rawCtaUrl || undefined,
       settings,
       siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
     });
@@ -2775,7 +4027,7 @@ app.get('/api/email/admin/templates', async (req, res) => {
 });
 
 app.put('/api/email/admin/templates/:templateKey', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -2827,7 +4079,7 @@ app.put('/api/email/admin/templates/:templateKey', async (req, res) => {
 });
 
 app.post('/api/email/admin/templates/:templateKey/reset', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -2858,7 +4110,7 @@ app.post('/api/email/admin/templates/:templateKey/reset', async (req, res) => {
 });
 
 app.get('/api/email/admin/settings', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -2872,7 +4124,7 @@ app.get('/api/email/admin/settings', async (req, res) => {
 });
 
 app.put('/api/email/admin/settings', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -2960,7 +4212,7 @@ app.put('/api/email/admin/settings', async (req, res) => {
 });
 
 app.post('/api/email/admin/test-connection', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -3258,7 +4510,7 @@ app.get('/api/email/admin/campaigns', async (req, res) => {
 });
 
 app.post('/api/email/admin/campaigns', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -3271,6 +4523,11 @@ app.post('/api/email/admin/campaigns', async (req, res) => {
     const headlineEn = sanitizeHeaderText(body.headlineEn || subjectEn, 220);
     const bodyAr = typeof body.bodyAr === 'string' ? body.bodyAr.trim().slice(0, 12000) : '';
     const bodyEn = typeof body.bodyEn === 'string' ? body.bodyEn.trim().slice(0, 12000) : bodyAr;
+    const rawCampaignCtaUrl = typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 300) : '';
+
+    if (rawCampaignCtaUrl && !isSafeNavigationUrl(rawCampaignCtaUrl)) {
+      return res.status(400).json({ success: false, error: 'رابط الدعوة للإجراء (CTA URL) غير آمن أو غير صالح.' });
+    }
 
     if (!title || !subjectAr || !bodyAr) {
       return res.status(400).json({ success: false, error: 'يرجى إدخال اسم الحملة والعنوان والمحتوى.' });
@@ -3288,7 +4545,7 @@ app.post('/api/email/admin/campaigns', async (req, res) => {
       bodyAr,
       bodyEn,
       ctaLabelAr: typeof body.ctaLabelAr === 'string' ? sanitizeHeaderText(body.ctaLabelAr, 80) : 'تصفح العروض الآن',
-      ctaUrl: typeof body.ctaUrl === 'string' ? body.ctaUrl.trim().slice(0, 300) : FLORA_OFFICIAL_SITE,
+      ctaUrl: rawCampaignCtaUrl || FLORA_OFFICIAL_SITE,
       language: body.language === 'en' ? 'en' : 'ar',
       targetSegment: ['all_opted_in', 'past_buyers', 'new_subscribers'].includes(body.targetSegment)
         ? body.targetSegment
@@ -3319,7 +4576,7 @@ app.post('/api/email/admin/campaigns', async (req, res) => {
 });
 
 app.post('/api/email/admin/campaigns/:campaignId/approve', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -3365,7 +4622,7 @@ app.post('/api/email/admin/campaigns/:campaignId/approve', async (req, res) => {
 });
 
 app.post('/api/email/admin/campaigns/:campaignId/send', async (req, res) => {
-  const auth = await requireStaffAuth(req, res);
+  const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
 
   try {
@@ -3418,10 +4675,13 @@ app.post('/api/email/queue/process', async (req, res) => {
     const bearer = extractBearerToken(req);
 
     let authCtx: ServerAuthContext | undefined;
-    if (cronSecret && (headerSecret === cronSecret || bearer === cronSecret)) {
+    if (
+      cronSecret &&
+      (timingSafeCompareSecret(headerSecret, cronSecret) || timingSafeCompareSecret(bearer, cronSecret))
+    ) {
       // Valid cron secret (requires service account in runtime)
     } else {
-      const auth = await requireStaffAuth(req, res);
+      const auth = await requireAdminOrOwnerAuth(req, res);
       if (!auth) return;
       authCtx = { userIdToken: auth.token };
     }
@@ -3430,6 +4690,230 @@ app.post('/api/email/queue/process', async (req, res) => {
     return res.status(200).json({ success: true, ...result });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+// ==========================================
+// AI Translation Endpoints (FREE-TIER Gemini API, Staff/Admin ONLY)
+// ==========================================
+const VALID_TRANSLATION_TYPES = new Set<TranslationEntityType>([
+  'product',
+  'package',
+  'category',
+  'occasion',
+  'banner',
+  'settings'
+]);
+
+app.get('/api/admin/translate/status', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+  try {
+    const [quota, overview, activeJob] = await Promise.all([
+      getTranslationQuotaStatus(auth.token),
+      scanCatalogTranslationOverview(auth.token),
+      getFirestoreDocServer('translationJobs', 'active_backfill', { bearerToken: auth.token }).catch(() => null)
+    ]);
+    return res.status(200).json({
+      success: true,
+      quota,
+      overview: {
+        totalItems: overview.totalItems,
+        translatedItems: overview.translatedItems,
+        pendingItems: overview.pendingItems,
+        failedItems: overview.failedItems,
+        deferredItems: overview.deferredItems,
+        progressPercent: overview.progressPercent,
+        countsByType: overview.countsByType
+      },
+      job: activeJob
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/admin/translate/entity', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  const rate = checkEmailRateLimit(`translate-entity:${auth.staff.uid}`, 20, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      code: 'RATE_LIMITED',
+      error: 'تم تجاوز الحد المسموح به لطلبات الترجمة في الدقيقة. يرجى الانتظار قليلاً.'
+    });
+  }
+
+  try {
+    const entityType = String(req.body?.entityType || '').trim() as TranslationEntityType;
+    const entityId = String(req.body?.entityId || '').trim();
+    const forceRetranslate = Boolean(req.body?.forceRetranslate);
+    const forceOverwriteManual =
+      Boolean(req.body?.forceOverwriteManual) &&
+      (auth.staff.role === 'owner' || auth.staff.role === 'admin');
+
+    if (!VALID_TRANSLATION_TYPES.has(entityType)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ENTITY_TYPE', error: 'نوع المحتوى غير صالح.' });
+    }
+    if (!entityId || entityId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(entityId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ENTITY_ID', error: 'معرف المحتوى غير صالح.' });
+    }
+    if (entityType === 'banner' && auth.staff.role !== 'owner' && auth.staff.role !== 'admin') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_ADMIN_ONLY', error: 'ترجمة البنرات متاحة للمدير أو المالك فقط.' });
+    }
+    if (entityType === 'settings' && auth.staff.role !== 'owner' && auth.staff.role !== 'admin') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_ADMIN_ONLY', error: 'ترجمة إعدادات المتجر متاحة للمدير أو المالك فقط.' });
+    }
+
+    const collectionName = getCollectionForEntityType(entityType);
+    const docData = await getFirestoreDocServer<Record<string, any>>(collectionName, entityId, { bearerToken: auth.token });
+    if (!docData) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', error: 'لم يتم العثور على السجل المطلوب للترجمة.' });
+    }
+
+    const result = await translateEntityRecord({
+      entityType,
+      entityId,
+      record: { ...docData, id: entityId },
+      forceRetranslate,
+      forceOverwriteManual,
+      userBearerToken: auth.token,
+      persist: true
+    });
+
+    return res.status(result.deferred ? 429 : 200).json({
+      success: result.status !== 'failed',
+      ...result
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/admin/translate/batch/start', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+
+  const rate = checkEmailRateLimit(`translate-batch-start:${auth.staff.uid}`, 10, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, code: 'RATE_LIMITED', error: 'طلبات متكررة، يرجى الانتظار دقيقة.' });
+  }
+
+  try {
+    const rawTypes = Array.isArray(req.body?.entityTypes)
+      ? req.body.entityTypes.map(String).filter((t: string) => VALID_TRANSLATION_TYPES.has(t as TranslationEntityType))
+      : undefined;
+    const job = await getOrInitializeBatchJob({
+      includeEntityTypes: rawTypes?.length ? (rawTypes as TranslationEntityType[]) : undefined,
+      forceOverwriteManual: Boolean(req.body?.forceOverwriteManual),
+      reset: Boolean(req.body?.reset),
+      startedByUid: auth.staff.uid,
+      startedByEmail: auth.staff.email,
+      userBearerToken: auth.token
+    });
+    return res.status(200).json({ success: true, job });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/admin/translate/batch/run', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+
+  const rate = checkEmailRateLimit(`translate-batch-run:${auth.staff.uid}`, 12, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, code: 'RATE_LIMITED', error: 'يرجى التمهل بين الدفعات للحفاظ على الحصة المجانية.' });
+  }
+
+  try {
+    const maxItems = Math.max(1, Math.min(8, Number(req.body?.maxItems || 4)));
+    const result = await runBatchTranslationStep({
+      maxItems,
+      forceOverwriteManual: Boolean(req.body?.forceOverwriteManual),
+      userBearerToken: auth.token
+    });
+    const quota = await getTranslationQuotaStatus(auth.token);
+    return res.status(200).json({ success: true, ...result, quota });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+app.post('/api/admin/translate/batch/pause', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+  try {
+    const job = await pauseBatchTranslationJob(auth.token);
+    return res.status(200).json({ success: true, job });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: redactSensitiveError(error?.message) });
+  }
+});
+
+// Dynamic Bilingual Sitemap (/sitemap.xml) preserving existing Arabic URLs + adding /ar, /en, products & packages
+app.get('/sitemap.xml', async (req, res) => {
+  try {
+    const origin = resolvePublicStoreBaseUrl(undefined, process.env.APP_URL || extractSafeRequestOrigin(req));
+    const staticRoutes = [
+      { path: '', changefreq: 'daily', priority: '1.0' },
+      { path: '?tab=products', changefreq: 'daily', priority: '0.9' },
+      { path: '?tab=packages', changefreq: 'daily', priority: '0.9' },
+      { path: '?tab=about', changefreq: 'monthly', priority: '0.7' },
+      { path: '?tab=contact', changefreq: 'monthly', priority: '0.7' },
+      { path: '?tab=faq', changefreq: 'monthly', priority: '0.8' },
+      { path: '?tab=privacy', changefreq: 'yearly', priority: '0.6' },
+      { path: '?tab=terms', changefreq: 'yearly', priority: '0.6' },
+      { path: '?tab=delivery-policy', changefreq: 'monthly', priority: '0.7' },
+      { path: '?tab=tracking', changefreq: 'weekly', priority: '0.6' }
+    ];
+
+    const xmlEscape = (s: string) =>
+      String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const urlBlocks: string[] = [];
+    const pushPair = (arUrl: string, enUrl: string, changefreq: string, priority: string) => {
+      urlBlocks.push(
+        `<url><loc>${xmlEscape(arUrl)}</loc><xhtml:link rel="alternate" hreflang="ar" href="${xmlEscape(arUrl)}"/><xhtml:link rel="alternate" hreflang="en" href="${xmlEscape(enUrl)}"/><xhtml:link rel="alternate" hreflang="x-default" href="${xmlEscape(arUrl)}"/><changefreq>${changefreq}</changefreq><priority>${priority}</priority></url>`
+      );
+      urlBlocks.push(
+        `<url><loc>${xmlEscape(enUrl)}</loc><xhtml:link rel="alternate" hreflang="ar" href="${xmlEscape(arUrl)}"/><xhtml:link rel="alternate" hreflang="en" href="${xmlEscape(enUrl)}"/><xhtml:link rel="alternate" hreflang="x-default" href="${xmlEscape(arUrl)}"/><changefreq>${changefreq}</changefreq><priority>${priority}</priority></url>`
+      );
+    };
+
+    for (const r of staticRoutes) {
+      const arUrl = r.path ? `${origin}/${r.path}` : `${origin}/`;
+      const enUrl = r.path ? `${origin}/en${r.path}` : `${origin}/en`;
+      pushPair(arUrl, enUrl, r.changefreq, r.priority);
+    }
+
+    try {
+      const [products, packages] = await Promise.all([
+        listFirestoreCollectionServer<Record<string, any>>('products').catch(() => []),
+        listFirestoreCollectionServer<Record<string, any>>('packages').catch(() => [])
+      ]);
+      for (const p of products) {
+        if (p?.id && p.isActive !== false) {
+          const id = encodeURIComponent(String(p.id));
+          pushPair(`${origin}/product/${id}`, `${origin}/en/product/${id}`, 'weekly', '0.8');
+        }
+      }
+      for (const pkg of packages) {
+        if (pkg?.id && pkg.isActive === true) {
+          const id = encodeURIComponent(String(pkg.id));
+          pushPair(`${origin}/package/${id}`, `${origin}/en/package/${id}`, 'weekly', '0.8');
+        }
+      }
+    } catch {
+      // Serve static bilingual routes even if DB list is unavailable
+    }
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urlBlocks.join('\n')}\n</urlset>`;
+    return res.status(200).set({ 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }).end(xml);
+  } catch {
+    return res.status(500).end();
   }
 });
 
@@ -3458,14 +4942,13 @@ app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: 
 });
 
 function extractSafeRequestOrigin(req: express.Request): string | null {
-  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
-  const proto = protoHeader === 'https' || protoHeader === 'http' ? protoHeader : req.protocol || 'https';
-  const hostHeader =
-    (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
-    req.get('host') ||
-    '';
-  if (!hostHeader || !/^[a-zA-Z0-9.:-]+$/.test(hostHeader)) return null;
-  return `${proto}://${hostHeader}`;
+  return resolveSafeOriginFromHeaders({
+    configuredAppUrl: process.env.APP_URL,
+    forwardedProto: req.headers['x-forwarded-proto'] as string | undefined,
+    forwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+    hostHeader: req.get('host'),
+    fallbackProtocol: req.protocol
+  });
 }
 
 function shouldRenderItemOpenGraph(req: express.Request) {
@@ -3496,7 +4979,7 @@ async function startServer() {
       appType: 'spa'
     });
 
-    // Inject dynamic Open Graph meta tags for /product/:id, /package/:id, ?product=, ?package=
+    // Inject dynamic Open Graph meta tags for /product/:id, /package/:id, /en/product/:id, /en/package/:id, ?product=, ?package=
     app.use(async (req, res, next) => {
       const match = shouldRenderItemOpenGraph(req);
       if (!match) return next();
@@ -3504,10 +4987,13 @@ async function startServer() {
       try {
         const templatePath = path.resolve(__dirname, 'index.html');
         let template = fs.readFileSync(templatePath, 'utf-8');
+        const pathLang = extractLanguageFromPath(req.path || '/').lang;
+        const lang: 'ar' | 'en' = pathLang === 'en' ? 'en' : 'ar';
         const meta = await resolveItemOpenGraphMeta({
           db: getServerFirestore(),
           match,
-          requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+          requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+          language: lang
         });
         template = injectOpenGraphIntoHtml(template, meta);
         const transformed = await vite.transformIndexHtml(req.originalUrl, template);
@@ -3528,15 +5014,37 @@ async function startServer() {
       if (match) {
         try {
           const template = fs.readFileSync(distIndexPath, 'utf-8');
+          const pathLang = extractLanguageFromPath(req.path || '/').lang;
+          const lang: 'ar' | 'en' = pathLang === 'en' ? 'en' : 'ar';
           const meta = await resolveItemOpenGraphMeta({
             db: getServerFirestore(),
             match,
-            requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req)
+            requestOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
+            language: lang
           });
           const htmlWithOg = injectOpenGraphIntoHtml(template, meta);
           return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithOg);
         } catch (err) {
           console.warn('Prod OpenGraph SSR fallback:', err);
+        }
+      }
+      const pathLang = extractLanguageFromPath(req.path || '/').lang;
+      if (pathLang === 'en') {
+        try {
+          const template = fs.readFileSync(distIndexPath, 'utf-8');
+          const origin = resolvePublicStoreBaseUrl(undefined, process.env.APP_URL || extractSafeRequestOrigin(req));
+          const enHtml = injectOpenGraphIntoHtml(template, {
+            title: 'Flora Faten | Luxury Satin Roses & Gifts in Makkah',
+            description: 'Handcrafted satin rose bouquets and luxury gifts in Makkah Al-Mukarramah. Scheduled delivery within Makkah only.',
+            url: `${origin}/en`,
+            ogType: 'website',
+            language: 'en',
+            arUrl: `${origin}/ar`,
+            enUrl: `${origin}/en`
+          });
+          return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(enHtml);
+        } catch {
+          // Fallback to static index.html
         }
       }
       return res.sendFile(distIndexPath);

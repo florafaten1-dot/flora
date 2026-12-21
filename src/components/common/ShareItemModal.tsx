@@ -51,9 +51,9 @@ export const ShareItemModal: React.FC<ShareItemModalProps> = ({ item, onClose })
   const permanentUrl = React.useMemo(() => {
     if (!item) return '';
     return item.type === 'package'
-      ? getPermanentPackageUrl(item.id, settings.publicSiteUrl)
-      : getPermanentProductUrl(item.id, settings.publicSiteUrl);
-  }, [item, settings.publicSiteUrl]);
+      ? getPermanentPackageUrl(item.id, settings.publicSiteUrl, undefined, language)
+      : getPermanentProductUrl(item.id, settings.publicSiteUrl, undefined, language);
+  }, [item, settings.publicSiteUrl, language]);
 
   const sharePayload = React.useMemo(() => {
     if (!item) return null;
@@ -86,7 +86,7 @@ export const ShareItemModal: React.FC<ShareItemModalProps> = ({ item, onClose })
         type: item.type,
         itemName: item.name,
         url: permanentUrl,
-        storeName: settings.storeName,
+        storeName: language === 'en' && settings.storeNameEn ? settings.storeNameEn : settings.storeName,
         logoUrl: settings.logoUrl
       })
     ])
@@ -102,7 +102,7 @@ export const ShareItemModal: React.FC<ShareItemModalProps> = ({ item, onClose })
     return () => {
       cancelled = true;
     };
-  }, [item, showQrPanel, permanentUrl, settings.storeName, settings.logoUrl]);
+  }, [item, showQrPanel, permanentUrl, settings.storeName, settings.storeNameEn, settings.logoUrl, language]);
 
   if (!item || !sharePayload || typeof document === 'undefined') return null;
 

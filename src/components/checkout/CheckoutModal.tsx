@@ -1,29 +1,25 @@
 import React, { useState } from 'react';
 import confetti from 'canvas-confetti';
-import { 
-  X, 
-  Check, 
-  CreditCard, 
-  Truck, 
-  MapPin, 
-  Calendar, 
-  Clock, 
-  Gift, 
-  ShieldCheck, 
-  ArrowRight, 
-  ArrowLeft, 
-  Sparkles, 
-  Printer, 
+import {
+  X,
+  Check,
+  Truck,
+  Clock,
+  Gift,
+  ShieldCheck,
+  ArrowRight,
+  ArrowLeft,
+  Sparkles,
+  Printer,
   Phone,
-  Mail,
   Eye,
   AlertCircle
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
-import { PaymentMethod, Order } from '../../types';
-import { BrandLogo } from '../common/BrandLogo';
-import { OrderEmailPreviewModal } from './OrderEmailPreviewModal';
+import { AppLanguage, PaymentMethod, Order } from '../../types';
 import { roundCurrency } from '../../lib/discountUtils';
+import { getMakkahDeliveryRange, validateAndFormatSaudiPhone } from '../../lib/dateUtils';
+import { formatCurrencyLabel, getLocalizedPackageName, getLocalizedProductName } from '../../lib/i18nHelpers';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -31,21 +27,56 @@ interface CheckoutModalProps {
   onOrderCompleted: (order: Order) => void;
 }
 
+const MAKKAH_ZONE_LABELS_EN: Record<string, string> = {
+  'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)': 'Makkah Al-Mukarramah - Al-Hamra (Main Hub)',
+  'مكة المكرمة - حي الحمراء وأم الجود': 'Makkah Al-Mukarramah - Al-Hamra & Umm Al-Joud',
+  'مكة المكرمة - الرصيفة والزهراء': 'Makkah Al-Mukarramah - Al-Rusaifah & Al-Zahra',
+  'مكة المكرمة - العوالي والنسيم': 'Makkah Al-Mukarramah - Al-Awali & Al-Naseem',
+  'مكة المكرمة - العزيزية والجامعة': 'Makkah Al-Mukarramah - Al-Aziziyah & Al-Jamiah',
+  'مكة المكرمة - الشوقية والكعكية': 'Makkah Al-Mukarramah - Al-Shawqiyah & Al-Kakiyah',
+  'مكة المكرمة - بطحاء قريش والهجرة': 'Makkah Al-Mukarramah - Batha Quraish & Al-Hijrah',
+  'مكة المكرمة - الشرائع والخضراء': 'Makkah Al-Mukarramah - Al-Sharaye & Al-Khadra',
+  'مكة المكرمة - النوارية والعمرة': 'Makkah Al-Mukarramah - Al-Nawariyah & Al-Umrah',
+  'مكة المكرمة - الزاهر والعتيبية': 'Makkah Al-Mukarramah - Al-Zahir & Al-Otaibiyah',
+  'مكة المكرمة - التنعيم والشهداء': 'Makkah Al-Mukarramah - Al-Taneem & Al-Shuhada',
+  'مكة المكرمة - المنطقة المركزية والحرم': 'Makkah Al-Mukarramah - Central Area & Al-Haram'
+};
+
+const TIME_SLOTS = [
+  { value: 'صباحي (9:00 ص - 1:00 م)', labelEn: 'Morning (9:00 AM - 1:00 PM)' },
+  { value: 'مسائي (4:00 م - 8:00 م)', labelEn: 'Evening (4:00 PM - 8:00 PM)' },
+  { value: 'ليلي (8:00 م - 11:30 م)', labelEn: 'Night (8:00 PM - 11:30 PM)' }
+];
+
+function getZoneDisplayName(canonicalName: string, language: AppLanguage): string {
+  if (language !== 'en') return canonicalName;
+  if (MAKKAH_ZONE_LABELS_EN[canonicalName]) return MAKKAH_ZONE_LABELS_EN[canonicalName];
+  return canonicalName.replace(/مكة المكرمة/g, 'Makkah Al-Mukarramah').replace(/مكة/g, 'Makkah');
+}
+
+function getTimeSlotDisplay(canonicalValue: string, language: AppLanguage): string {
+  if (language !== 'en') return canonicalValue;
+  return TIME_SLOTS.find((s) => s.value === canonicalValue)?.labelEn || canonicalValue;
+}
+
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
   onOrderCompleted
 }) => {
-  const { 
-    cart, 
-    cartSubtotal, 
-    settings, 
-    appliedCoupon, 
-    currentUser, 
+  const {
+    cart,
+    cartSubtotal,
+    settings,
+    appliedCoupon,
+    currentUser,
     visibleProducts,
     visiblePackages,
-    createOrder 
+    createOrder,
+    language
   } = useStore();
+  const isEn = language === 'en';
+  const currency = (val: number) => formatCurrencyLabel(val, language);
 
   if (!isOpen) return null;
 
@@ -66,9 +97,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
   const [surpriseRecipient, setSurpriseRecipient] = useState(false);
-  const checkoutSessionIdRef = React.useRef<string>(`order_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`);
+  const checkoutSessionIdRef = React.useRef<string>(
+    `order_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`
+  );
 
-  // Address in Makkah
+  // Address in Makkah (Canonical Arabic values satisfy firestore.rules `matches('.*مكة.*')`)
   const makkahFallbackCities = [
     { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 15, active: true },
     { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 15, active: true },
@@ -84,24 +117,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     { name: 'مكة المكرمة - المنطقة المركزية والحرم', fee: 25, active: true }
   ];
 
-  const activeCities = (settings.cities && settings.cities.length > 0)
-    ? settings.cities.filter(c => c.active && c.name.includes('مكة'))
-    : makkahFallbackCities;
+  const activeCities =
+    settings.cities && settings.cities.length > 0
+      ? settings.cities.filter((c) => c.active && c.name.includes('مكة'))
+      : makkahFallbackCities;
 
-  const defaultCityChoice = activeCities.find(c => c.name.includes('الحمراء'))?.name || activeCities[0]?.name || 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)';
+  const defaultCityChoice =
+    activeCities.find((c) => c.name.includes('الحمراء'))?.name ||
+    activeCities[0]?.name ||
+    'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)';
   const [deliveryCity, setDeliveryCity] = useState(defaultCityChoice);
   const [deliveryDistrict, setDeliveryDistrict] = useState('حي الحمراء');
   const [deliveryAddress, setDeliveryAddress] = useState('');
-  
-  // Date & Time (Delivery & Receipt within 2 to 5 days)
-  const getDateOffset = (days: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return d.toISOString().split('T')[0];
-  };
 
-  const minDeliveryDate = getDateOffset(2); // 2 days from now
-  const maxDeliveryDate = getDateOffset(5); // 5 days from now
+  // Date & Time (Delivery & Receipt within 2 to 5 days in Makkah timezone Asia/Riyadh)
+  const makkahRange = React.useMemo(() => getMakkahDeliveryRange(), []);
+  const minDeliveryDate = makkahRange.minDateStr;
+  const maxDeliveryDate = makkahRange.maxDateStr;
+  const allowedDeliveryDates = makkahRange.allowedDates;
 
   const [deliveryDate, setDeliveryDate] = useState(minDeliveryDate);
   const [deliveryTimeSlot, setDeliveryTimeSlot] = useState('مسائي (4:00 م - 8:00 م)');
@@ -111,10 +144,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [giftSenderName, setGiftSenderName] = useState('');
 
   // Payment: Cash on Delivery ONLY
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
+  const [paymentMethod] = useState<PaymentMethod>('cod');
 
   // Calculations
-  const selectedCityObj = activeCities.find(c => c.name === deliveryCity);
+  const selectedCityObj = activeCities.find((c) => c.name === deliveryCity);
   const rawDeliveryFee = selectedCityObj?.fee ?? settings.deliveryFeeDefault ?? 20;
 
   let discountAmount = 0;
@@ -131,7 +164,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
 
   // Saudi 15% VAT included in gross price: extracted as Gross * 15 / 115
-  const tax = Math.round((netProductsAmount * 15 / 115) * 100) / 100;
+  const tax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
   const total = netProductsAmount + deliveryFee;
   const checkoutProductSavings = roundCurrency(
     cart.reduce((sum, item) => {
@@ -147,23 +180,45 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setErrorMessage(null);
     if (step === 1) {
       if (!customerName.trim() || !customerPhone.trim()) {
-        setErrorMessage('يرجى إدخال اسمك ورقم الجوال للمتابعة');
+        setErrorMessage(
+          isEn
+            ? 'Please enter your name and mobile number to continue.'
+            : 'يرجى إدخال اسمك ورقم الجوال للمتابعة'
+        );
         return;
       }
+      const phoneCheck = validateAndFormatSaudiPhone(customerPhone);
+      if (!phoneCheck.isValid) {
+        setErrorMessage(
+          isEn
+            ? 'Please enter a valid Saudi mobile number starting with 05.'
+            : phoneCheck.error || 'يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05'
+        );
+        return;
+      }
+      setCustomerPhone(phoneCheck.formatted);
       setStep(2);
     } else if (step === 2) {
       if (!deliveryDistrict.trim() || !deliveryAddress.trim()) {
-        setErrorMessage('يرجى إدخال الحي والعنوان التفصيلي للتوصيل داخل مكة المكرمة');
+        setErrorMessage(
+          isEn
+            ? 'Please enter your district and detailed address inside Makkah Al-Mukarramah.'
+            : 'يرجى إدخال الحي والعنوان التفصيلي للتوصيل داخل مكة المكرمة'
+        );
         return;
       }
       const forbiddenCities = [
         'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
         'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
-        'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
+        'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
       ];
       const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
-      if (forbiddenCities.some(c => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
-        setErrorMessage('عذراً، خدمة التوصيل متاحة حصرياً لجميع أحياء مكة المكرمة دون استثناء. لا نقبل طلبات خارج مكة.');
+      if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
+        setErrorMessage(
+          isEn
+            ? 'Sorry, delivery is available exclusively within Makkah Al-Mukarramah districts.'
+            : 'عذراً، خدمة التوصيل متاحة حصرياً لجميع أحياء مكة المكرمة دون استثناء. لا نقبل طلبات خارج مكة.'
+        );
         return;
       }
       setStep(3);
@@ -171,73 +226,89 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const handleSubmitOrder = async () => {
-    if (isSubmitting) return; // Prevent duplicate order creation on double-click
+    if (isSubmitting) return;
     setErrorMessage(null);
 
     if (cart.length === 0) {
-      setErrorMessage('سلة المشتريات فارغة حالياً.');
+      setErrorMessage(isEn ? 'Your shopping cart is currently empty.' : 'سلة المشتريات فارغة حالياً.');
       return;
     }
 
-    // Verify live active status & stock before dispatching order
     for (const item of cart) {
       if (item.itemType === 'package') {
         const pkgId = item.giftPackage?.id || item.product.id;
-        const livePkg = visiblePackages.find(p => p.id === pkgId);
+        const livePkg = visiblePackages.find((p) => p.id === pkgId);
         if (!livePkg || !livePkg.isActive) {
-          setErrorMessage(`عذراً، الباقة "${item.product.name}" لم تعد متاحة حالياً في المتجر.`);
+          setErrorMessage(
+            isEn
+              ? `Sorry, the package "${getLocalizedPackageName(item.giftPackage || item.product, language)}" is no longer available.`
+              : `عذراً، الباقة "${item.product.name}" لم تعد متاحة حالياً في المتجر.`
+          );
           return;
         }
       } else {
-        const liveProd = visibleProducts.find(p => p.id === item.product.id);
+        const liveProd = visibleProducts.find((p) => p.id === item.product.id);
         if (!liveProd || liveProd.isActive === false) {
-          setErrorMessage(`عذراً، المنتج "${item.product.name}" لم يعد متاحاً حالياً في المتجر.`);
+          setErrorMessage(
+            isEn
+              ? `Sorry, "${getLocalizedProductName(item.product, language)}" is no longer available.`
+              : `عذراً، المنتج "${item.product.name}" لم يعد متاحاً حالياً في المتجر.`
+          );
           return;
         }
         if (item.selectedColor) {
           const liveColor = (liveProd.colors || []).find(
-            c => c.id === item.selectedColor?.id && c.isActive !== false
+            (c) => c.id === item.selectedColor?.id && c.isActive !== false
           );
           if (!liveColor || liveColor.stock < item.quantity) {
             setErrorMessage(
-              `عذراً، الكمية المتوفرة من "${liveProd.name} (${item.selectedColor.name})" لا تكفي لإتمام الطلب.`
+              isEn
+                ? `Sorry, the selected color stock for "${getLocalizedProductName(liveProd, language)}" is insufficient.`
+                : `عذراً، الكمية المتوفرة من "${liveProd.name} (${item.selectedColor.name})" لا تكفي لإتمام الطلب.`
             );
             return;
           }
         } else if (liveProd.stock < item.quantity) {
           setErrorMessage(
-            `عذراً، الكمية المطلوبة من "${liveProd.name}" غير متوفرة حالياً (المتاح: ${liveProd.stock}).`
+            isEn
+              ? `Sorry, insufficient stock for "${getLocalizedProductName(liveProd, language)}" (Available: ${liveProd.stock}).`
+              : `عذراً، الكمية المطلوبة من "${liveProd.name}" غير متوفرة حالياً (المتاح: ${liveProd.stock}).`
           );
           return;
         }
       }
     }
 
-    // Validate minimum order amount after discount
     const minAmount = settings.minOrderAmount ?? 20;
     if (netProductsAmount < minAmount) {
-      setErrorMessage(`الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minAmount} ر.س.`);
+      setErrorMessage(
+        isEn
+          ? `Minimum order amount after discount is ${currency(minAmount)}.`
+          : `الحد الأدنى لقيمة المنتجات بعد الخصم هو ${minAmount} ر.س.`
+      );
       return;
     }
 
-    // Verify Makkah delivery zone
     const forbiddenCities = [
       'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
       'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
-      'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
+      'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
     ];
     const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
-    if (forbiddenCities.some(c => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
-      setErrorMessage('عذراً، خدمة التوصيل متاحة حصرياً داخل أحياء مكة المكرمة فقط.');
+    if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
+      setErrorMessage(
+        isEn
+          ? 'Sorry, delivery is available exclusively inside Makkah Al-Mukarramah.'
+          : 'عذراً، خدمة التوصيل متاحة حصرياً داخل أحياء مكة المكرمة فقط.'
+      );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      // Map cart items to order items (preserving unitPrice + originalPrice snapshot)
-      const orderItems = cart.map(item => ({
+      const orderItems = cart.map((item) => ({
         itemType: item.itemType || 'product',
-        productId: item.itemType === 'package' ? (item.giftPackage?.id || item.product.id) : item.product.id,
+        productId: item.itemType === 'package' ? item.giftPackage?.id || item.product.id : item.product.id,
         ...(item.itemType === 'package' ? { packageId: item.giftPackage?.id || item.product.id } : {}),
         name: item.product.name,
         image: item.product.image,
@@ -252,34 +323,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         itemTotal: item.totalPrice
       }));
 
-      const newOrder = await createOrder({
-        userId: currentUser?.uid,
-        customerName,
-        customerPhone,
-        customerEmail,
-        isGift,
-        recipientName: isGift ? recipientName : customerName,
-        recipientPhone: isGift ? recipientPhone : customerPhone,
-        surpriseRecipient,
-        deliveryCity,
-        deliveryDistrict,
-        deliveryAddress,
-        deliveryDate,
-        deliveryTimeSlot,
-        giftCardMessage: giftCardMessage.trim() || undefined,
-        giftSenderName: giftSenderName.trim() || undefined,
-        items: orderItems,
-        subtotal: cartSubtotal,
-        deliveryFee,
-        discountAmount,
-        couponCode: appliedCoupon?.code,
-        tax,
-        total,
-        status: paymentMethod === 'cod' ? 'new' : 'paid',
-        paymentMethod,
-        paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
-        notes: surpriseRecipient ? 'ملاحظة للإدارة والمندوب: مفاجأة - لا تتصل بالمرسل إلا للضرورة' : undefined
-      }, checkoutSessionIdRef.current);
+      // Canonical Arabic deliveryCity is always guaranteed to include "مكة"
+      const canonicalDeliveryCity = deliveryCity.includes('مكة') ? deliveryCity : 'مكة المكرمة';
+
+      const newOrder = await createOrder(
+        {
+          userId: currentUser?.uid,
+          customerName,
+          customerPhone,
+          customerEmail,
+          isGift,
+          recipientName: isGift ? recipientName : customerName,
+          recipientPhone: isGift ? recipientPhone : customerPhone,
+          surpriseRecipient,
+          deliveryCity: canonicalDeliveryCity,
+          deliveryDistrict,
+          deliveryAddress,
+          deliveryDate,
+          deliveryTimeSlot,
+          giftCardMessage: giftCardMessage.trim() || undefined,
+          giftSenderName: giftSenderName.trim() || undefined,
+          items: orderItems,
+          subtotal: cartSubtotal,
+          deliveryFee,
+          discountAmount,
+          couponCode: appliedCoupon?.code,
+          tax,
+          total,
+          status: paymentMethod === 'cod' ? 'new' : 'paid',
+          paymentMethod,
+          paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
+          notes: surpriseRecipient
+            ? 'ملاحظة للإدارة والمندوب: مفاجأة - لا تتصل بالمرسل إلا للضرورة'
+            : undefined
+        },
+        checkoutSessionIdRef.current
+      );
 
       setCompletedOrder(newOrder);
       onOrderCompleted(newOrder);
@@ -294,69 +373,92 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               body: JSON.stringify({
                 marketingOptIn: true,
                 email: customerEmail.trim(),
-                language: 'ar'
+                language
               })
             })
           )
           .catch(() => {});
       }
 
-      // Trigger Confetti
       try {
         confetti({
           particleCount: 80,
           spread: 70,
           origin: { y: 0.6 }
         });
-      } catch (e) {}
-
+      } catch {}
     } catch (error: any) {
       console.error('Order submission failed:', error);
-      setErrorMessage(error?.message || 'حدث خطأ أثناء حفظ الطلب. يرجى المحاولة مرة أخرى.');
+      setErrorMessage(
+        error?.message ||
+          (isEn
+            ? 'An error occurred while saving your order. Please try again.'
+            : 'حدث خطأ أثناء حفظ الطلب. يرجى المحاولة مرة أخرى.')
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const quickDistricts = [
+    { name: 'حي الحمراء', labelEn: 'Al-Hamra', zone: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', badgeAr: '🌸 رئيسي', badgeEn: '🌸 Main' },
+    { name: 'أم الجود', labelEn: 'Umm Al-Joud', zone: 'مكة المكرمة - حي الحمراء وأم الجود' },
+    { name: 'الرصيفة', labelEn: 'Al-Rusaifah', zone: 'مكة المكرمة - الرصيفة والزهراء' },
+    { name: 'الزهراء', labelEn: 'Al-Zahra', zone: 'مكة المكرمة - الرصيفة والزهراء' },
+    { name: 'العوالي', labelEn: 'Al-Awali', zone: 'مكة المكرمة - العوالي والنسيم' },
+    { name: 'الشوقية', labelEn: 'Al-Shawqiyah', zone: 'مكة المكرمة - الشوقية والكعكية' },
+    { name: 'العزيزية', labelEn: 'Al-Aziziyah', zone: 'مكة المكرمة - العزيزية والجامعة' },
+    { name: 'بطحاء قريش', labelEn: 'Batha Quraish', zone: 'مكة المكرمة - بطحاء قريش والهجرة' },
+    { name: 'الشرائع', labelEn: 'Al-Sharaye', zone: 'مكة المكرمة - الشرائع والخضراء' }
+  ];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-xs overflow-y-auto animate-fadeIn">
       <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-[#F8DDE6] overflow-hidden my-4 max-h-[92vh] flex flex-col justify-between">
-        
         {/* Top Header */}
         <div className="p-4 sm:p-5 border-b border-[#F8DDE6] bg-[#FFF9FA] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="text-xl">🌸</span>
             <div>
               <h3 className="text-base font-bold text-[#2D141E]">
-                {completedOrder ? 'تم تأكيد طلبك بنجاح!' : 'إتمام الطلب والتوصيل الفاخر'}
+                {completedOrder
+                  ? isEn
+                    ? 'Order Confirmed Successfully!'
+                    : 'تم تأكيد طلبك بنجاح!'
+                  : isEn
+                  ? 'Checkout & Luxury Delivery'
+                  : 'إتمام الطلب والتوصيل الفاخر'}
               </h3>
-              <p className="text-[11px] text-[#AD647D]">Flora Faten | فلورا فاتن</p>
+              <p className="text-[11px] text-[#AD647D]">
+                {isEn ? 'Flora Faten • Makkah Al-Mukarramah' : 'Flora Faten | فلورا فاتن'}
+              </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-pink-100 text-[#AD647D] transition"
+            aria-label={isEn ? 'Close checkout' : 'إغلاق'}
+            className="p-1.5 rounded-full hover:bg-pink-100 text-[#AD647D] transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Step Progress Bar (if not completed) */}
+        {/* Step Progress Bar */}
         {!completedOrder && (
           <div className="px-3 sm:px-6 py-2.5 sm:py-3 bg-[#FFFDFD] border-b border-[#F8DDE6] flex items-center justify-between text-[11px] sm:text-xs overflow-x-auto no-scrollbar">
             <div className={`flex items-center gap-1 sm:gap-1.5 font-bold shrink-0 ${step >= 1 ? 'text-[#AD647D]' : 'text-gray-400'}`}>
               <span className={`w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-[9px] sm:text-[10px] ${step >= 1 ? 'bg-[#AD647D] text-white' : 'bg-gray-200'}`}>1</span>
-              <span>بياناتك</span>
+              <span>{isEn ? 'Details' : 'بياناتك'}</span>
             </div>
             <div className="w-4 sm:w-8 h-0.5 bg-[#F8DDE6] shrink-0" />
             <div className={`flex items-center gap-1 sm:gap-1.5 font-bold shrink-0 ${step >= 2 ? 'text-[#AD647D]' : 'text-gray-400'}`}>
               <span className={`w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-[9px] sm:text-[10px] ${step >= 2 ? 'bg-[#AD647D] text-white' : 'bg-gray-200'}`}>2</span>
-              <span>التوصيل والإهداء</span>
+              <span>{isEn ? 'Delivery & Gift' : 'التوصيل والإهداء'}</span>
             </div>
             <div className="w-4 sm:w-8 h-0.5 bg-[#F8DDE6] shrink-0" />
             <div className={`flex items-center gap-1 sm:gap-1.5 font-bold shrink-0 ${step >= 3 ? 'text-[#AD647D]' : 'text-gray-400'}`}>
               <span className={`w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-[9px] sm:text-[10px] ${step >= 3 ? 'bg-[#AD647D] text-white' : 'bg-gray-200'}`}>3</span>
-              <span>الدفع</span>
+              <span>{isEn ? 'Confirm & Pay' : 'الدفع'}</span>
             </div>
           </div>
         )}
@@ -364,47 +466,53 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         {/* Modal Body */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1">
           {completedOrder ? (
-            /* Order Success View */
             <div className="text-center py-6 space-y-5 animate-fadeIn">
               <div className="w-20 h-20 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-md">
                 <Check className="w-10 h-10 stroke-[3]" />
               </div>
 
               <div>
-                <span className="text-xs font-bold text-[#C9A46A] tracking-wider uppercase">شكراً لاختيارك فلورا فاتن</span>
+                <span className="text-xs font-bold text-[#C9A46A] tracking-wider uppercase">
+                  {isEn ? 'Thank you for choosing Flora Faten' : 'شكراً لاختيارك فلورا فاتن'}
+                </span>
                 <h3 className="text-2xl font-black text-[#2D141E] font-serif-lux mt-1">
-                  تم استلام طلبك وبدأ فريقنا بالتجهيز! 💐
+                  {isEn
+                    ? 'Your order has been received & our florists are preparing it! 💐'
+                    : 'تم استلام طلبك وبدأ فريقنا بالتجهيز! 💐'}
                 </h3>
                 <div className="inline-block bg-[#FFF0F4] border border-[#F8DDE6] px-4 py-1.5 rounded-full mt-3 text-xs font-bold text-[#AD647D]">
-                  رقم الطلب: <span className="font-mono text-sm">{completedOrder.orderNumber}</span>
+                  {isEn ? 'Order Number: ' : 'رقم الطلب: '}
+                  <span className="font-mono text-sm">{completedOrder.orderNumber}</span>
                 </div>
               </div>
 
               {/* Order Info Card */}
-              <div className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-4 text-xs text-right space-y-2.5 max-w-md mx-auto">
+              <div className={`bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-4 text-xs ${isEn ? 'text-left' : 'text-right'} space-y-2.5 max-w-md mx-auto`}>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
-                  <span className="text-gray-500">اسم العميل:</span>
+                  <span className="text-gray-500">{isEn ? 'Customer:' : 'اسم العميل:'}</span>
                   <span className="font-bold text-[#2D141E]">{completedOrder.customerName}</span>
                 </div>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
-                  <span className="text-gray-500">مدينة التوصيل:</span>
-                  <span className="font-bold text-[#2D141E]">{completedOrder.deliveryCity} - {completedOrder.deliveryDistrict}</span>
+                  <span className="text-gray-500">{isEn ? 'Delivery Zone:' : 'مدينة التوصيل:'}</span>
+                  <span className="font-bold text-[#2D141E]">
+                    {getZoneDisplayName(completedOrder.deliveryCity, language)} - {completedOrder.deliveryDistrict}
+                  </span>
                 </div>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
-                  <span className="text-gray-500">موعد التسليم:</span>
-                  <span className="font-bold text-[#AD647D]">{completedOrder.deliveryDate} ({completedOrder.deliveryTimeSlot})</span>
+                  <span className="text-gray-500">{isEn ? 'Scheduled Date:' : 'موعد التسليم:'}</span>
+                  <span className="font-bold text-[#AD647D]">
+                    {completedOrder.deliveryDate} ({getTimeSlotDisplay(completedOrder.deliveryTimeSlot, language)})
+                  </span>
                 </div>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
-                  <span className="text-gray-500">طريقة الدفع:</span>
+                  <span className="text-gray-500">{isEn ? 'Payment Method:' : 'طريقة الدفع:'}</span>
                   <span className="font-bold text-emerald-700">
-                    {completedOrder.paymentMethod === 'mada' ? 'مدى Mada (مكتمل)' : 
-                     completedOrder.paymentMethod === 'apple_pay' ? 'Apple Pay (مكتمل)' : 
-                     completedOrder.paymentMethod === 'visa' ? 'بطاقة بنكية (مكتمل)' : 'الدفع عند الاستلام'}
+                    {isEn ? 'Cash on Delivery (COD)' : 'الدفع عند الاستلام'}
                   </span>
                 </div>
                 <div className="flex justify-between pt-1 text-sm font-black text-[#AD647D]">
-                  <span>المبلغ الإجمالي:</span>
-                  <span>{completedOrder.total} ر.س</span>
+                  <span>{isEn ? 'Total Amount:' : 'المبلغ الإجمالي:'}</span>
+                  <span>{currency(completedOrder.total)}</span>
                 </div>
               </div>
 
@@ -412,35 +520,34 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div className="flex flex-col sm:flex-row gap-3 justify-center pt-3 max-w-md mx-auto">
                 <button
                   onClick={() => window.print()}
-                  className="py-2.5 px-4 bg-white border border-[#F8DDE6] text-[#AD647D] rounded-xl text-xs font-bold flex items-center justify-center gap-2 hover:bg-[#FFF0F4] transition"
+                  className="py-2.5 px-4 bg-white border border-[#F8DDE6] text-[#AD647D] rounded-xl text-xs font-bold flex items-center justify-center gap-2 hover:bg-[#FFF0F4] transition cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
-                  <span>طباعة إيصال الفاتورة</span>
+                  <span>{isEn ? 'Print Receipt' : 'طباعة إيصال الفاتورة'}</span>
                 </button>
 
                 <a
-                  href={`https://wa.me/${settings.whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`مرحباً فلورا فاتن، أود الاستفسار عن طلبي رقم: ${completedOrder.orderNumber}`)}`}
+                  href={`https://wa.me/${settings.whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                    isEn
+                      ? `Hello Flora Faten, I would like to inquire about my order: ${completedOrder.orderNumber}`
+                      : `مرحباً فلورا فاتن، أود الاستفسار عن طلبي رقم: ${completedOrder.orderNumber}`
+                  )}`}
                   target="_blank"
                   rel="noreferrer"
                   className="py-2.5 px-4 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 hover:bg-emerald-700 transition"
                 >
                   <Phone className="w-4 h-4" />
-                  <span>متابعة الطلب عبر الواتساب</span>
+                  <span>{isEn ? 'Follow Up on WhatsApp' : 'متابعة الطلب عبر الواتساب'}</span>
                 </a>
               </div>
 
               <div>
-                <button
-                  onClick={onClose}
-                  className="text-xs text-gray-500 hover:text-[#AD647D] underline"
-                >
-                  العودة للمتجر ومتابعة التسوق
+                <button onClick={onClose} className="text-xs text-gray-500 hover:text-[#AD647D] underline cursor-pointer">
+                  {isEn ? 'Return to Boutique' : 'العودة للمتجر ومتابعة التسوق'}
                 </button>
               </div>
-
             </div>
           ) : (
-            /* Checkout Steps */
             <div>
               {/* In-UI Error Banner */}
               {errorMessage && (
@@ -453,7 +560,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     type="button"
                     onClick={() => setErrorMessage(null)}
                     className="text-[#A63A50]/70 hover:text-[#A63A50] p-1 cursor-pointer transition"
-                    title="إغلاق التنبيه"
+                    title={isEn ? 'Dismiss alert' : 'إغلاق التنبيه'}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -465,18 +572,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <form onSubmit={handleNextStep} className="space-y-4">
                   <div className="bg-[#FFF0F4] p-3 rounded-xl border border-[#F8DDE6] text-xs text-[#AD647D] flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 shrink-0 text-[#C9A46A]" />
-                    <span>بياناتك محمية وتستخدم فقط للتواصل معك بشأن تحديثات الشحنة.</span>
+                    <span>
+                      {isEn
+                        ? 'Your information is protected and used strictly to coordinate delivery updates.'
+                        : 'بياناتك محمية وتستخدم فقط للتواصل معك بشأن تحديثات الشحنة.'}
+                    </span>
                   </div>
 
                   <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                        الاسم الكريم <span className="text-red-500">*</span>
+                        {isEn ? 'Full Name' : 'الاسم الكريم'} <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
                         required
-                        placeholder="مثال: فاتن المحمد"
+                        placeholder={isEn ? 'e.g., Faten Al-Mohammed' : 'مثال: فاتن المحمد'}
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4] focus:outline-hidden"
@@ -485,7 +596,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                     <div>
                       <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                        رقم الجوال السعودي <span className="text-red-500">*</span>
+                        {isEn ? 'Saudi Mobile Number' : 'رقم الجوال السعودي'} <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="tel"
@@ -494,13 +605,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         dir="ltr"
                         value={customerPhone}
                         onChange={(e) => setCustomerPhone(e.target.value)}
-                        className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs text-right focus:border-[#E7A0B4] focus:outline-hidden"
+                        className={`w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs ${isEn ? 'text-left' : 'text-right'} focus:border-[#E7A0B4] focus:outline-hidden`}
                       />
                     </div>
 
                     <div>
                       <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                        البريد الإلكتروني (اختياري لاستلام الفاتورة الإلكترونية)
+                        {isEn
+                          ? 'Email Address (optional for digital invoice)'
+                          : 'البريد الإلكتروني (اختياري لاستلام الفاتورة الإلكترونية)'}
                       </label>
                       <input
                         type="email"
@@ -516,7 +629,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           onChange={(e) => setMarketingOptIn(e.target.checked)}
                           className="rounded text-[#AD647D]"
                         />
-                        <span>أوافق على استلام العروض والخصومات الموسمية من Flora Faten عبر البريد الإلكتروني (اختياري)</span>
+                        <span>
+                          {isEn
+                            ? 'I agree to receive seasonal offers from Flora Faten by email (optional)'
+                            : 'أوافق على استلام العروض والخصومات الموسمية من Flora Faten عبر البريد الإلكتروني (اختياري)'}
+                        </span>
                       </label>
                     </div>
                   </div>
@@ -524,10 +641,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="pt-4 flex justify-end">
                     <button
                       type="submit"
-                      className="w-full sm:w-auto py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition"
+                      className="w-full sm:w-auto py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
                     >
-                      <span>التالي: تفاصيل التوصيل والإهداء</span>
-                      <ArrowLeft className="w-4 h-4" />
+                      <span>
+                        {isEn ? 'Next: Delivery & Gift Details' : 'التالي: تفاصيل التوصيل والإهداء'}
+                      </span>
+                      {isEn ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
                     </button>
                   </div>
                 </form>
@@ -540,7 +659,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="p-3 bg-[#FFF9FA] rounded-2xl border border-[#F8DDE6] flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#AD647D]">
                       <Gift className="w-4 h-4 text-[#C9A46A]" />
-                      <span>هل هذا الطلب إهداء لشخص آخر؟</span>
+                      <span>{isEn ? 'Is this order a gift for someone else?' : 'هل هذا الطلب إهداء لشخص آخر؟'}</span>
                     </div>
                     <label className="relative inline-flex items-center cursor-pointer">
                       <input
@@ -549,34 +668,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         onChange={(e) => setIsGift(e.target.checked)}
                         className="sr-only peer"
                       />
-                      <div className="w-10 h-6 bg-gray-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#AD647D]"></div>
+                      <div className="w-10 h-6 bg-gray-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#AD647D]" />
                     </label>
                   </div>
 
                   {/* Recipient Details if Gift */}
                   {isGift && (
                     <div className="p-3 bg-[#FFF0F4]/60 rounded-2xl border border-pink-200 space-y-3">
-                      <div className="text-xs font-bold text-[#AD647D]">بيانات المستلم:</div>
+                      <div className="text-xs font-bold text-[#AD647D]">
+                        {isEn ? 'Recipient Details:' : 'بيانات المستلم:'}
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <input
-                            type="text"
-                            placeholder="اسم المستلم"
-                            value={recipientName}
-                            onChange={(e) => setRecipientName(e.target.value)}
-                            className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
-                          />
-                        </div>
-                        <div>
-                          <input
-                            type="tel"
-                            placeholder="رقم جوال المستلم (للتنسيق معه)"
-                            dir="ltr"
-                            value={recipientPhone}
-                            onChange={(e) => setRecipientPhone(e.target.value)}
-                            className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs text-right"
-                          />
-                        </div>
+                        <input
+                          type="text"
+                          placeholder={isEn ? 'Recipient Name' : 'اسم المستلم'}
+                          value={recipientName}
+                          onChange={(e) => setRecipientName(e.target.value)}
+                          className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
+                        />
+                        <input
+                          type="tel"
+                          placeholder={isEn ? 'Recipient Mobile (for coordination)' : 'رقم جوال المستلم (للتنسيق معه)'}
+                          dir="ltr"
+                          value={recipientPhone}
+                          onChange={(e) => setRecipientPhone(e.target.value)}
+                          className={`w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs ${isEn ? 'text-left' : 'text-right'}`}
+                        />
                       </div>
 
                       <label className="flex items-center gap-2 text-xs text-[#5D2B3D] cursor-pointer pt-1">
@@ -586,121 +703,141 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           onChange={(e) => setSurpriseRecipient(e.target.checked)}
                           className="accent-[#AD647D] rounded-xs"
                         />
-                        <span>مفاجأة: لا تخبر المستلم بهوية الراسل أو محتوى الهدية حتى لحظة التسليم 🤫</span>
+                        <span>
+                          {isEn
+                            ? 'Surprise delivery: do not reveal sender identity before arrival 🤫'
+                            : 'مفاجأة: لا تخبر المستلم بهوية الراسل أو محتوى الهدية حتى لحظة التسليم 🤫'}
+                        </span>
                       </label>
                     </div>
                   )}
 
-                    {/* Address Selection */}
-                    <div className="space-y-3">
-                      <div className="p-2.5 bg-[#FFF0F4] border border-[#F8DDE6] rounded-xl text-[11px] text-[#AD647D] font-bold flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5">
-                          <span>🕋</span>
-                          <span>نقطة التجهيز الرئيسية: <strong className="text-[#8C465F]">مكة المكرمة - حي الحمراء</strong></span>
-                        </div>
-                        <span className="text-[10px] bg-white px-2 py-0.5 rounded-full border border-[#F8DDE6] text-[#2D141E]">
-                          توصيل لجميع أحياء مكة
+                  {/* Address Selection */}
+                  <div className="space-y-3">
+                    <div className="p-2.5 bg-[#FFF0F4] border border-[#F8DDE6] rounded-xl text-[11px] text-[#AD647D] font-bold flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span>🕋</span>
+                        <span>
+                          {isEn ? 'Main Preparation Hub: ' : 'نقطة التجهيز الرئيسية: '}
+                          <strong className="text-[#8C465F]">
+                            {isEn ? 'Makkah Al-Mukarramah - Al-Hamra' : 'مكة المكرمة - حي الحمراء'}
+                          </strong>
                         </span>
                       </div>
+                      <span className="text-[10px] bg-white px-2 py-0.5 rounded-full border border-[#F8DDE6] text-[#2D141E]">
+                        {isEn ? 'Makkah districts only' : 'توصيل لجميع أحياء مكة'}
+                      </span>
+                    </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-[#4A2030] mb-1">المنطقة في مكة المكرمة</label>
-                          <select
-                            value={deliveryCity}
-                            onChange={(e) => setDeliveryCity(e.target.value)}
-                            className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
-                          >
-                            {activeCities.map(city => (
-                              <option key={city.name} value={city.name}>
-                                {city.name} ({city.fee} ر.س)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                            الحي بمكة المكرمة <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="مثال: حي الحمراء، أم الجود، الرصيفة، العوالي، الشوقية..."
-                            value={deliveryDistrict}
-                            onChange={(e) => setDeliveryDistrict(e.target.value)}
-                            className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
-                          />
-                        </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-[#4A2030] mb-1">
+                          {isEn ? 'Zone in Makkah Al-Mukarramah' : 'المنطقة في مكة المكرمة'}
+                        </label>
+                        <select
+                          value={deliveryCity}
+                          onChange={(e) => setDeliveryCity(e.target.value)}
+                          className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
+                        >
+                          {activeCities.map((city) => (
+                            <option key={city.name} value={city.name}>
+                              {getZoneDisplayName(city.name, language)} ({currency(city.fee)})
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
-                      {/* Quick District Badges */}
-                      <div className="space-y-1.5 pt-0.5">
-                        <span className="text-[10px] text-gray-500 font-medium">اختيار سريع للحي:</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {[
-                            { name: 'حي الحمراء', zone: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', badge: '🌸 رئيسي' },
-                            { name: 'أم الجود', zone: 'مكة المكرمة - حي الحمراء وأم الجود' },
-                            { name: 'الرصيفة', zone: 'مكة المكرمة - الرصيفة والزهراء' },
-                            { name: 'الزهراء', zone: 'مكة المكرمة - الرصيفة والزهراء' },
-                            { name: 'العوالي', zone: 'مكة المكرمة - العوالي والنسيم' },
-                            { name: 'الشوقية', zone: 'مكة المكرمة - الشوقية والكعكية' },
-                            { name: 'العزيزية', zone: 'مكة المكرمة - العزيزية والجامعة' },
-                            { name: 'بطحاء قريش', zone: 'مكة المكرمة - بطحاء قريش والهجرة' },
-                            { name: 'الشرائع', zone: 'مكة المكرمة - الشرائع والخضراء' }
-                          ].map((item) => {
-                            const isSelected = deliveryDistrict.includes(item.name);
-                            return (
-                              <button
-                                key={item.name}
-                                type="button"
-                                onClick={() => {
-                                  setDeliveryDistrict(item.name);
-                                  const matchingCity = activeCities.find(c => c.name.includes(item.name) || (item.zone && c.name === item.zone));
-                                  if (matchingCity) {
-                                    setDeliveryCity(matchingCity.name);
-                                  }
-                                }}
-                                className={`text-[10px] px-2.5 py-1 rounded-full border transition flex items-center gap-1 ${
-                                  isSelected
-                                    ? 'bg-[#AD647D] text-white border-[#AD647D] font-bold shadow-xs'
-                                    : 'bg-[#FFF9FA] hover:bg-[#F8DDE6]/50 text-[#4A2030] border-[#F8DDE6]'
-                                }`}
-                              >
-                                <span>{item.name}</span>
-                                {item.badge && (
-                                  <span className={`text-[9px] px-1 rounded-sm ${isSelected ? 'bg-white/20 text-white' : 'bg-pink-100 text-[#AD647D]'}`}>
-                                    {item.badge}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
+                      <div>
+                        <label className="block text-xs font-bold text-[#4A2030] mb-1">
+                          {isEn ? 'District in Makkah' : 'الحي بمكة المكرمة'} <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder={
+                            isEn
+                              ? 'e.g., Al-Hamra, Al-Awali, Al-Shawqiyah...'
+                              : 'مثال: حي الحمراء، أم الجود، الرصيفة، العوالي، الشوقية...'
+                          }
+                          value={deliveryDistrict}
+                          onChange={(e) => setDeliveryDistrict(e.target.value)}
+                          className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
+                        />
                       </div>
+                    </div>
+
+                    {/* Quick District Badges */}
+                    <div className="space-y-1.5 pt-0.5">
+                      <span className="text-[10px] text-gray-500 font-medium">
+                        {isEn ? 'Quick district select:' : 'اختيار سريع للحي:'}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {quickDistricts.map((item) => {
+                          const isSelected = deliveryDistrict.includes(item.name);
+                          return (
+                            <button
+                              key={item.name}
+                              type="button"
+                              onClick={() => {
+                                setDeliveryDistrict(item.name);
+                                const matchingCity = activeCities.find(
+                                  (c) => c.name.includes(item.name) || (item.zone && c.name === item.zone)
+                                );
+                                if (matchingCity) {
+                                  setDeliveryCity(matchingCity.name);
+                                }
+                              }}
+                              className={`text-[10px] px-2.5 py-1 rounded-full border transition flex items-center gap-1 cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#AD647D] text-white border-[#AD647D] font-bold shadow-xs'
+                                  : 'bg-[#FFF9FA] hover:bg-[#F8DDE6]/50 text-[#4A2030] border-[#F8DDE6]'
+                              }`}
+                            >
+                              <span>{isEn ? item.labelEn : item.name}</span>
+                              {item.badgeAr && (
+                                <span className={`text-[9px] px-1 rounded-sm ${isSelected ? 'bg-white/20 text-white' : 'bg-pink-100 text-[#AD647D]'}`}>
+                                  {isEn ? item.badgeEn : item.badgeAr}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
                     <div>
                       <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                        العنوان التفصيلي أو رقم المبنى <span className="text-red-500">*</span>
+                        {isEn ? 'Detailed Address / Building Number' : 'العنوان التفصيلي أو رقم المبنى'}{' '}
+                        <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
                         required
-                        placeholder="الشارع، رقم العمارة أو الفيلا، أو رابط الموقع"
+                        placeholder={
+                          isEn
+                            ? 'Street name, building or villa number, or maps link'
+                            : 'الشارع، رقم العمارة أو الفيلا، أو رابط الموقع'
+                        }
                         value={deliveryAddress}
                         onChange={(e) => setDeliveryAddress(e.target.value)}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
                       />
                     </div>
 
-                    {/* Date & Time Slot (2 to 5 days delivery) */}
+                    {/* Date & Time Slot (2 to 5 business days delivery) */}
                     <div className="space-y-2.5">
                       <div className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-center gap-2">
                         <Clock className="w-4 h-4 text-amber-600 shrink-0" />
                         <div>
-                          <strong className="block">موعد التوصيل والاستلام المعتمد: خلال 2 إلى 5 أيام</strong>
+                          <strong className="block">
+                            {isEn
+                              ? 'Scheduled Delivery Window: 2 to 5 business days (no same-day delivery)'
+                              : 'موعد التوصيل والاستلام المعتمد: خلال 2 إلى 5 أيام'}
+                          </strong>
                           <span className="text-[10px] text-amber-800">
-                            يتم تجهيز وقطف الزهور بدقة وحفظها بأعلى معايير النضارة قبل التسليم مباشرة بمكة المكرمة.
+                            {isEn
+                              ? 'Each bouquet is carefully handcrafted to perfection before delivery inside Makkah Al-Mukarramah.'
+                              : 'يتم تجهيز وقطف الزهور بدقة وحفظها بأعلى معايير النضارة قبل التسليم مباشرة بمكة المكرمة.'}
                           </span>
                         </div>
                       </div>
@@ -708,7 +845,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                            تاريخ التوصيل والاستلام (من يومين إلى 5 أيام) <span className="text-red-500">*</span>
+                            {isEn ? 'Scheduled Delivery Date (2–5 days)' : 'تاريخ التوصيل والاستلام (من يومين إلى 5 أيام)'}{' '}
+                            <span className="text-red-500">*</span>
                           </label>
                           <input
                             type="date"
@@ -722,47 +860,50 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                         <div>
                           <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                            فترة الاستلام والتسليم
+                            {isEn ? 'Preferred Time Slot' : 'فترة الاستلام والتسليم'}
                           </label>
                           <select
                             value={deliveryTimeSlot}
                             onChange={(e) => setDeliveryTimeSlot(e.target.value)}
                             className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
                           >
-                            <option value="صباحي (9:00 ص - 1:00 م)">صباحي (9:00 ص - 1:00 م)</option>
-                            <option value="مسائي (4:00 م - 8:00 م)">مسائي (4:00 م - 8:00 م)</option>
-                            <option value="ليلي (8:00 م - 11:30 م)">ليلي (8:00 م - 11:30 م)</option>
+                            {TIME_SLOTS.map((slot) => (
+                              <option key={slot.value} value={slot.value}>
+                                {isEn ? slot.labelEn : slot.value}
+                              </option>
+                            ))}
                           </select>
                         </div>
                       </div>
 
                       {/* Quick Date Select Chips */}
                       <div className="space-y-1">
-                        <span className="text-[10px] text-gray-500">اختر موعد الاستلام السريع:</span>
+                        <span className="text-[10px] text-gray-500">
+                          {isEn ? 'Quick delivery date:' : 'اختر موعد الاستلام السريع:'}
+                        </span>
                         <div className="flex flex-wrap gap-1.5">
-                          {[
-                            { days: 2, label: 'خلال يومين (بعد غد)', badge: '🌸 الأقرب' },
-                            { days: 3, label: 'خلال 3 أيام' },
-                            { days: 4, label: 'خلال 4 أيام' },
-                            { days: 5, label: 'خلال 5 أيام' }
-                          ].map((item) => {
-                            const targetDate = getDateOffset(item.days);
-                            const isSelected = deliveryDate === targetDate;
+                          {allowedDeliveryDates.map((item) => {
+                            const isSelected = deliveryDate === item.dateStr;
+                            const dayLabel = isEn
+                              ? `In ${item.offsetDays} days (${item.dateStr.slice(5)})`
+                              : item.offsetDays === 2
+                              ? `خلال يومين (بعد غد) (${item.dayName})`
+                              : `خلال ${item.offsetDays} أيام (${item.dayName})`;
                             return (
                               <button
-                                key={item.days}
+                                key={item.offsetDays}
                                 type="button"
-                                onClick={() => setDeliveryDate(targetDate)}
-                                className={`text-[10px] px-2.5 py-1 rounded-full border transition flex items-center gap-1 ${
+                                onClick={() => setDeliveryDate(item.dateStr)}
+                                className={`text-[10px] px-2.5 py-1 rounded-full border transition flex items-center gap-1 cursor-pointer ${
                                   isSelected
                                     ? 'bg-[#AD647D] text-white border-[#AD647D] font-bold shadow-xs'
                                     : 'bg-[#FFF9FA] hover:bg-[#F8DDE6]/50 text-[#4A2030] border-[#F8DDE6]'
                                 }`}
                               >
-                                <span>{item.label}</span>
-                                {item.badge && (
+                                <span>{dayLabel}</span>
+                                {item.offsetDays === 2 && (
                                   <span className={`text-[9px] px-1 rounded-sm ${isSelected ? 'bg-white/20 text-white' : 'bg-pink-100 text-[#AD647D]'}`}>
-                                    {item.badge}
+                                    {isEn ? '🌸 Earliest' : '🌸 الأقرب'}
                                   </span>
                                 )}
                               </button>
@@ -775,11 +916,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     {/* Overall Gift Message */}
                     <div>
                       <label className="block text-xs font-bold text-[#4A2030] mb-1">
-                        رسالة كرت الإهداء العامة (اختياري)
+                        {isEn ? 'Gift Card Message (optional)' : 'رسالة كرت الإهداء العامة (اختياري)'}
                       </label>
                       <textarea
                         rows={2}
-                        placeholder="اكتب العبارة التي تود طباعتها على كرت الإهداء الملكي..."
+                        placeholder={
+                          isEn
+                            ? 'Write the message to print on your luxury gift card...'
+                            : 'اكتب العبارة التي تود طباعتها على كرت الإهداء الملكي...'
+                        }
                         value={giftCardMessage}
                         onChange={(e) => setGiftCardMessage(e.target.value)}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4] resize-none"
@@ -791,18 +936,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStep(1)}
-                      className="py-2 px-4 border border-[#F8DDE6] text-[#AD647D] text-xs font-bold rounded-xl flex items-center gap-1"
+                      className="py-2 px-4 border border-[#F8DDE6] text-[#AD647D] text-xs font-bold rounded-xl flex items-center gap-1 cursor-pointer"
                     >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      <span>السابق</span>
+                      {isEn ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
+                      <span>{isEn ? 'Back' : 'السابق'}</span>
                     </button>
 
                     <button
                       type="submit"
-                      className="py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-xl flex items-center gap-2 transition"
+                      className="py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs font-bold rounded-xl flex items-center gap-2 transition cursor-pointer"
                     >
-                      <span>التالي: تأكيد الدفع عند الاستلام</span>
-                      <ArrowLeft className="w-4 h-4" />
+                      <span>{isEn ? 'Next: Cash on Delivery' : 'التالي: تأكيد الدفع عند الاستلام'}</span>
+                      {isEn ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
                     </button>
                   </div>
                 </form>
@@ -813,10 +958,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="space-y-5">
                   <div>
                     <label className="block text-xs font-bold text-[#4A2030] mb-2">
-                      طريقة الدفع المعتمدة:
+                      {isEn ? 'Accepted Payment Method:' : 'طريقة الدفع المعتمدة:'}
                     </label>
 
-                    {/* Exclusive COD Card */}
                     <div className="p-4 rounded-2xl border-2 border-[#AD647D] bg-gradient-to-br from-[#FFF9FA] via-[#FFF0F4] to-white shadow-sm space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -824,14 +968,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             <Truck className="w-6 h-6" />
                           </div>
                           <div>
-                            <div className="flex items-center gap-2">
-                              <h4 className="text-sm font-bold text-[#2D141E]">الدفع عند الاستلام فقط (COD)</h4>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="text-sm font-bold text-[#2D141E]">
+                                {isEn ? 'Cash on Delivery (COD) Only' : 'الدفع عند الاستلام فقط (COD)'}
+                              </h4>
                               <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full border border-emerald-200">
-                                الخيار المعتمد الوحيد
+                                {isEn ? 'Only Accepted Method' : 'الخيار المعتمد الوحيد'}
                               </span>
                             </div>
                             <p className="text-xs text-[#AD647D] font-medium pt-0.5">
-                              ادفع نقدًا (كاش) مع المندوب عند استلام باقتك
+                              {isEn
+                                ? 'Pay cash to our courier when receiving your bouquet in Makkah'
+                                : 'ادفع نقدًا (كاش) مع المندوب عند استلام باقتك'}
                             </p>
                           </div>
                         </div>
@@ -840,19 +988,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Guarantees List */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-pink-100 text-[11px] text-[#4A2030]">
                         <div className="flex items-center gap-1.5 p-2 bg-white/80 rounded-xl border border-pink-100">
                           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span>بدون أي دفع إلكتروني مسبق</span>
+                          <span>{isEn ? 'No online prepayment' : 'بدون أي دفع إلكتروني مسبق'}</span>
                         </div>
                         <div className="flex items-center gap-1.5 p-2 bg-white/80 rounded-xl border border-pink-100">
                           <Eye className="w-4 h-4 text-[#C9A46A] shrink-0" />
-                          <span>افحص وتأكد من باقتك أولاً</span>
+                          <span>{isEn ? 'Inspect your bouquet first' : 'افحص وتأكد من باقتك أولاً'}</span>
                         </div>
                         <div className="flex items-center gap-1.5 p-2 bg-white/80 rounded-xl border border-pink-100">
                           <Clock className="w-4 h-4 text-[#AD647D] shrink-0" />
-                          <span>التسليم خلال من يومين إلى 5 أيام</span>
+                          <span>{isEn ? 'Scheduled 2–5 business days' : 'التسليم خلال من يومين إلى 5 أيام'}</span>
                         </div>
                       </div>
                     </div>
@@ -861,90 +1008,115 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   {/* Summary Box */}
                   <div className="p-4 bg-[#FFF9FA] rounded-2xl border border-[#F8DDE6] space-y-2 text-xs">
                     <div className="font-bold text-[#AD647D] border-b border-pink-100 pb-1.5 flex justify-between">
-                      <span>ملخص الفاتورة</span>
-                      <span>({cart.length} منتجات)</span>
+                      <span>{isEn ? 'Invoice Summary' : 'ملخص الفاتورة'}</span>
+                      <span>{isEn ? `(${cart.length} items)` : `(${cart.length} منتجات)`}</span>
                     </div>
 
-                    {/* Itemized Checkout Breakdown */}
                     <div className="space-y-1.5 py-1 border-b border-pink-100">
-                      {cart.map((item) => (
-                        <div key={item.id} className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-[#4A2030] truncate">
-                            {item.quantity}× {item.product.name}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
-                            {item.originalUnitPrice && item.originalUnitPrice > item.unitPrice && (
-                              <span className="text-[10px] text-gray-400 line-through">
-                                {roundCurrency(item.originalUnitPrice * item.quantity)} ر.س
-                              </span>
-                            )}
-                            <span className="font-bold text-[#2D141E]">{item.totalPrice} ر.س</span>
+                      {cart.map((item) => {
+                        const displayName =
+                          item.itemType === 'package' && item.giftPackage
+                            ? getLocalizedPackageName(item.giftPackage, language)
+                            : getLocalizedProductName(item.product, language);
+                        return (
+                          <div key={item.id} className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[#4A2030] truncate">
+                              {item.quantity}× {displayName}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                              {item.originalUnitPrice && item.originalUnitPrice > item.unitPrice && (
+                                <span className="text-[10px] text-gray-400 line-through">
+                                  {currency(roundCurrency(item.originalUnitPrice * item.quantity))}
+                                </span>
+                              )}
+                              <span className="font-bold text-[#2D141E]">{currency(item.totalPrice)}</span>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     <div className="flex justify-between text-gray-600">
-                      <span>المجموع الفرعي:</span>
-                      <span className="font-semibold">{cartSubtotal} ر.س</span>
+                      <span>{isEn ? 'Subtotal:' : 'المجموع الفرعي:'}</span>
+                      <span className="font-semibold">{currency(cartSubtotal)}</span>
                     </div>
 
                     {checkoutProductSavings > 0 && (
                       <div className="flex justify-between text-emerald-700 font-semibold">
-                        <span>توفير عروض المنتجات:</span>
-                        <span>{checkoutProductSavings} ر.س</span>
+                        <span>{isEn ? 'Product offer savings:' : 'توفير عروض المنتجات:'}</span>
+                        <span>{currency(checkoutProductSavings)}</span>
                       </div>
                     )}
 
                     {discountAmount > 0 && (
                       <div className="flex justify-between text-emerald-600 font-semibold">
-                        <span>الخصم ({appliedCoupon?.code}):</span>
-                        <span>-{discountAmount} ر.س</span>
+                        <span>
+                          {isEn
+                            ? `Discount (${appliedCoupon?.code}):`
+                            : `الخصم (${appliedCoupon?.code}):`}
+                        </span>
+                        <span>-{currency(discountAmount)}</span>
                       </div>
                     )}
 
                     <div className="flex justify-between text-gray-600">
-                      <span>رسوم التوصيل ({deliveryCity}):</span>
+                      <span>
+                        {isEn
+                          ? `Delivery (${getZoneDisplayName(deliveryCity, language)}):`
+                          : `رسوم التوصيل (${deliveryCity}):`}
+                      </span>
                       <span className="font-semibold">
-                        {isFreeDelivery ? `مجاناً (تجاوز ${settings.freeDeliveryThreshold ?? 300} ر.س)` : `${deliveryFee} ر.س`}
+                        {isFreeDelivery
+                          ? isEn
+                            ? `Free (orders ≥ ${currency(settings.freeDeliveryThreshold ?? 300)})`
+                            : `مجاناً (تجاوز ${settings.freeDeliveryThreshold ?? 300} ر.س)`
+                          : currency(deliveryFee)}
                       </span>
                     </div>
 
                     <div className="flex justify-between text-sm font-black text-[#2D141E] pt-2 border-t border-pink-100">
-                      <span>الإجمالي المطلوب عند الاستلام:</span>
-                      <span className="text-base text-[#AD647D]">{total} ر.س</span>
+                      <span>
+                        {isEn ? 'Total Due on Delivery:' : 'الإجمالي المطلوب عند الاستلام:'}
+                      </span>
+                      <span className="text-base text-[#AD647D]">{currency(total)}</span>
                     </div>
-                    <div className="text-[10px] text-gray-400 text-left">
-                      * السعر شامل ضريبة القيمة المضافة 15% • لا توجد أي رسوم إضافية على الدفع عند الاستلام
+                    <div className={`text-[10px] text-gray-400 ${isEn ? 'text-right' : 'text-left'}`}>
+                      {isEn
+                        ? '* Prices include 15% VAT • No extra COD fee'
+                        : '* السعر شامل ضريبة القيمة المضافة 15% • لا توجد أي رسوم إضافية على الدفع عند الاستلام'}
                     </div>
                   </div>
 
                   {/* Submit Order Button */}
-                  <div className="pt-2 flex items-center justify-between">
+                  <div className="pt-2 flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => setStep(2)}
-                      className="py-2 px-4 border border-[#F8DDE6] text-[#AD647D] text-xs font-bold rounded-xl flex items-center gap-1"
+                      className="py-2 px-4 border border-[#F8DDE6] text-[#AD647D] text-xs font-bold rounded-xl flex items-center gap-1 cursor-pointer"
                     >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      <span>السابق</span>
+                      {isEn ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
+                      <span>{isEn ? 'Back' : 'السابق'}</span>
                     </button>
 
                     <button
                       type="button"
                       disabled={isSubmitting}
                       onClick={handleSubmitOrder}
-                      className="py-3.5 px-8 bg-gradient-to-r from-[#E7A0B4] via-[#AD647D] to-[#AD647D] hover:brightness-105 text-white font-bold text-xs rounded-2xl shadow-lg transition flex items-center gap-2 disabled:opacity-50"
+                      className="py-3.5 px-6 sm:px-8 bg-gradient-to-r from-[#E7A0B4] via-[#AD647D] to-[#AD647D] hover:brightness-105 text-white font-bold text-xs rounded-2xl shadow-lg transition flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                     >
                       {isSubmitting ? (
                         <>
                           <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>جاري تأكيد الطلب وحفظه...</span>
+                          <span>{isEn ? 'Confirming order...' : 'جاري تأكيد الطلب وحفظه...'}</span>
                         </>
                       ) : (
                         <>
                           <Sparkles className="w-4 h-4" />
-                          <span>تأكيد الطلب • الدفع عند الاستلام ({total} ر.س)</span>
+                          <span>
+                            {isEn
+                              ? `Confirm Order • COD (${currency(total)})`
+                              : `تأكيد الطلب • الدفع عند الاستلام (${currency(total)})`}
+                          </span>
                         </>
                       )}
                     </button>
@@ -954,7 +1126,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           )}
         </div>
-
       </div>
     </div>
   );

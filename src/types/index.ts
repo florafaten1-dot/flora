@@ -69,10 +69,78 @@ export interface BottomNavSettings {
   links: BottomNavLink[];
 }
 
+export type AppLanguage = 'ar' | 'en';
+
+export type TranslationStatus = 'idle' | 'pending' | 'translated' | 'partial' | 'deferred' | 'failed';
+
+export type TranslationEntityType =
+  | 'product'
+  | 'package'
+  | 'category'
+  | 'occasion'
+  | 'banner'
+  | 'settings';
+
+export interface TranslationMeta {
+  status: TranslationStatus;
+  model?: string;
+  lastTranslatedAt?: string;
+  lastAttemptAt?: string;
+  lastError?: string;
+  deferredReason?: string;
+  fieldHashes?: Record<string, string>;
+  manualOverrides?: string[];
+}
+
+export interface TranslationQuotaRecord {
+  date: string; // YYYY-MM-DD (UTC)
+  requestsUsed: number;
+  dailyRequestLimit: number;
+  charsUsed: number;
+  dailyCharLimit: number;
+  exhaustedUntil?: string | null;
+  lastError?: string | null;
+  updatedAt: string;
+}
+
+export interface TranslationJobEntityCounts {
+  total: number;
+  translated: number;
+  pending: number;
+  failed: number;
+  deferred: number;
+}
+
+export interface TranslationJobRecord {
+  id: string;
+  status: 'idle' | 'running' | 'paused' | 'completed' | 'deferred' | 'failed';
+  totalItems: number;
+  translatedItems: number;
+  skippedItems: number;
+  remainingItems: number;
+  failedItems: number;
+  deferredItems: number;
+  progressPercent: number;
+  forceOverwriteManual?: boolean;
+  includeEntityTypes: TranslationEntityType[];
+  processedKeys: string[];
+  failedKeys: Array<{ entityType: TranslationEntityType; id: string; error: string }>;
+  deferredKeys: Array<{ entityType: TranslationEntityType; id: string; reason: string }>;
+  countsByType?: Record<string, TranslationJobEntityCounts>;
+  lastError?: string | null;
+  startedByUid?: string;
+  startedByEmail?: string;
+  startedAt: string;
+  updatedAt: string;
+  completedAt?: string | null;
+}
+
 export interface ProductSize {
   id: string;
   name: string;
+  nameEn?: string;
   capacity?: string; // السعة والمواصفات (مثال: 25 وردة، 40×35 سم، 30 قطعة)
+  capacityEn?: string;
   price?: number; // السعر الفعلي / بعد الخصم لهذا الحجم
   originalPrice?: number; // السعر قبل الخصم لهذا الحجم (اختياري)
   priceDelta: number; // توافق خلفي مع الأحجام القياسية
@@ -81,6 +149,7 @@ export interface ProductSize {
 export interface ProductAddon {
   id: string;
   name: string;
+  nameEn?: string;
   price: number;
   icon?: string;
 }
@@ -152,11 +221,14 @@ export interface OccasionInfo {
   nameEn: string;
   emoji: string;
   description: string;
+  descriptionEn?: string;
   badge: string;
+  badgeEn?: string;
   bgGradient: string;
   isActive?: boolean;
   order?: number;
   isDefault?: boolean;
+  translationMeta?: TranslationMeta;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -181,6 +253,9 @@ export interface Product {
   name: string;
   nameEn?: string;
   description: string;
+  descriptionEn?: string;
+  careInstructions?: string;
+  careInstructionsEn?: string;
   price: number;
   salePrice?: number;
   discountEnabled?: boolean;
@@ -189,6 +264,7 @@ export interface Product {
   discountNoEndDate?: boolean;
   category: string;
   categoryName?: string;
+  categoryNameEn?: string;
   image: string;
   images: string[];
   stock: number;
@@ -205,6 +281,7 @@ export interface Product {
   reviewsCount: number;
   allowCardMessage?: boolean;
   lastOrderId?: string;
+  translationMeta?: TranslationMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -216,6 +293,7 @@ export interface PackageContentItem {
   quantity: number;
   colorId?: string;
   colorName?: string;
+  colorNameEn?: string;
 }
 
 export interface GiftPackage {
@@ -235,6 +313,7 @@ export interface GiftPackage {
   isActive: boolean;
   displayOrder: number;
   allowCardMessage?: boolean;
+  translationMeta?: TranslationMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -246,7 +325,9 @@ export interface Category {
   slug: string;
   image: string;
   description: string;
+  descriptionEn?: string;
   order: number;
+  translationMeta?: TranslationMeta;
 }
 
 export interface PackageContentSnapshot {
@@ -343,11 +424,14 @@ export type AnnouncementSpeed = 'slow' | 'normal' | 'fast';
 export interface AnnouncementItem {
   id: string;
   text: string;
+  textEn?: string;
   badge?: string;
+  badgeEn?: string;
   icon?: AnnouncementIconType;
   linkType?: AnnouncementLinkType;
   linkValue?: string;
   linkText?: string;
+  linkTextEn?: string;
   isActive: boolean;
 }
 
@@ -371,10 +455,12 @@ export interface StoreSettings {
   storeName: string;
   storeNameEn: string;
   tagline: string;
+  taglineEn?: string;
   phone: string;
   whatsapp: string;
   email: string;
   address: string;
+  addressEn?: string;
   taxNumber: string;
   deliveryFeeDefault: number;
   freeDeliveryThreshold: number;
@@ -383,6 +469,7 @@ export interface StoreSettings {
   logoStoragePath?: string;
   publicSiteUrl?: string;
   announcementText: string;
+  announcementTextEn?: string;
   announcementActive: boolean;
   announcementSettings?: AnnouncementSettings;
   bannerSliderSettings?: BannerSliderSettings;
@@ -392,6 +479,7 @@ export interface StoreSettings {
   productDiscounts?: Record<string, ProductDiscountConfig>;
   packageCustomizations?: Record<string, PackageCustomizationConfig>;
   cities: CityOption[];
+  translationMeta?: TranslationMeta;
   updatedAt: string;
 }
 
@@ -404,13 +492,18 @@ export interface SupportSettings {
   showSupportButton: boolean;
   supportEmail: string;
   deliveryScopeText: string;
+  deliveryScopeTextEn?: string;
   workingDaysText: string;
+  workingDaysTextEn?: string;
   workingDayIndices: number[]; // 0=Sun .. 6=Sat
   estimatedDeliveryMinDays: number;
   estimatedDeliveryMaxDays: number;
   paymentPolicyText: string;
+  paymentPolicyTextEn?: string;
   taxPolicyText: string;
+  taxPolicyTextEn?: string;
   extraKnowledgeNotes?: string;
+  extraKnowledgeNotesEn?: string;
 }
 
 export type SupportIssueType =
@@ -471,18 +564,23 @@ export type BannerLinkType = 'none' | 'category' | 'product' | 'page' | 'custom'
 export interface Banner {
   id: string;
   title: string;
+  titleEn?: string;
   subtitle?: string;
+  subtitleEn?: string;
   imageUrl: string; // High-res image for desktop
   mobileImageUrl?: string; // Optional optimized image for mobile
   altText: string;
+  altTextEn?: string;
   linkType: BannerLinkType;
   linkValue?: string; // Target slug, product ID, page name, or URL
   buttonText?: string; // e.g. "تسوق الآن"
+  buttonTextEn?: string;
   isActive: boolean;
   order: number;
   startDate?: string; // ISO date string
   endDate?: string; // ISO date string
   objectFit?: 'cover' | 'contain' | 'fill';
+  translationMeta?: TranslationMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -507,8 +605,10 @@ export interface Coupon {
   minOrderAmount: number;
   isActive: boolean;
   usageCount: number;
+  maxUses?: number;
   lastOrderId?: string;
   expiresAt?: string;
+  updatedAt?: string;
 }
 
 export type UserRole = 'owner' | 'admin' | 'employee' | 'customer' | 'affiliate';

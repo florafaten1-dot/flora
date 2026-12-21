@@ -324,15 +324,19 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
   if (!liveProduct) return null;
 
   const displayName = isEn && liveProduct.nameEn ? liveProduct.nameEn : liveProduct.name;
+  const displayDesc = isEn && liveProduct.descriptionEn ? liveProduct.descriptionEn : liveProduct.description;
+  const displayCategoryName = isEn && liveProduct.categoryNameEn
+    ? liveProduct.categoryNameEn
+    : (liveProduct.categoryName || liveProduct.category);
   const currencyLabel = isEn ? 'SAR' : 'ر.س';
   const activeImage = galleryImages[selectedImageIndex] || galleryImages[0] || '';
 
   const { currentPrice: liveSharePrice } = resolveCurrentProductPrice(liveProduct);
-  const permanentProductUrl = getPermanentProductUrl(liveProduct.id, settings.publicSiteUrl);
+  const permanentProductUrl = getPermanentProductUrl(liveProduct.id, settings.publicSiteUrl, undefined, language);
   const productSharePayload = buildShareMessage({
     type: 'product',
     name: displayName,
-    shortDescription: liveProduct.description || '',
+    shortDescription: displayDesc || '',
     currentPrice: liveSharePrice,
     url: permanentProductUrl,
     language
@@ -443,7 +447,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
       type: 'product',
       id: liveProduct.id,
       name: displayName,
-      description: liveProduct.description,
+      description: displayDesc,
       currentPrice: liveSharePrice,
       imageUrl: liveProduct.image
     });
@@ -651,7 +655,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                   onClick={() => onNavigateCategory?.(liveProduct.category)}
                   className="hover:text-[#AD647D] transition cursor-pointer shrink-0 font-semibold text-[#C9A46A]"
                 >
-                  {liveProduct.categoryName || liveProduct.category}
+                  {displayCategoryName}
                 </button>
                 <BreadcrumbChevron className="w-3.5 h-3.5 opacity-50 shrink-0" />
               </>
@@ -834,7 +838,9 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
               onClick={() => liveProduct.category && onNavigateCategory?.(liveProduct.category)}
               className="text-xs font-bold text-[#C9A46A] hover:underline cursor-pointer"
             >
-              {liveProduct.categoryName || (isEn ? 'Flora Faten Boutique' : 'فلورا فاتن')}
+              {isEn && liveProduct.categoryNameEn
+                ? liveProduct.categoryNameEn
+                : (liveProduct.categoryName || (isEn ? 'Flora Faten Boutique' : 'فلورا فاتن'))}
             </button>
 
             <button
@@ -893,7 +899,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                   {resolvedSelectedSize?.capacity && (
                     <span className="bg-white text-[#5D2B3D] border border-[#F8DDE6] text-[11px] font-bold px-2.5 py-0.5 rounded-full">
                       {isEn
-                        ? `Capacity: ${resolvedSelectedSize.capacity}`
+                        ? `Capacity: ${resolvedSelectedSize.capacityEn || resolvedSelectedSize.capacity}`
                         : `السعة: ${resolvedSelectedSize.capacity}`}
                     </span>
                   )}
@@ -924,7 +930,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
               {isEn ? 'Description & Floral Craft' : 'وصف الباقة والتفاصيل'}
             </h2>
             <p className="text-sm text-[#4A2030]/90 leading-relaxed whitespace-pre-line">
-              {liveProduct.description}
+              {displayDesc}
             </p>
           </div>
 
@@ -979,7 +985,11 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 <span>{isEn ? 'Choose Size & Capacity:' : 'اختر الحجم والسعة المناسبة:'}</span>
                 <span className="text-[11px] text-[#C9A46A] font-semibold">
                   {resolvedSelectedSize
-                    ? `${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` (${resolvedSelectedSize.capacity})` : ''}`
+                    ? `${isEn && resolvedSelectedSize.nameEn ? resolvedSelectedSize.nameEn : resolvedSelectedSize.name}${
+                        resolvedSelectedSize.capacity
+                          ? ` (${isEn && resolvedSelectedSize.capacityEn ? resolvedSelectedSize.capacityEn : resolvedSelectedSize.capacity})`
+                          : ''
+                      }`
                     : isEn
                     ? 'Standard'
                     : 'الحجم الافتراضي'}
@@ -993,12 +1003,14 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                     resolvedDiscount.originalPrice,
                     s
                   );
+                  const sizeLabel = isEn && s.nameEn ? s.nameEn : s.name;
+                  const sizeCap = isEn && s.capacityEn ? s.capacityEn : s.capacity;
                   return (
                     <button
                       key={s.id}
                       type="button"
                       onClick={() => setSelectedSize(s)}
-                      className={`min-h-[68px] p-3 rounded-2xl border text-xs text-right transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
+                      className={`min-h-[68px] p-3 rounded-2xl border text-xs text-start transition-all flex flex-col justify-between gap-1.5 cursor-pointer ${
                         isSelected
                           ? 'bg-[#FFF0F4] border-[#AD647D] text-[#AD647D] font-bold shadow-xs ring-2 ring-[#AD647D]/20'
                           : 'border-[#F8DDE6] bg-white hover:bg-pink-50/40 text-[#4A2030]'
@@ -1006,10 +1018,10 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2 w-full">
                         <div className="min-w-0">
-                          <span className="font-extrabold block">{s.name}</span>
-                          {s.capacity && (
+                          <span className="font-extrabold block">{sizeLabel}</span>
+                          {sizeCap && (
                             <span className="text-[10px] font-semibold text-gray-500 block mt-0.5">
-                              {isEn ? `Capacity: ${s.capacity}` : `السعة: ${s.capacity}`}
+                              {isEn ? `Capacity: ${sizeCap}` : `السعة: ${sizeCap}`}
                             </span>
                           )}
                         </div>
@@ -1087,7 +1099,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                         >
                           {isChecked && <Check className="w-3.5 h-3.5" />}
                         </div>
-                        <span>{addon.icon || '🎁'} {addon.name}</span>
+                        <span>{addon.icon || '🎁'} {isEn && addon.nameEn ? addon.nameEn : addon.name}</span>
                       </div>
                       <span className="font-black text-[#C9A46A] text-[11px] shrink-0 tabular-nums">
                         +{addon.price} {currencyLabel}
@@ -1152,7 +1164,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
               <span>
                 {resolvedSelectedSize
                   ? isEn
-                    ? `Selected size (${resolvedSelectedSize.name}):`
+                    ? `Selected size (${resolvedSelectedSize.nameEn || resolvedSelectedSize.name}):`
                     : `سعر الحجم المختار (${resolvedSelectedSize.name}${resolvedSelectedSize.capacity ? ` — ${resolvedSelectedSize.capacity}` : ''}):`
                   : isEn
                   ? 'Base price:'

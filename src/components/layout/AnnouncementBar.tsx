@@ -18,6 +18,8 @@ import {
 import { useStore } from '../../context/StoreContext';
 import { AnnouncementItem, AnnouncementIconType } from '../../types';
 import { DEFAULT_ANNOUNCEMENT_SETTINGS } from '../../lib/initialData';
+import { isSafeNavigationUrl } from '../../lib/urlSafety';
+import { pickLocalized } from '../../lib/i18nHelpers';
 
 interface AnnouncementBarProps {
   onNavigate?: (tab: string) => void;
@@ -28,7 +30,8 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
   onNavigate,
   onSelectProduct
 }) => {
-  const { settings } = useStore();
+  const { settings, language } = useStore();
+  const isEn = language === 'en';
   const [isDismissed, setIsDismissed] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('flora_announcement_dismissed') === 'true';
@@ -82,12 +85,14 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
         : (settings.announcementText ? [{
             id: 'legacy-msg',
             text: settings.announcementText,
+            textEn: settings.announcementTextEn,
             badge: 'فلورا فاتن',
+            badgeEn: 'Flora Faten',
             icon: 'sparkles' as AnnouncementIconType,
             isActive: true
           }] : DEFAULT_ANNOUNCEMENT_SETTINGS.messages.filter(m => m.isActive))
     };
-  }, [settings.announcementSettings, settings.announcementActive, settings.announcementText]);
+  }, [settings.announcementSettings, settings.announcementActive, settings.announcementText, settings.announcementTextEn]);
 
   const activeMessages = config.messages;
 
@@ -151,12 +156,18 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
     }
 
     if (msg.linkType === 'custom') {
-      if (msg.linkValue.startsWith('http://') || msg.linkValue.startsWith('https://')) {
-        window.open(msg.linkValue, '_blank', 'noopener,noreferrer');
-      } else if (msg.linkValue.startsWith('tel:') || msg.linkValue.startsWith('mailto:')) {
-        window.location.href = msg.linkValue;
-      } else if (onNavigate) {
-        onNavigate(msg.linkValue);
+      const targetUrl = (msg.linkValue || '').trim();
+      if (!targetUrl) return;
+      if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
+        if (isSafeNavigationUrl(targetUrl)) {
+          window.open(targetUrl, '_blank', 'noopener,noreferrer');
+        }
+      } else if (targetUrl.startsWith('tel:') || targetUrl.startsWith('mailto:')) {
+        if (isSafeNavigationUrl(targetUrl)) {
+          window.location.href = targetUrl;
+        }
+      } else if (onNavigate && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetUrl)) {
+        onNavigate(targetUrl);
       }
     }
   };
@@ -200,6 +211,9 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
   // Single Item renderer
   const renderItemContent = (msg: AnnouncementItem, isLoop = false, loopKey = '') => {
     const isCopied = copiedCode === msg.linkValue;
+    const displayText = pickLocalized(language, msg.text, msg.textEn);
+    const displayBadge = pickLocalized(language, msg.badge, msg.badgeEn);
+    const displayLinkText = pickLocalized(language, msg.linkText, msg.linkTextEn);
     return (
       <div 
         key={loopKey ? `${msg.id}-${loopKey}` : msg.id}
@@ -216,7 +230,7 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
         )}
 
         {/* Optional Badge */}
-        {msg.badge && (
+        {displayBadge && (
           <span 
             style={{ 
               backgroundColor: 'rgba(255, 255, 255, 0.2)', 
@@ -225,7 +239,7 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
             }}
             className="text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border shadow-2xs shrink-0 whitespace-nowrap"
           >
-            {msg.badge}
+            {displayBadge}
           </span>
         )}
 
@@ -234,7 +248,7 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
           style={{ color: config.textColor }} 
           className="text-[11px] sm:text-xs font-medium tracking-wide whitespace-nowrap"
         >
-          {msg.text}
+          {displayText}
         </span>
 
         {/* Optional Action / Link Button */}
@@ -247,29 +261,29 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
               color: '#3A1422'
             }}
             className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-extrabold px-2.5 py-0.5 rounded-full shadow-xs hover:brightness-110 active:scale-95 transition-all cursor-pointer shrink-0"
-            title={msg.linkText || 'انتقال'}
+            title={displayLinkText || (isEn ? 'Open' : 'انتقال')}
           >
             {msg.linkType === 'coupon' ? (
               isCopied ? (
                 <>
                   <Check className="w-3 h-3 text-emerald-700" />
-                  <span>تم النسخ!</span>
+                  <span>{isEn ? 'Copied!' : 'تم النسخ!'}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-2.5 h-2.5" />
-                  <span>{msg.linkText || `نسخ ${msg.linkValue}`}</span>
+                  <span>{displayLinkText || (isEn ? `Copy ${msg.linkValue}` : `نسخ ${msg.linkValue}`)}</span>
                 </>
               )
             ) : msg.linkType === 'custom' && msg.linkValue.startsWith('http') ? (
               <>
-                <span>{msg.linkText || 'زيارة'}</span>
+                <span>{displayLinkText || (isEn ? 'Visit' : 'زيارة')}</span>
                 <ExternalLink className="w-2.5 h-2.5" />
               </>
             ) : (
               <>
-                <span>{msg.linkText || 'اكتشف المزيد'}</span>
-                <ArrowLeft className="w-2.5 h-2.5" />
+                <span>{displayLinkText || (isEn ? 'Learn More' : 'اكتشف المزيد')}</span>
+                <ArrowLeft className={`w-2.5 h-2.5 ${isEn ? 'rotate-180' : ''}`} />
               </>
             )}
           </button>
@@ -291,8 +305,8 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
   return (
     <div
       role="region"
-      aria-label="شريط الإعلانات الترويجي"
-      dir="rtl"
+      aria-label={isEn ? 'Promotional announcement bar' : 'شريط الإعلانات الترويجي'}
+      dir={isEn ? 'ltr' : 'rtl'}
       onMouseEnter={() => config.pauseOnHover && setIsPaused(true)}
       onMouseLeave={() => config.pauseOnHover && setIsPaused(false)}
       onFocus={() => config.pauseOnHover && setIsPaused(true)}
@@ -307,7 +321,11 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
       {copiedCode && (
         <div className="absolute top-1 left-1/2 -translate-x-1/2 z-60 bg-emerald-700 text-white text-[10px] sm:text-[11px] font-bold px-3 py-1 rounded-full shadow-lg flex items-center gap-1.5 animate-fadeIn max-w-[90%] text-center pointer-events-none">
           <Check className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">تم نسخ الكوبون ({copiedCode}) بنجاح! 🌸</span>
+          <span className="truncate">
+            {isEn
+              ? `Coupon (${copiedCode}) copied successfully! 🌸`
+              : `تم نسخ الكوبون (${copiedCode}) بنجاح! 🌸`}
+          </span>
         </div>
       )}
 
@@ -315,13 +333,17 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
       {isMarquee && (
         <div 
           className={`announcement-marquee-container flex-1 min-w-0 w-full max-w-full flex items-center py-2 ${
-            config.closable ? 'pl-8 pr-3 sm:pl-10 sm:pr-4' : 'px-3 sm:px-4'
+            config.closable ? (isEn ? 'pr-8 pl-3 sm:pr-10 sm:pl-4' : 'pl-8 pr-3 sm:pl-10 sm:pr-4') : 'px-3 sm:px-4'
           }`}
           style={{ width: '100%', maxWidth: '100%', minWidth: 0 }}
         >
           <div 
             className={`flex items-center shrink-0 ${
-              config.direction === 'ltr' ? 'announcement-marquee-ltr' : 'announcement-marquee-rtl'
+              isEn
+                ? 'announcement-marquee-ltr'
+                : config.direction === 'ltr'
+                  ? 'announcement-marquee-ltr'
+                  : 'announcement-marquee-rtl'
             } ${config.pauseOnHover ? 'announcement-pause-hover' : ''}`}
           >
             {/* Repeat list 2 times for seamless 50% translation loop */}
@@ -338,7 +360,7 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
       {isSlideshow && (
         <div 
           className={`w-full max-w-full min-w-0 flex items-center justify-center py-2 relative overflow-hidden ${
-            config.closable ? 'pl-10 pr-6 sm:pl-12 sm:pr-8' : 'px-4'
+            config.closable ? (isEn ? 'pr-10 pl-6 sm:pr-12 sm:pl-8' : 'pl-10 pr-6 sm:pl-12 sm:pr-8') : 'px-4'
           }`}
         >
           {/* Previous Slide Button */}
@@ -347,10 +369,10 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
               type="button"
               onClick={() => setActiveSlideIndex(prev => (prev - 1 + activeMessages.length) % activeMessages.length)}
               style={{ color: config.textColor }}
-              className="flex absolute right-1 sm:right-2 top-1/2 -translate-y-1/2 p-0.5 sm:p-1 rounded-full hover:bg-white/15 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer z-10"
-              aria-label="الرسالة السابقة"
+              className={`flex absolute ${isEn ? 'left-1 sm:left-2' : 'right-1 sm:right-2'} top-1/2 -translate-y-1/2 p-0.5 sm:p-1 rounded-full hover:bg-white/15 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer z-10`}
+              aria-label={isEn ? 'Previous announcement' : 'الرسالة السابقة'}
             >
-              <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              {isEn ? <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
           )}
 
@@ -370,16 +392,16 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
               type="button"
               onClick={() => setActiveSlideIndex(prev => (prev + 1) % activeMessages.length)}
               style={{ color: config.textColor }}
-              className="flex absolute left-7 sm:left-9 top-1/2 -translate-y-1/2 p-0.5 sm:p-1 rounded-full hover:bg-white/15 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer z-10"
-              aria-label="الرسالة التالية"
+              className={`flex absolute ${isEn ? 'right-7 sm:right-9' : 'left-7 sm:left-9'} top-1/2 -translate-y-1/2 p-0.5 sm:p-1 rounded-full hover:bg-white/15 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer z-10`}
+              aria-label={isEn ? 'Next announcement' : 'الرسالة التالية'}
             >
-              <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              {isEn ? <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
           )}
 
           {/* Slide Indicator Dots if multiple */}
           {activeMessages.length > 1 && (
-            <div className="hidden lg:flex items-center gap-1 absolute left-16 top-1/2 -translate-y-1/2 opacity-70">
+            <div className={`hidden lg:flex items-center gap-1 absolute ${isEn ? 'right-16' : 'left-16'} top-1/2 -translate-y-1/2 opacity-70`}>
               {activeMessages.map((_, dotIdx) => (
                 <button
                   key={dotIdx}
@@ -391,7 +413,7 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
                   className={`h-1.5 rounded-full transition-all cursor-pointer ${
                     dotIdx === activeSlideIndex ? 'w-4' : 'w-1.5'
                   }`}
-                  aria-label={`الانتقال للإعلان ${dotIdx + 1}`}
+                  aria-label={isEn ? `Go to announcement ${dotIdx + 1}` : `الانتقال للإعلان ${dotIdx + 1}`}
                 />
               ))}
             </div>
@@ -403,22 +425,22 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({
       {(!isMarquee && !isSlideshow) && (
         <div 
           className={`w-full max-w-full min-w-0 overflow-hidden flex items-center justify-center py-2 ${
-            config.closable ? 'pl-8 pr-3 sm:pl-10 sm:pr-4' : 'px-3 sm:px-4'
+            config.closable ? (isEn ? 'pr-8 pl-3 sm:pr-10 sm:pl-4' : 'pl-8 pr-3 sm:pl-10 sm:pr-4') : 'px-3 sm:px-4'
           }`}
         >
           {renderItemContent(activeMessages[0])}
         </div>
       )}
 
-      {/* Dismiss Button (Left side in RTL) */}
+      {/* Dismiss Button */}
       {config.closable && (
         <button
           type="button"
           onClick={handleDismiss}
           style={{ color: config.textColor }}
-          className="absolute left-2 top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-white/20 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer shrink-0 z-20"
-          title="إخفاء الإعلان مؤقتاً"
-          aria-label="إغلاق شريط الإعلانات"
+          className={`absolute ${isEn ? 'right-2' : 'left-2'} top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-white/20 active:scale-90 transition opacity-80 hover:opacity-100 cursor-pointer shrink-0 z-20`}
+          title={isEn ? 'Dismiss announcement temporarily' : 'إخفاء الإعلان مؤقتاً'}
+          aria-label={isEn ? 'Close announcement bar' : 'إغلاق شريط الإعلانات'}
         >
           <X className="w-3.5 h-3.5" />
         </button>
