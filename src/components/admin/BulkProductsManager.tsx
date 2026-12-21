@@ -1,0 +1,2568 @@
+import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  Images,
+  Layers,
+  Loader2,
+  Merge,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Send,
+  Sparkles,
+  StopCircle,
+  Trash2,
+  Unlink,
+  Upload,
+  X
+} from 'lucide-react';
+import { auth } from '../../lib/firebase';
+import { useStore } from '../../context/StoreContext';
+import {
+  type BulkAiSuggestion,
+  type BulkProductDraft,
+  type BulkRowValidationError,
+  type BulkSaveRowResult,
+  chunkArray,
+  computeDiscountPercentFromPrices,
+  computeSalePriceFromDiscount,
+  createEmptyBulkDraft,
+  DEFAULT_BULK_SAVE_CHUNK_SIZE,
+  detectBulkDuplicates,
+  formatColorsToCell,
+  formatSizesToCell,
+  matchImagesToDrafts,
+  MAX_AI_IMAGES_PER_GROUP,
+  MAX_BULK_IMAGES_BATCH,
+  MAX_BULK_IMPORT_ROWS,
+  MAX_IMAGES_PER_PRODUCT,
+  parseColorNameList,
+  parseSizesCell,
+  sanitizeSpreadsheetCell,
+  validateBulkProductDraft
+} from '../../lib/bulkProductUtils';
+import {
+  clearBulkSessionLocally,
+  compressImageForAi,
+  loadBulkSessionLocally,
+  type PersistedDraftImageMapping,
+  saveBulkSessionLocally
+} from '../../lib/bulkDraftStorage';
+import { roundCurrency } from '../../lib/discountUtils';
+
+type WorkspaceMode = 'excel' | 'ai_images' | 'table';
+type RowFilterMode = 'all' | 'errors' | 'duplicates' | 'ready';
+
+interface LocalImageItem {
+  localId: string;
+  file: File;
+  filename: string;
+  previewUrl: string;
+  uploadedUrl?: string;
+}
+
+interface AiImageGroup {
+  groupId: string;
+  images: LocalImageItem[];
+  status: 'pending' | 'analyzing' | 'done' | 'error';
+  suggestion?: BulkAiSuggestion;
+  error?: string;
+  addedToTable?: boolean;
+}
+
+const ACCEPTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`تعذر قراءة الملف: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export const BulkProductsManager: React.FC = () => {
+  const { products, categories, occasions, filterSettings, uploadProductImage } = useStore();
+
+  const [mode, setMode] = useState<WorkspaceMode>('excel');
+  const [drafts, setDrafts] = useState<BulkProductDraft[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [rowFilter, setRowFilter] = useState<RowFilterMode>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Pending local image files keyed by object preview URL or localId
+  const pendingFilesRef = useRef<Map<string, File>>(new Map());
+  const fileIdByUrlRef = useRef<Map<string, string>>(new Map());
+  const objectUrlsRef = useRef<string[]>([]);
+
+  // Local draft persistence state (IndexedDB + localStorage fallback)
+  const [hasHydratedDraft, setHasHydratedDraft] = useState(false);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string | null>(null);
+  const [isSavingDraftLocal, setIsSavingDraftLocal] = useState(false);
+
+  // Import state
+  const [isImportingFile, setIsImportingFile] = useState(false);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+  const [importWarnings, setImportWarnings] = useState<BulkRowValidationError[]>([]);
+  const [excelMatchNote, setExcelMatchNote] = useState<string | null>(null);
+  const [isDraggingExcel, setIsDraggingExcel] = useState(false);
+  const [isDraggingMatchImages, setIsDraggingMatchImages] = useState(false);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const matchImagesInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI Image Studio state
+  const [aiGroups, setAiGroups] = useState<AiImageGroup[]>([]);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
+  const [isDraggingAiImages, setIsDraggingAiImages] = useState(false);
+  const [showAiCostModal, setShowAiCostModal] = useState(false);
+  const [aiModalTargetMode, setAiModalTargetMode] = useState<'pending' | 'selected'>('pending');
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+  const [aiProgress, setAiProgress] = useState({ done: 0, total: 0 });
+  const aiCancelRequestedRef = useRef(false);
+  const aiAbortControllerRef = useRef<AbortController | null>(null);
+  const aiImagesInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Bulk Edit Toolbar state (unified values applied in ONE click)
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [bulkFlowerType, setBulkFlowerType] = useState('');
+  const [bulkStock, setBulkStock] = useState('');
+  const [bulkDiscount, setBulkDiscount] = useState('');
+  const [bulkFixedPrice, setBulkFixedPrice] = useState('');
+  const [bulkPriceAdjustType, setBulkPriceAdjustType] = useState<'fixed_add' | 'percent'>('percent');
+  const [bulkPriceAdjustVal, setBulkPriceAdjustVal] = useState('');
+  const [bulkStatus, setBulkStatus] = useState<'' | 'draft' | 'active'>('');
+
+  // Saving state
+  const [autoTranslateOnSave, setAutoTranslateOnSave] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<{ phase: 'idle' | 'uploading' | 'saving'; done: number; total: number }>({
+    phase: 'idle',
+    done: 0,
+    total: 0
+  });
+  const [saveResults, setSaveResults] = useState<BulkSaveRowResult[]>([]);
+  const [lastSaveAction, setLastSaveAction] = useState<'keep_row_status' | 'draft' | 'publish'>('draft');
+  const [pendingOverwritePrompt, setPendingOverwritePrompt] = useState<{
+    rows: BulkProductDraft[];
+    action: 'keep_row_status' | 'draft' | 'publish';
+    duplicateNames: string[];
+  } | null>(null);
+
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
+
+  // Per-row inline image picker
+  const rowImageInputRef = useRef<HTMLInputElement | null>(null);
+  const activeImageTargetRowRef = useRef<string | null>(null);
+
+  // Clean up object URLs & active AI requests on unmount
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      aiCancelRequestedRef.current = true;
+      aiAbortControllerRef.current?.abort();
+      urls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, []);
+
+  // Hydrate previously saved drafts & local image blobs across page refresh
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const { session, filesByLocalId } = await loadBulkSessionLocally();
+      if (!active) return;
+      if (session) {
+        const restoredUrlByLocalId = new Map<string, string>();
+        filesByLocalId.forEach((file, localId) => {
+          const url = URL.createObjectURL(file);
+          objectUrlsRef.current.push(url);
+          pendingFilesRef.current.set(url, file);
+          fileIdByUrlRef.current.set(url, localId);
+          restoredUrlByLocalId.set(localId, url);
+        });
+
+        const restoredDrafts = (session.drafts || []).map((d) => ({
+          ...d,
+          images: (d.images || [])
+            .map((img) => {
+              if (img.startsWith('idb://')) {
+                const lid = img.slice('idb://'.length);
+                return restoredUrlByLocalId.get(lid) || '';
+              }
+              return img;
+            })
+            .filter(Boolean)
+        }));
+
+        const restoredGroups: AiImageGroup[] = (session.aiGroups || [])
+          .map((g) => {
+            const imgs: LocalImageItem[] = g.images
+              .map((ref) => {
+                const file = filesByLocalId.get(ref.localId);
+                const previewUrl = restoredUrlByLocalId.get(ref.localId);
+                if (!file || !previewUrl) return null;
+                return {
+                  localId: ref.localId,
+                  file,
+                  filename: ref.filename || file.name,
+                  previewUrl
+                };
+              })
+              .filter((x): x is LocalImageItem => Boolean(x));
+            if (imgs.length === 0) return null;
+            return {
+              groupId: g.groupId,
+              images: imgs,
+              status: g.status,
+              suggestion: g.suggestion,
+              error: g.error,
+              addedToTable: g.addedToTable
+            } as AiImageGroup;
+          })
+          .filter((x): x is AiImageGroup => Boolean(x));
+
+        if (restoredDrafts.length > 0 || restoredGroups.length > 0) {
+          setDrafts(restoredDrafts);
+          setAiGroups(restoredGroups);
+          setLastLocalSavedAt(session.savedAt);
+          if (restoredDrafts.length > 0) setMode('table');
+          else if (restoredGroups.length > 0) setMode('ai_images');
+          setFeedback({
+            type: 'success',
+            message: `تمت استعادة مسودة محفوظة (${restoredDrafts.length} صف في الجدول، ${restoredGroups.length} مجموعة صور) تلقائياً.`
+          });
+        }
+      }
+      setHasHydratedDraft(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistCurrentDraft = useCallback(
+    async (showToast = false) => {
+      setIsSavingDraftLocal(true);
+      try {
+        if (drafts.length === 0 && aiGroups.length === 0) {
+          await clearBulkSessionLocally();
+          setLastLocalSavedAt(null);
+          return;
+        }
+        const filesByLocalId = new Map<string, File>();
+        const fileRefsMap = new Map<string, PersistedDraftImageMapping>();
+
+        const trackUrl = (url: string, fallbackName = 'product.jpg'): string => {
+          const file = pendingFilesRef.current.get(url);
+          if (!file) return url;
+          let lid = fileIdByUrlRef.current.get(url);
+          if (!lid) {
+            lid = makeLocalId('file');
+            fileIdByUrlRef.current.set(url, lid);
+          }
+          filesByLocalId.set(lid, file);
+          fileRefsMap.set(lid, {
+            localId: lid,
+            filename: file.name || fallbackName,
+            mimeType: file.type || 'image/jpeg'
+          });
+          return `idb://${lid}`;
+        };
+
+        const serializedDrafts = drafts.map((d) => ({
+          ...d,
+          images: d.images.map((u, idx) => trackUrl(u, d.imageFilenames[idx] || 'product.jpg'))
+        }));
+
+        const serializedGroups = aiGroups.map((g) => ({
+          groupId: g.groupId,
+          status: (g.status === 'analyzing' ? 'pending' : g.status) as 'pending' | 'done' | 'error',
+          suggestion: g.suggestion,
+          error: g.error,
+          addedToTable: g.addedToTable,
+          images: g.images.map((img) => {
+            fileIdByUrlRef.current.set(img.previewUrl, img.localId);
+            filesByLocalId.set(img.localId, img.file);
+            fileRefsMap.set(img.localId, {
+              localId: img.localId,
+              filename: img.filename,
+              mimeType: img.file.type || 'image/jpeg'
+            });
+            return {
+              localId: img.localId,
+              filename: img.filename,
+              mimeType: img.file.type || 'image/jpeg'
+            };
+          })
+        }));
+
+        const savedAt = new Date().toISOString();
+        const ok = await saveBulkSessionLocally(
+          {
+            savedAt,
+            drafts: serializedDrafts,
+            aiGroups: serializedGroups,
+            fileRefs: Array.from(fileRefsMap.values())
+          },
+          filesByLocalId
+        );
+        if (ok) {
+          setLastLocalSavedAt(savedAt);
+          if (showToast) {
+            setFeedback({
+              type: 'success',
+              message: 'تم حفظ المسودة محلياً مع الصور — يمكنك تحديث الصفحة أو العودة لاحقاً دون فقدان البيانات.'
+            });
+          }
+        }
+      } finally {
+        setIsSavingDraftLocal(false);
+      }
+    },
+    [drafts, aiGroups]
+  );
+
+  // Debounced auto-save whenever drafts or AI groups change
+  useEffect(() => {
+    if (!hasHydratedDraft) return;
+    const timer = setTimeout(() => {
+      void persistCurrentDraft(false);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [hasHydratedDraft, drafts, aiGroups, persistCurrentDraft]);
+
+  const flowerTypes = useMemo(() => {
+    const list = filterSettings?.flowerTypes || [];
+    return list.length > 0
+      ? list
+      : [
+          { id: 'ft_natural', value: 'natural', name: 'طبيعي', nameEn: 'Natural', isActive: true, order: 1 },
+          { id: 'ft_artificial', value: 'artificial', name: 'صناعي', nameEn: 'Artificial', isActive: true, order: 2 },
+          { id: 'ft_satin', value: 'satin', name: 'ستان', nameEn: 'Satin', isActive: true, order: 3 }
+        ];
+  }, [filterSettings]);
+
+  const validCategorySlugs = useMemo(
+    () => new Set(categories.map((c) => c.slug || c.id)),
+    [categories]
+  );
+
+  const getAuthHeaders = useCallback(async (json = true): Promise<Record<string, string>> => {
+    const user = auth.currentUser;
+    if (!user) throw new Error('يرجى تسجيل الدخول بحساب إداري لإتمام العملية.');
+    const token = await user.getIdToken();
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (json) headers['Content-Type'] = 'application/json';
+    return headers;
+  }, []);
+
+  const registerPreviewFile = useCallback((file: File): string => {
+    const url = URL.createObjectURL(file);
+    objectUrlsRef.current.push(url);
+    pendingFilesRef.current.set(url, file);
+    return url;
+  }, []);
+
+  // Live validation + duplicate detection across staging table
+  const validationMap = useMemo(() => {
+    const map = new Map<string, BulkRowValidationError[]>();
+    drafts.forEach((d, idx) => {
+      const errs = validateBulkProductDraft(d, idx, {
+        requireActiveImage: d.status === 'active',
+        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+      });
+      map.set(d.rowKey, errs);
+    });
+    return map;
+  }, [drafts, validCategorySlugs]);
+
+  const duplicates = useMemo(
+    () => detectBulkDuplicates(drafts, products),
+    [drafts, products]
+  );
+
+  const duplicateMap = useMemo(() => {
+    const map = new Map<string, typeof duplicates>();
+    duplicates.forEach((dup) => {
+      const list = map.get(dup.rowKey) || [];
+      list.push(dup);
+      map.set(dup.rowKey, list);
+    });
+    return map;
+  }, [duplicates]);
+
+  const counts = useMemo(() => {
+    let errorRows = 0;
+    let duplicateRows = 0;
+    let readyRows = 0;
+    drafts.forEach((d) => {
+      const hasErr = (validationMap.get(d.rowKey) || []).some((e) => e.severity === 'error');
+      const hasDup = (duplicateMap.get(d.rowKey) || []).length > 0;
+      if (hasErr) errorRows++;
+      if (hasDup) duplicateRows++;
+      if (!hasErr) readyRows++;
+    });
+    return { total: drafts.length, errorRows, duplicateRows, readyRows };
+  }, [drafts, validationMap, duplicateMap]);
+
+  const filteredDrafts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return drafts.filter((d) => {
+      const errs = validationMap.get(d.rowKey) || [];
+      const dups = duplicateMap.get(d.rowKey) || [];
+      const hasErr = errs.some((e) => e.severity === 'error');
+      if (rowFilter === 'errors' && !hasErr) return false;
+      if (rowFilter === 'duplicates' && dups.length === 0) return false;
+      if (rowFilter === 'ready' && hasErr) return false;
+      if (q) {
+        const hay = `${d.sku} ${d.name} ${d.nameEn} ${d.category} ${d.description}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [drafts, rowFilter, searchQuery, validationMap, duplicateMap]);
+
+  const allVisibleSelected =
+    filteredDrafts.length > 0 && filteredDrafts.every((d) => selectedKeys.has(d.rowKey));
+
+  // ==============================
+  // Excel / CSV Handlers
+  // ==============================
+  const handleDownloadTemplate = async () => {
+    setIsDownloadingTemplate(true);
+    setFeedback(null);
+    try {
+      const headers = await getAuthHeaders(false);
+      const res = await fetch('/api/admin/products/bulk-template', { headers });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || 'تعذر تحميل قالب Excel.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'flora-faten-bulk-template.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setFeedback({ type: 'success', message: 'تم تحميل قالب Excel الجاهز بنجاح.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'حدث خطأ أثناء تحميل القالب.' });
+    } finally {
+      setIsDownloadingTemplate(false);
+    }
+  };
+
+  const handleParseSpreadsheetFile = async (file: File) => {
+    const lower = file.name.toLowerCase();
+    if (/\.(xlsm|xlsb|xls|xltm|xlam)$/.test(lower)) {
+      setFeedback({
+        type: 'error',
+        message: 'ملفات الماكرو أو الصيغ القديمة (.xlsm/.xls/.xlsb) غير مسموحة لأسباب أمنية. يرجى الحفظ بصيغة .xlsx أو .csv.'
+      });
+      return;
+    }
+    if (!lower.endsWith('.xlsx') && !lower.endsWith('.csv') && !lower.endsWith('.tsv')) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار ملف بصيغة Excel (.xlsx) أو CSV (.csv) فقط.' });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFeedback({ type: 'error', message: 'حجم الملف يتجاوز الحد الأقصى المسموح به (5 ميجابايت).' });
+      return;
+    }
+
+    setIsImportingFile(true);
+    setFeedback(null);
+    setImportWarnings([]);
+    setExcelMatchNote(null);
+
+    try {
+      const fileBase64 = await readFileAsBase64(file);
+      const headers = await getAuthHeaders(true);
+      const res = await fetch('/api/admin/products/bulk-parse', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ filename: file.name, fileBase64 })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || 'تعذر قراءة ملف المنتجات.');
+      }
+      const importedDrafts: BulkProductDraft[] = Array.isArray(data.drafts) ? data.drafts : [];
+      setDrafts((prev) => [...prev, ...importedDrafts]);
+      setImportWarnings(Array.isArray(data.warnings) ? data.warnings : []);
+      setSaveResults([]);
+      setMode('table');
+      setFeedback({
+        type: data.truncated ? 'warning' : 'success',
+        message: data.truncated
+          ? `تم استيراد ${importedDrafts.length} منتجاً (الحد الأقصى للاستيراد الواحد هو ${MAX_BULK_IMPORT_ROWS} صف). راجع الجدول أدناه قبل الحفظ.`
+          : `تم استيراد ${importedDrafts.length} منتجاً من «${file.name}». يمكنك الآن ربط الصور ومراجعة الأخطاء والتكرار قبل الحفظ.`
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'حدث خطأ أثناء قراءة الملف.' });
+    } finally {
+      setIsImportingFile(false);
+    }
+  };
+
+  const handleMatchImagesUpload = (filesList: FileList | File[]) => {
+    const rawFiles = Array.from(filesList).slice(0, MAX_BULK_IMAGES_BATCH);
+    const files = rawFiles.filter((f) => {
+      if (!ACCEPTED_IMAGE_TYPES.has(f.type.toLowerCase())) return false;
+      if (f.size > MAX_IMAGE_BYTES) return false;
+      return true;
+    });
+    if (files.length === 0) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار صور صالحة (PNG / JPG / WebP بحد أقصى 5 ميجابايت لكل صورة).' });
+      return;
+    }
+    if (drafts.length === 0) {
+      setFeedback({ type: 'warning', message: 'أضف منتجات أو استورد ملف Excel أولاً قبل مطابقة الصور.' });
+      return;
+    }
+
+    const entries = files.map((file) => ({
+      filename: file.name,
+      urlOrKey: registerPreviewFile(file)
+    }));
+
+    const { assignments, unmatched } = matchImagesToDrafts(drafts, entries);
+    let matchedCount = 0;
+
+    setDrafts((prev) =>
+      prev.map((d) => {
+        const hit = assignments[d.rowKey] || [];
+        if (hit.length === 0) return d;
+        matchedCount += hit.length;
+        const merged = Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
+          0,
+          MAX_IMAGES_PER_PRODUCT
+        );
+        return { ...d, images: merged };
+      })
+    );
+
+    const msg =
+      unmatched.length > 0
+        ? `تم ربط ${matchedCount} صورة بالمنتجات المطابقة. تعذرت مطابقة ${unmatched.length} صورة: ${unmatched
+            .slice(0, 4)
+            .map((u) => u.filename)
+            .join('، ')}${unmatched.length > 4 ? '...' : ''}`
+        : `تمت مطابقة جميع الصور (${matchedCount} صورة) بالمنتجات بنجاح!`;
+    setExcelMatchNote(msg);
+    setFeedback({ type: unmatched.length > 0 ? 'warning' : 'success', message: msg });
+  };
+
+  // ==============================
+  // AI Image Studio Handlers
+  // ==============================
+  const handleAddAiImages = (filesList: FileList | File[]) => {
+    const incomingAll = Array.from(filesList);
+    const existingImagesCount = aiGroups.reduce((sum, g) => sum + g.images.length, 0);
+    const remainingSlots = Math.max(0, MAX_BULK_IMAGES_BATCH - existingImagesCount);
+    const incoming = incomingAll.slice(0, remainingSlots);
+    const valid: LocalImageItem[] = [];
+    const rejectedNames: string[] = [];
+
+    if (remainingSlots === 0) {
+      setFeedback({
+        type: 'warning',
+        message: `تم الوصول إلى الحد الأقصى للدفعة الحالية (${MAX_BULK_IMAGES_BATCH} صورة). احفظ الدفعة الحالية أولاً ثم أضف المزيد.`
+      });
+      return;
+    }
+
+    for (const file of incoming) {
+      if (!ACCEPTED_IMAGE_TYPES.has(file.type.toLowerCase()) || file.size > MAX_IMAGE_BYTES) {
+        rejectedNames.push(file.name);
+        continue;
+      }
+      const localId = makeLocalId('img');
+      const previewUrl = registerPreviewFile(file);
+      fileIdByUrlRef.current.set(previewUrl, localId);
+      valid.push({
+        localId,
+        file,
+        filename: file.name,
+        previewUrl
+      });
+    }
+
+    const cappedNotice =
+      incomingAll.length > remainingSlots
+        ? ` (تم قبول أول ${remainingSlots} صورة للالتزام بحد الدفعة ${MAX_BULK_IMAGES_BATCH})`
+        : '';
+
+    if (valid.length > 0) {
+      setAiGroups((prev) => [
+        ...prev,
+        ...valid.map((img) => ({
+          groupId: makeLocalId('grp'),
+          images: [img],
+          status: 'pending' as const
+        }))
+      ]);
+      setFeedback({
+        type: rejectedNames.length > 0 || cappedNotice ? 'warning' : 'success',
+        message:
+          rejectedNames.length > 0
+            ? `تمت إضافة ${valid.length} صورة${cappedNotice}. تم استبعاد ${rejectedNames.length} ملفاً غير مدعوم أو أكبر من 5 ميجابايت.`
+            : `تمت إضافة ${valid.length} صورة${cappedNotice}. يمكنك دمج عدة صور لنفس المنتج قبل بدء التحليل بالذكاء الاصطناعي.`
+      });
+    } else if (rejectedNames.length > 0) {
+      setFeedback({
+        type: 'error',
+        message: 'لم تُقبل الصور المرفوعة. الصيغ المسموحة: PNG / JPG / WebP بحد أقصى 5 ميجابايت.'
+      });
+    }
+  };
+
+  const handleMergeSelectedGroups = () => {
+    const targets = aiGroups.filter((g) => selectedGroupIds.has(g.groupId));
+    if (targets.length < 2) return;
+    const mergedImages = targets.flatMap((g) => g.images);
+    if (mergedImages.length > MAX_AI_IMAGES_PER_GROUP) {
+      setFeedback({
+        type: 'error',
+        message: `الحد الأقصى للصور في مجموعة المنتج الواحد هو ${MAX_AI_IMAGES_PER_GROUP} صور.`
+      });
+      return;
+    }
+    const primaryId = targets[0].groupId;
+    const mergedGroup: AiImageGroup = {
+      groupId: primaryId,
+      images: mergedImages,
+      status: 'pending'
+    };
+    const otherIds = new Set(targets.slice(1).map((g) => g.groupId));
+    setAiGroups((prev) =>
+      prev
+        .filter((g) => !otherIds.has(g.groupId))
+        .map((g) => (g.groupId === primaryId ? mergedGroup : g))
+    );
+    setSelectedGroupIds(new Set([primaryId]));
+    setFeedback({ type: 'success', message: `تم دمج ${mergedImages.length} صور داخل منتج واحد.` });
+  };
+
+  const handleSplitImageFromGroup = (groupId: string, localId: string) => {
+    setAiGroups((prev) => {
+      const idx = prev.findIndex((g) => g.groupId === groupId);
+      if (idx === -1) return prev;
+      const group = prev[idx];
+      if (group.images.length <= 1) return prev;
+      const targetImg = group.images.find((i) => i.localId === localId);
+      if (!targetImg) return prev;
+      const updatedGroup: AiImageGroup = {
+        ...group,
+        images: group.images.filter((i) => i.localId !== localId),
+        status: 'pending',
+        suggestion: undefined
+      };
+      const newGroup: AiImageGroup = {
+        groupId: makeLocalId('grp'),
+        images: [targetImg],
+        status: 'pending'
+      };
+      const next = [...prev];
+      next.splice(idx, 1, updatedGroup, newGroup);
+      return next;
+    });
+  };
+
+  const handleRemoveAiGroup = (groupId: string) => {
+    setAiGroups((prev) => prev.filter((g) => g.groupId !== groupId));
+    setSelectedGroupIds((prev) => {
+      const next = new Set(prev);
+      next.delete(groupId);
+      return next;
+    });
+  };
+
+  const pendingAiGroups = useMemo(
+    () => aiGroups.filter((g) => g.status === 'pending' || g.status === 'error'),
+    [aiGroups]
+  );
+
+  const aiModalTargets = useMemo(
+    () =>
+      aiModalTargetMode === 'selected'
+        ? aiGroups.filter((g) => selectedGroupIds.has(g.groupId))
+        : pendingAiGroups,
+    [aiModalTargetMode, aiGroups, selectedGroupIds, pendingAiGroups]
+  );
+
+  const handleCancelAiAnalysis = () => {
+    aiCancelRequestedRef.current = true;
+    aiAbortControllerRef.current?.abort();
+    setFeedback({
+      type: 'warning',
+      message: 'جاري إلغاء التحليل... تم الاحتفاظ بنتائج المنتجات التي اكتمل تحليلها بالفعل.'
+    });
+  };
+
+  const runAiAnalysisConfirmed = async () => {
+    setShowAiCostModal(false);
+    const targets = aiModalTargets;
+    if (targets.length === 0) return;
+
+    aiCancelRequestedRef.current = false;
+    setIsAnalyzingAi(true);
+    setAiProgress({ done: 0, total: targets.length });
+    setFeedback(null);
+
+    let successCount = 0;
+    let failCount = 0;
+    let stoppedByQuota = false;
+    let cancelledByUser = false;
+
+    try {
+      const headers = await getAuthHeaders(true);
+      for (let i = 0; i < targets.length; i++) {
+        if (aiCancelRequestedRef.current) {
+          cancelledByUser = true;
+          break;
+        }
+        const grp = targets[i];
+        setAiGroups((prev) =>
+          prev.map((g) => (g.groupId === grp.groupId ? { ...g, status: 'analyzing', error: undefined } : g))
+        );
+
+        const controller = new AbortController();
+        aiAbortControllerRef.current = controller;
+
+        try {
+          const imagesPayload = await Promise.all(
+            grp.images.map(async (img) => ({
+              filename: img.filename,
+              declaredMime: img.file.type === 'image/png' ? 'image/png' : 'image/jpeg',
+              dataUrlOrBase64: await compressImageForAi(img.file, 1280, 0.82)
+            }))
+          );
+
+          if (aiCancelRequestedRef.current) {
+            setAiGroups((prev) =>
+              prev.map((g) => (g.groupId === grp.groupId ? { ...g, status: 'pending', error: undefined } : g))
+            );
+            cancelledByUser = true;
+            break;
+          }
+
+          const res = await fetch('/api/admin/products/analyze-images', {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({ groupId: grp.groupId, images: imagesPayload })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success || !data.suggestion) {
+            if (res.status === 429 || data?.stopBatch === true || data?.code === 'QUOTA_EXHAUSTED') {
+              stoppedByQuota = true;
+              const quotaMsg =
+                data?.error ||
+                'تم الوصول إلى حد الاستخدام المجاني لنموذج Gemini. تم إيقاف التحليل تلقائياً دون الانتقال إلى نموذج مدفوع.';
+              setAiGroups((prev) =>
+                prev.map((g) =>
+                  g.groupId === grp.groupId ? { ...g, status: 'error', error: quotaMsg } : g
+                )
+              );
+              failCount++;
+              setFeedback({ type: 'warning', message: quotaMsg });
+              break;
+            }
+            throw new Error(data?.error || 'تعذر تحليل هذه المجموعة.');
+          }
+          setAiGroups((prev) =>
+            prev.map((g) =>
+              g.groupId === grp.groupId
+                ? { ...g, status: 'done', suggestion: data.suggestion, error: undefined, addedToTable: false }
+                : g
+            )
+          );
+          successCount++;
+        } catch (err: any) {
+          if (err?.name === 'AbortError' || aiCancelRequestedRef.current) {
+            setAiGroups((prev) =>
+              prev.map((g) => (g.groupId === grp.groupId ? { ...g, status: 'pending', error: undefined } : g))
+            );
+            cancelledByUser = true;
+            break;
+          }
+          failCount++;
+          setAiGroups((prev) =>
+            prev.map((g) =>
+              g.groupId === grp.groupId
+                ? { ...g, status: 'error', error: err?.message || 'فشل التحليل.' }
+                : g
+            )
+          );
+        } finally {
+          aiAbortControllerRef.current = null;
+        }
+        setAiProgress({ done: i + 1, total: targets.length });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'تعذر الاتصال بالخادم.' });
+    } finally {
+      setIsAnalyzingAi(false);
+      aiAbortControllerRef.current = null;
+    }
+
+    if (stoppedByQuota) return;
+    if (cancelledByUser) {
+      setFeedback({
+        type: 'warning',
+        message: `تم إلغاء التحليل. اكتمل تحليل ${successCount} منتج قبل الإلغاء ويمكنك استكمال الباقي لاحقاً.`
+      });
+      return;
+    }
+
+    setFeedback({
+      type: failCount > 0 ? 'warning' : 'success',
+      message:
+        failCount > 0
+          ? `اكتمل تحليل ${successCount} منتج، وفشل ${failCount}. راجع الملاحظات ثم أضف المقترحات للجدول لإدخال السعر والمخزون ونوع الورد يدوياً.`
+          : `تم تحليل ${successCount} منتج بنجاح! لم يتم اختراع أي أسعار أو مخزون أو نوع ورد — أضف المقترحات للجدول لاستكمالها.`
+    });
+  };
+
+  const handleAddAiSuggestionsToTable = (onlyGroupId?: string) => {
+    const targets = aiGroups.filter(
+      (g) => g.status === 'done' && g.suggestion && !g.addedToTable && (!onlyGroupId || g.groupId === onlyGroupId)
+    );
+    if (targets.length === 0) return;
+
+    const newDrafts: BulkProductDraft[] = targets.map((grp, idx) => {
+      const s = grp.suggestion!;
+      return {
+        rowKey: makeLocalId(`ai_${idx}`),
+        sku: '',
+        name: s.nameAr || '',
+        nameEn: s.nameEn || '',
+        description: s.descriptionAr || '',
+        descriptionEn: s.descriptionEn || '',
+        price: null, // NEVER invented by AI
+        discountPercent: null,
+        salePrice: null,
+        category: s.suggestedCategorySlug || '',
+        flowerType: s.flowerType || '',
+        flowerTypeConfidence: s.flowerTypeConfidence,
+        stock: null, // NEVER invented by AI
+        colors: parseColorNameList(s.suggestedColors, 0),
+        sizes: [],
+        occasions: s.suggestedOccasionIds || [],
+        seoKeywords: s.seoKeywords || [],
+        images: grp.images.map((img) => img.previewUrl),
+        imageFilenames: grp.images.map((img) => img.filename),
+        status: 'draft',
+        allowCardMessage: true,
+        aiGenerated: true,
+        aiNotes: s.notes
+      };
+    });
+
+    const addedIds = new Set(targets.map((t) => t.groupId));
+    setDrafts((prev) => [...prev, ...newDrafts]);
+    setAiGroups((prev) =>
+      prev.map((g) => (addedIds.has(g.groupId) ? { ...g, addedToTable: true } : g))
+    );
+    setMode('table');
+    setFeedback({
+      type: 'success',
+      message: `تمت إضافة ${newDrafts.length} مقترحاً إلى الجدول الجماعي كمسودات. يرجى تعبئة الأسعار والمخزون ومراجعة نوع الورد قبل الحفظ.`
+    });
+  };
+
+  // ==============================
+  // Bulk Table Inline Editing
+  // ==============================
+  const updateDraft = (rowKey: string, updater: (prev: BulkProductDraft) => BulkProductDraft) => {
+    setDrafts((prev) => prev.map((d) => (d.rowKey === rowKey ? updater(d) : d)));
+  };
+
+  const handlePriceChange = (rowKey: string, rawVal: string) => {
+    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    updateDraft(rowKey, (d) => {
+      const price = num !== null && Number.isFinite(num) ? roundCurrency(num) : null;
+      let salePrice = d.salePrice;
+      let discountPercent = d.discountPercent;
+      if (price !== null && price > 0) {
+        if (discountPercent !== null && discountPercent > 0 && discountPercent < 100) {
+          salePrice = computeSalePriceFromDiscount(price, discountPercent);
+        } else if (salePrice !== null && salePrice > 0 && salePrice < price) {
+          discountPercent = computeDiscountPercentFromPrices(price, salePrice);
+        } else {
+          salePrice = null;
+          discountPercent = null;
+        }
+      }
+      return { ...d, price, salePrice, discountPercent };
+    });
+  };
+
+  const handleDiscountChange = (rowKey: string, rawVal: string) => {
+    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    updateDraft(rowKey, (d) => {
+      if (num === null || !Number.isFinite(num) || num <= 0 || num >= 100) {
+        return { ...d, discountPercent: null, salePrice: null };
+      }
+      const discountPercent = Math.round(num);
+      const salePrice =
+        d.price !== null && d.price > 0 ? computeSalePriceFromDiscount(d.price, discountPercent) : null;
+      return { ...d, discountPercent, salePrice };
+    });
+  };
+
+  const handleSalePriceChange = (rowKey: string, rawVal: string) => {
+    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    updateDraft(rowKey, (d) => {
+      const salePrice = num !== null && Number.isFinite(num) ? roundCurrency(num) : null;
+      const discountPercent =
+        d.price !== null && salePrice !== null && salePrice > 0 && salePrice < d.price
+          ? computeDiscountPercentFromPrices(d.price, salePrice)
+          : null;
+      return { ...d, salePrice, discountPercent };
+    });
+  };
+
+  const handleAddBlankRow = () => {
+    const empty = createEmptyBulkDraft(drafts.length);
+    setDrafts((prev) => [...prev, empty]);
+    setMode('table');
+  };
+
+  const handleDuplicateRow = (rowKey: string) => {
+    setDrafts((prev) => {
+      const idx = prev.findIndex((d) => d.rowKey === rowKey);
+      if (idx === -1) return prev;
+      const copy: BulkProductDraft = {
+        ...prev[idx],
+        rowKey: makeLocalId('copy'),
+        sku: '',
+        sourceRowNumber: undefined,
+        name: `${prev[idx].name} (نسخة)`.slice(0, 200)
+      };
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
+  };
+
+  const handleDeleteRow = (rowKey: string) => {
+    setDrafts((prev) => prev.filter((d) => d.rowKey !== rowKey));
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(rowKey);
+      return next;
+    });
+  };
+
+  const handleRowImagePick = (filesList: FileList | null) => {
+    const rowKey = activeImageTargetRowRef.current;
+    if (!filesList || !rowKey) return;
+    const files = Array.from(filesList).filter(
+      (f) => ACCEPTED_IMAGE_TYPES.has(f.type.toLowerCase()) && f.size <= MAX_IMAGE_BYTES
+    );
+    if (files.length === 0) return;
+    const newUrls = files.map((f) => registerPreviewFile(f));
+    updateDraft(rowKey, (d) => ({
+      ...d,
+      images: Array.from(new Set([...d.images, ...newUrls])).slice(0, MAX_IMAGES_PER_PRODUCT)
+    }));
+    activeImageTargetRowRef.current = null;
+  };
+
+  const handleRemoveImageFromDraft = (rowKey: string, imgUrl: string) => {
+    updateDraft(rowKey, (d) => ({
+      ...d,
+      images: d.images.filter((u) => u !== imgUrl)
+    }));
+  };
+
+  const handleApplyBulkEdit = () => {
+    if (selectedKeys.size === 0) return;
+    const fixedPriceVal =
+      bulkFixedPrice.trim() !== '' && Number(bulkFixedPrice) > 0
+        ? roundCurrency(Number(bulkFixedPrice))
+        : null;
+    const stockVal = bulkStock.trim() !== '' ? Math.max(0, Math.round(Number(bulkStock))) : null;
+    const discountVal =
+      bulkDiscount.trim() !== '' && Number(bulkDiscount) >= 0 && Number(bulkDiscount) < 100
+        ? Math.round(Number(bulkDiscount))
+        : null;
+    const adjustVal = bulkPriceAdjustVal.trim() !== '' ? Number(bulkPriceAdjustVal) : null;
+
+    setDrafts((prev) =>
+      prev.map((d) => {
+        if (!selectedKeys.has(d.rowKey)) return d;
+        let next = { ...d };
+        if (bulkCategory) next.category = bulkCategory;
+        if (bulkFlowerType) {
+          next.flowerType = bulkFlowerType as any;
+          next.flowerTypeConfidence = 'confirmed';
+        }
+        if (stockVal !== null && Number.isFinite(stockVal)) next.stock = stockVal;
+        if (bulkStatus) next.status = bulkStatus;
+        if (fixedPriceVal !== null && Number.isFinite(fixedPriceVal)) {
+          next.price = fixedPriceVal;
+        } else if (adjustVal !== null && Number.isFinite(adjustVal) && next.price !== null && next.price > 0) {
+          const updatedPrice =
+            bulkPriceAdjustType === 'percent'
+              ? roundCurrency(next.price * (1 + adjustVal / 100))
+              : roundCurrency(next.price + adjustVal);
+          if (updatedPrice > 0) next.price = updatedPrice;
+        }
+        if (discountVal !== null) {
+          if (discountVal === 0) {
+            next.discountPercent = null;
+            next.salePrice = null;
+          } else {
+            next.discountPercent = discountVal;
+            next.salePrice =
+              next.price !== null && next.price > 0
+                ? computeSalePriceFromDiscount(next.price, discountVal)
+                : null;
+          }
+        } else if (next.discountPercent && next.price && next.price > 0) {
+          next.salePrice = computeSalePriceFromDiscount(next.price, next.discountPercent);
+        }
+        return next;
+      })
+    );
+    setFeedback({
+      type: 'success',
+      message: `تم تطبيق التعديل الموحد على ${selectedKeys.size} منتج محدد بنجاح.`
+    });
+  };
+
+  const handleExportCsv = () => {
+    if (drafts.length === 0) return;
+    const headers = [
+      'SKU',
+      'اسم المنتج بالعربية',
+      'اسم المنتج بالإنجليزية',
+      'الوصف بالعربية',
+      'الوصف بالإنجليزية',
+      'السعر الأصلي',
+      'نسبة الخصم %',
+      'السعر بعد الخصم',
+      'التصنيف',
+      'نوع الورد',
+      'المخزون',
+      'الألوان',
+      'المقاسات',
+      'المناسبات',
+      'أسماء الصور',
+      'الكلمات المفتاحية SEO',
+      'الحالة'
+    ];
+    const escape = (v: string) => `"${sanitizeSpreadsheetCell(v).replace(/"/g, '""')}"`;
+    const lines = [
+      headers.map(escape).join(','),
+      ...drafts.map((d) =>
+        [
+          d.sku,
+          d.name,
+          d.nameEn,
+          d.description,
+          d.descriptionEn,
+          d.price ?? '',
+          d.discountPercent ?? '',
+          d.salePrice ?? '',
+          d.category,
+          d.flowerType,
+          d.stock ?? '',
+          formatColorsToCell(d.colors),
+          formatSizesToCell(d.sizes),
+          d.occasions.join('، '),
+          d.imageFilenames.join(', '),
+          d.seoKeywords.join(', '),
+          d.status === 'active' ? 'نشط' : 'مسودة'
+        ]
+          .map((x) => escape(String(x)))
+          .join(',')
+      )
+    ];
+    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `flora-faten-bulk-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  // ==============================
+  // Chunked Bulk Upload & Save
+  // ==============================
+  const executeBulkSave = async (
+    targetRows: BulkProductDraft[],
+    action: 'keep_row_status' | 'draft' | 'publish',
+    overwriteExisting: boolean
+  ) => {
+    if (targetRows.length === 0) return;
+
+    setIsSaving(true);
+    setLastSaveAction(action);
+    setFeedback(null);
+    const accumulatedResults: BulkSaveRowResult[] = [];
+    const uploadedUrlCache = new Map<string, string>();
+    const imageUploadFailedRows = new Map<string, string>();
+
+    try {
+      // Phase 1: Upload any pending local blob image files in small safe batches
+      const uniquePendingUrls = new Set<string>();
+      targetRows.forEach((r) => {
+        r.images.forEach((u) => {
+          if (pendingFilesRef.current.has(u)) {
+            uniquePendingUrls.add(u);
+          }
+        });
+      });
+
+      const pendingList = Array.from(uniquePendingUrls);
+      if (pendingList.length > 0) {
+        setSaveProgress({ phase: 'uploading', done: 0, total: pendingList.length });
+        for (let i = 0; i < pendingList.length; i++) {
+          const blobUrl = pendingList[i];
+          const file = pendingFilesRef.current.get(blobUrl);
+          if (file) {
+            try {
+              const hostedUrl = await uploadProductImage(file);
+              uploadedUrlCache.set(blobUrl, hostedUrl);
+              // Update draft thumbnail URL permanently so retry skips re-uploading
+              pendingFilesRef.current.delete(blobUrl);
+            } catch (err: any) {
+              imageUploadFailedRows.set(
+                blobUrl,
+                err?.message || `فشل رفع الصورة: ${file.name}`
+              );
+            }
+          }
+          setSaveProgress({ phase: 'uploading', done: i + 1, total: pendingList.length });
+        }
+
+        // Persist uploaded URLs into drafts state right away (for idempotent retries)
+        if (uploadedUrlCache.size > 0) {
+          setDrafts((prev) =>
+            prev.map((d) => ({
+              ...d,
+              images: d.images.map((u) => uploadedUrlCache.get(u) || u)
+            }))
+          );
+        }
+      }
+
+      // Prepare rows with uploaded URLs; isolate rows whose image upload failed
+      const rowsReadyForServer: BulkProductDraft[] = [];
+      for (const row of targetRows) {
+        const failedImgUrl = row.images.find((u) => imageUploadFailedRows.has(u));
+        if (failedImgUrl) {
+          accumulatedResults.push({
+            rowKey: row.rowKey,
+            productId: row.sku || row.rowKey,
+            name: row.name,
+            sku: row.sku || undefined,
+            status: 'failed',
+            error: imageUploadFailedRows.get(failedImgUrl) || 'فشل رفع إحدى صور المنتج.'
+          });
+          continue;
+        }
+        rowsReadyForServer.push({
+          ...row,
+          images: row.images.map((u) => uploadedUrlCache.get(u) || u)
+        });
+      }
+
+      // Phase 2: Save to server in chunks of 10 (prevents Vercel timeouts)
+      const chunks = chunkArray(rowsReadyForServer, DEFAULT_BULK_SAVE_CHUNK_SIZE);
+      setSaveProgress({ phase: 'saving', done: 0, total: rowsReadyForServer.length });
+      const headers = await getAuthHeaders(true);
+      let processedCount = 0;
+
+      for (const chunk of chunks) {
+        try {
+          const res = await fetch('/api/admin/products/bulk-save', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              rows: chunk,
+              mode: action,
+              overwriteExisting,
+              autoTranslate: autoTranslateOnSave
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success) {
+            const errMsg = data?.error || `تعذر حفظ الدفعة (HTTP ${res.status}).`;
+            chunk.forEach((r) => {
+              accumulatedResults.push({
+                rowKey: r.rowKey,
+                productId: r.sku || r.rowKey,
+                name: r.name,
+                sku: r.sku || undefined,
+                status: 'failed',
+                error: errMsg
+              });
+            });
+          } else {
+            accumulatedResults.push(...(Array.isArray(data.results) ? data.results : []));
+          }
+        } catch (netErr: any) {
+          chunk.forEach((r) => {
+            accumulatedResults.push({
+              rowKey: r.rowKey,
+              productId: r.sku || r.rowKey,
+              name: r.name,
+              sku: r.sku || undefined,
+              status: 'failed',
+              error: netErr?.message || 'انقطع الاتصال بالخادم أثناء حفظ هذه الدفعة.'
+            });
+          });
+        }
+        processedCount += chunk.length;
+        setSaveProgress({ phase: 'saving', done: processedCount, total: rowsReadyForServer.length });
+      }
+
+      setSaveResults(accumulatedResults);
+
+      const created = accumulatedResults.filter((r) => r.status === 'created').length;
+      const updated = accumulatedResults.filter((r) => r.status === 'updated').length;
+      const skipped = accumulatedResults.filter((r) => r.status === 'skipped_duplicate').length;
+      const failed = accumulatedResults.filter((r) => r.status === 'failed').length;
+
+      setFeedback({
+        type: failed > 0 || skipped > 0 ? 'warning' : 'success',
+        message: `اكتملت العملية: ${created} تم إنشاؤه، ${updated} تم تحديثه، ${skipped} متخطى (موجود مسبقاً)، ${failed} فاشل.`
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'حدث خطأ غير متوقع أثناء الحفظ الجماعي.' });
+    } finally {
+      setIsSaving(false);
+      setSaveProgress({ phase: 'idle', done: 0, total: 0 });
+    }
+  };
+
+  const requestBulkSave = (action: 'keep_row_status' | 'draft' | 'publish', onlySelected = false) => {
+    const targetRows = onlySelected
+      ? drafts.filter((d) => selectedKeys.has(d.rowKey))
+      : drafts;
+
+    if (targetRows.length === 0) {
+      setFeedback({
+        type: 'warning',
+        message: onlySelected ? 'يرجى تحديد منتج واحد على الأقل للنشر.' : 'لا توجد منتجات في الجدول للحفظ.'
+      });
+      return;
+    }
+
+    const storeMatches = targetRows.filter((d) =>
+      (duplicateMap.get(d.rowKey) || []).some(
+        (m) => m.reason === 'id_in_store' || m.reason === 'sku_in_store' || m.reason === 'name_in_store'
+      )
+    );
+
+    if (storeMatches.length > 0) {
+      setPendingOverwritePrompt({
+        rows: targetRows,
+        action,
+        duplicateNames: storeMatches
+          .slice(0, 6)
+          .map((d) => d.name || d.sku || d.rowKey)
+      });
+      return;
+    }
+
+    void executeBulkSave(targetRows, action, false);
+  };
+
+  const handleRetryFailedOnly = () => {
+    const failedKeys = new Set(saveResults.filter((r) => r.status === 'failed').map((r) => r.rowKey));
+    const retryRows = drafts.filter((d) => failedKeys.has(d.rowKey));
+    if (retryRows.length === 0) return;
+    void executeBulkSave(retryRows, lastSaveAction, false);
+  };
+
+  const successResults = saveResults.filter((r) => r.status === 'created' || r.status === 'updated');
+  const skippedResults = saveResults.filter((r) => r.status === 'skipped_duplicate');
+  const failedResults = saveResults.filter((r) => r.status === 'failed');
+
+  return (
+    <div className="space-y-5 animate-fadeIn text-right" dir="rtl">
+      {/* Hidden per-row image picker */}
+      <input
+        ref={rowImageInputRef}
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          handleRowImagePick(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Header Bar */}
+      <div className="bg-white rounded-3xl border border-[#F8DDE6] p-5 md:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg md:text-xl font-black text-[#2D141E] flex items-center gap-2">
+            <FileSpreadsheet className="w-5 h-5 text-[#AD647D]" />
+            <span>إضافة منتجات بالجملة</span>
+          </h2>
+          <p className="text-xs text-[#6B4A58] mt-1">
+            أضف 60 منتجاً أو أكثر دفعة واحدة عبر ملف Excel / CSV، أو تحليل صور المنتجات بالذكاء الاصطناعي، أو التعديل المباشر من الجدول الجماعي مع حماية كاملة من التكرار والاستبدال غير المقصود.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void persistCurrentDraft(true)}
+            disabled={isSavingDraftLocal || (drafts.length === 0 && aiGroups.length === 0)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] text-[#4A2030] bg-white hover:bg-pink-50 transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isSavingDraftLocal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-[#AD647D]" />}
+            <span>
+              {lastLocalSavedAt ? 'حفظ المسودة محلياً ✓' : 'حفظ المسودة للاستكمال لاحقاً'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            disabled={isDownloadingTemplate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-[#C9A46A] text-[#5C4115] bg-[#FDF9F1] hover:bg-[#FAF1E0] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            {isDownloadingTemplate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            <span>تحميل قالب Excel جاهز</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleAddBlankRow}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>إضافة صف يدوي</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#F8DDE6] pb-3">
+        {[
+          { id: 'excel' as WorkspaceMode, label: 'استيراد Excel / CSV', icon: FileSpreadsheet },
+          {
+            id: 'ai_images' as WorkspaceMode,
+            label: `تحليل الصور بالذكاء الاصطناعي${aiGroups.length > 0 ? ` (${aiGroups.length})` : ''}`,
+            icon: Sparkles
+          },
+          {
+            id: 'table' as WorkspaceMode,
+            label: `الجدول الجماعي (${drafts.length})`,
+            icon: Layers
+          }
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = mode === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMode(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                active
+                  ? 'bg-[#AD647D] text-white shadow-xs'
+                  : 'bg-white text-[#4A2030] border border-[#F8DDE6] hover:bg-pink-50'
+              }`}
+            >
+              <Icon className={`w-4 h-4 ${active ? 'text-white' : 'text-[#C9A46A]'}`} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          className={`rounded-2xl border px-4 py-3 text-xs font-bold flex items-start justify-between gap-3 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : feedback.type === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+            aria-label="إغلاق الرسالة"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* MODE 1: EXCEL / CSV IMPORT */}
+      {mode === 'excel' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Spreadsheet Upload */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingExcel(true);
+            }}
+            onDragLeave={() => setIsDraggingExcel(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingExcel(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) void handleParseSpreadsheetFile(file);
+            }}
+            className={`bg-white rounded-3xl border-2 border-dashed p-6 md:p-8 text-center transition ${
+              isDraggingExcel ? 'border-[#AD647D] bg-[#FDF5F8]' : 'border-[#EBCAD6]'
+            }`}
+          >
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.csv,.tsv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleParseSpreadsheetFile(file);
+                e.target.value = '';
+              }}
+            />
+            <div className="w-12 h-12 rounded-2xl bg-[#FDF5F8] border border-[#F8DDE6] flex items-center justify-center mx-auto mb-3">
+              {isImportingFile ? (
+                <Loader2 className="w-6 h-6 text-[#AD647D] animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-6 h-6 text-[#AD647D]" />
+              )}
+            </div>
+            <h3 className="text-sm font-black text-[#2D141E]">اسحب ملف Excel (.xlsx) أو CSV هنا</h3>
+            <p className="text-xs text-[#6B4A58] mt-1">
+              يدعم النصوص العربية والإنجليزية، تعدد الصور، فحص الحماية من الملفات الضارة (حتى 5 ميجابايت و{MAX_BULK_IMPORT_ROWS} صفاً).
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <button
+                type="button"
+                disabled={isImportingFile}
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition cursor-pointer disabled:opacity-60"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>اختيار ملف</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadTemplate}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] text-[#4A2030] hover:bg-pink-50 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#C9A46A]" />
+                <span>تنزيل القالب</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Companion Multi-Image Matching */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingMatchImages(true);
+            }}
+            onDragLeave={() => setIsDraggingMatchImages(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingMatchImages(false);
+              if (e.dataTransfer.files?.length) {
+                handleMatchImagesUpload(e.dataTransfer.files);
+              }
+            }}
+            className={`bg-white rounded-3xl border-2 border-dashed p-6 md:p-8 text-center transition ${
+              isDraggingMatchImages ? 'border-[#C9A46A] bg-[#FDF9F1]' : 'border-[#E6D6BA]'
+            }`}
+          >
+            <input
+              ref={matchImagesInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleMatchImagesUpload(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <div className="w-12 h-12 rounded-2xl bg-[#FDF9F1] border border-[#E6D6BA] flex items-center justify-center mx-auto mb-3">
+              <Images className="w-6 h-6 text-[#C9A46A]" />
+            </div>
+            <h3 className="text-sm font-black text-[#2D141E]">مطابقة الصور تلقائياً بالـ SKU أو اسم الملف</h3>
+            <p className="text-xs text-[#6B4A58] mt-1">
+              ارفع صور المنتجات دفعة واحدة (مثل <span dir="ltr" className="font-mono">FF-001_1.jpg, FF-001_2.jpg</span>) ليتم ربط عدة صور بالمنتج نفسه تلقائياً.
+            </p>
+            <button
+              type="button"
+              onClick={() => matchImagesInputRef.current?.click()}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#C9A46A] text-[#5C4115] bg-[#FDF9F1] hover:bg-[#FAF1E0] transition cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>رفع صور للمطابقة</span>
+            </button>
+            {excelMatchNote && (
+              <p className="text-[11px] font-bold text-[#4A2030] mt-3 bg-[#FDF5F8] border border-[#F8DDE6] rounded-xl px-3 py-2">
+                {excelMatchNote}
+              </p>
+            )}
+          </div>
+
+          {importWarnings.length > 0 && (
+            <div className="lg:col-span-2 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-1.5">
+              <p className="text-xs font-black text-amber-900">ملاحظات الصفوف المستوردة ({importWarnings.length}):</p>
+              <ul className="text-[11px] text-amber-800 space-y-1 max-h-36 overflow-y-auto pr-4 list-disc">
+                {importWarnings.slice(0, 30).map((w, idx) => (
+                  <li key={`${w.rowKey}_${w.field}_${idx}`}>
+                    <span className="font-bold">صف {w.rowNumber}:</span> {w.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODE 2: AI IMAGE ANALYSIS */}
+      {mode === 'ai_images' && (
+        <div className="space-y-4">
+          {/* Drag & Drop Multi-image Picker */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingAiImages(true);
+            }}
+            onDragLeave={() => setIsDraggingAiImages(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingAiImages(false);
+              if (e.dataTransfer.files?.length) handleAddAiImages(e.dataTransfer.files);
+            }}
+            className={`bg-white rounded-3xl border-2 border-dashed p-6 text-center transition ${
+              isDraggingAiImages ? 'border-[#AD647D] bg-[#FDF5F8]' : 'border-[#EBCAD6]'
+            }`}
+          >
+            <input
+              ref={aiImagesInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleAddAiImages(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <div className="w-11 h-11 rounded-2xl bg-[#FDF5F8] border border-[#F8DDE6] flex items-center justify-center mx-auto mb-2.5">
+              <Sparkles className="w-5 h-5 text-[#AD647D]" />
+            </div>
+            <h3 className="text-sm font-black text-[#2D141E]">ارفع صور المنتجات لتحليلها واقتراح بياناتها تلقائياً</h3>
+            <p className="text-xs text-[#6B4A58] mt-1 max-w-2xl mx-auto">
+              يقترح الذكاء الاصطناعي الاسم والوصف بالعربية والإنجليزية والتصنيف والألوان والمناسبات والكلمات المفتاحية فقط — <strong className="text-[#4A2030]">لا يخترع أسعاراً أو كميات مخزون أو أنواع ورد غير مؤكدة</strong>.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <button
+                type="button"
+                onClick={() => aiImagesInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>اختيار عدة صور</span>
+              </button>
+              {selectedGroupIds.size >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleMergeSelectedGroups}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#C9A46A] text-[#5C4115] bg-[#FDF9F1] hover:bg-[#FAF1E0] transition cursor-pointer"
+                >
+                  <Merge className="w-3.5 h-3.5" />
+                  <span>دمج المحدد في منتج واحد ({selectedGroupIds.size})</span>
+                </button>
+              )}
+              {selectedGroupIds.size >= 1 && !isAnalyzingAi && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiModalTargetMode('selected');
+                    setShowAiCostModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#AD647D] text-[#AD647D] bg-[#FDF5F8] hover:bg-pink-100 transition cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>إعادة تحليل المحدد فقط ({selectedGroupIds.size})</span>
+                </button>
+              )}
+              {pendingAiGroups.length > 0 && !isAnalyzingAi && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiModalTargetMode('pending');
+                    setShowAiCostModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#2D141E] text-white hover:bg-[#4A2030] transition cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#C9A46A]" />
+                  <span>بدء التحليل ({pendingAiGroups.length} منتج)</span>
+                </button>
+              )}
+              {isAnalyzingAi && (
+                <button
+                  type="button"
+                  onClick={handleCancelAiAnalysis}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer"
+                >
+                  <StopCircle className="w-3.5 h-3.5" />
+                  <span>إلغاء التحليل</span>
+                </button>
+              )}
+              {aiGroups.some((g) => g.status === 'done' && !g.addedToTable) && (
+                <button
+                  type="button"
+                  onClick={() => handleAddAiSuggestionsToTable()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>إضافة كل المقترحات للجدول</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {isAnalyzingAi && (
+            <div className="bg-white rounded-2xl border border-[#F8DDE6] p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-[#4A2030]">
+                <span>جاري تحليل مجموعات الصور عبر الخادم الآمن (الباقة المجانية فقط)...</span>
+                <span className="tabular-nums">{aiProgress.done} / {aiProgress.total}</span>
+              </div>
+              <div className="w-full h-2 bg-[#F8DDE6] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#AD647D] transition-all duration-300"
+                  style={{ width: `${aiProgress.total ? (aiProgress.done / aiProgress.total) * 100 : 0}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Image Group Cards */}
+          {aiGroups.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {aiGroups.map((grp, idx) => {
+                const isSelected = selectedGroupIds.has(grp.groupId);
+                return (
+                  <div
+                    key={grp.groupId}
+                    className={`bg-white rounded-2xl border p-4 space-y-3 transition ${
+                      isSelected ? 'border-[#AD647D] ring-1 ring-[#AD647D]/30' : 'border-[#F8DDE6]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-[#2D141E] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => {
+                            setSelectedGroupIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(grp.groupId)) next.delete(grp.groupId);
+                              else next.add(grp.groupId);
+                              return next;
+                            });
+                          }}
+                          className="rounded accent-[#AD647D]"
+                        />
+                        <span>منتج #{idx + 1} ({grp.images.length} صور)</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAiGroup(grp.groupId)}
+                        className="text-gray-400 hover:text-rose-600 cursor-pointer"
+                        aria-label="حذف المجموعة"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {grp.images.map((img) => (
+                        <div key={img.localId} className="relative group w-20 h-20 rounded-xl overflow-hidden border border-[#F8DDE6] bg-pink-50">
+                          <img src={img.previewUrl} alt={img.filename} className="w-full h-full object-cover" />
+                          {grp.images.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleSplitImageFromGroup(grp.groupId, img.localId)}
+                              title="فصل كمنتج مستقل"
+                              className="absolute top-1 left-1 p-1 rounded-lg bg-white/90 text-[#4A2030] shadow-xs hover:bg-white cursor-pointer"
+                            >
+                              <Unlink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {grp.status === 'analyzing' && (
+                      <div className="text-xs text-[#AD647D] font-bold flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>جاري التحليل...</span>
+                      </div>
+                    )}
+
+                    {grp.status === 'error' && (
+                      <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                        {grp.error}
+                      </div>
+                    )}
+
+                    {grp.status === 'done' && grp.suggestion && (
+                      <div className="space-y-1.5 text-[11px] text-[#4A2030] border-t border-[#F8DDE6] pt-2.5">
+                        <p className="font-black text-xs text-[#2D141E]">{grp.suggestion.nameAr}</p>
+                        <p className="text-gray-500" dir="ltr">{grp.suggestion.nameEn}</p>
+                        <p className="text-[#6B4A58] line-clamp-2">{grp.suggestion.descriptionAr}</p>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] pt-1">
+                          <span><strong>التصنيف:</strong> {grp.suggestion.suggestedCategorySlug || 'غير محدد'}</span>
+                          <span>
+                            <strong>النوع:</strong> {grp.suggestion.flowerType || 'غير مؤكد'}{' '}
+                            {grp.suggestion.flowerTypeConfidence === 'uncertain' && (
+                              <span className="text-amber-700 font-bold">(بحاجة لتأكيد)</span>
+                            )}
+                          </span>
+                        </div>
+                        {grp.suggestion.suggestedColors.length > 0 && (
+                          <p><strong>الألوان:</strong> {grp.suggestion.suggestedColors.join('، ')}</p>
+                        )}
+                        <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                          {grp.suggestion.notes}
+                        </p>
+                        {!grp.addedToTable ? (
+                          <button
+                            type="button"
+                            onClick={() => handleAddAiSuggestionsToTable(grp.groupId)}
+                            className="w-full mt-2 py-1.5 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 transition cursor-pointer"
+                          >
+                            إضافة للجدول وإدخال السعر
+                          </button>
+                        ) : (
+                          <p className="text-emerald-700 font-bold pt-1 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> تمت الإضافة إلى الجدول
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* STAGING BULK TABLE (Visible in table mode or whenever drafts exist) */}
+      {(mode === 'table' || drafts.length > 0) && (
+        <div className="bg-white rounded-3xl border border-[#F8DDE6] shadow-xs overflow-hidden">
+          {/* Table Header & Filters */}
+          <div className="p-4 md:p-5 border-b border-[#F8DDE6] space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <h3 className="text-sm font-black text-[#2D141E]">
+                  جدول مراجعة المنتجات (<span className="tabular-nums">{counts.total}</span>)
+                </h3>
+                <span className="text-emerald-700 font-bold tabular-nums">جاهز: {counts.readyRows}</span>
+                {counts.errorRows > 0 && (
+                  <span className="text-rose-700 font-bold tabular-nums">أخطاء: {counts.errorRows}</span>
+                )}
+                {counts.duplicateRows > 0 && (
+                  <span className="text-amber-800 font-bold tabular-nums">مكرر: {counts.duplicateRows}</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="بحث بالاسم أو SKU..."
+                    className="pr-8 pl-3 py-1.5 rounded-xl border border-[#EBCAD6] text-xs w-44 focus:outline-none focus:border-[#AD647D]"
+                  />
+                </div>
+                <select
+                  value={rowFilter}
+                  onChange={(e) => setRowFilter(e.target.value as RowFilterMode)}
+                  className="px-3 py-1.5 rounded-xl border border-[#EBCAD6] text-xs bg-white focus:outline-none focus:border-[#AD647D]"
+                >
+                  <option value="all">الكل ({counts.total})</option>
+                  <option value="ready">جاهز ({counts.readyRows})</option>
+                  <option value="errors">صفوف بها أخطاء ({counts.errorRows})</option>
+                  <option value="duplicates">مكررات ({counts.duplicateRows})</option>
+                </select>
+                {drafts.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleExportCsv}
+                      className="px-3 py-1.5 rounded-xl border border-[#EBCAD6] text-xs font-bold text-[#4A2030] hover:bg-pink-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      تصدير CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrafts([]);
+                        setAiGroups([]);
+                        setSelectedKeys(new Set());
+                        setSelectedGroupIds(new Set());
+                        setSaveResults([]);
+                        setLastLocalSavedAt(null);
+                        void clearBulkSessionLocally();
+                      }}
+                      className="px-3 py-1.5 rounded-xl border border-rose-200 text-xs font-bold text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      مسح الجدول والمسودة
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Multi-select Bulk Edit Toolbar (Unified One-Click Controls) */}
+            {selectedKeys.size > 0 && (
+              <div className="bg-[#FDF5F8] border border-[#EBCAD6] rounded-2xl p-3 flex flex-wrap items-end gap-2.5 text-xs">
+                <span className="font-black text-[#2D141E] pb-1.5 pl-1 whitespace-nowrap">
+                  تعديل موحد ({selectedKeys.size}):
+                </span>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">سعر موحد (ر.س)</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={bulkFixedPrice}
+                    onChange={(e) => setBulkFixedPrice(e.target.value)}
+                    placeholder="مثال: 199"
+                    className="w-24 px-2 py-1.5 rounded-lg border border-[#AD647D]/60 bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">مخزون موحد</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={bulkStock}
+                    onChange={(e) => setBulkStock(e.target.value)}
+                    placeholder="مثال: 10"
+                    className="w-20 px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">تصنيف موحد</label>
+                  <select
+                    value={bulkCategory}
+                    onChange={(e) => setBulkCategory(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs"
+                  >
+                    <option value="">بدون تغيير</option>
+                    {categories.map((c) => (
+                      <option key={c.slug || c.id} value={c.slug || c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">خصم موحد %</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="99"
+                    value={bulkDiscount}
+                    onChange={(e) => setBulkDiscount(e.target.value)}
+                    placeholder="0 لإزالة"
+                    className="w-20 px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">نوع الورد</label>
+                  <select
+                    value={bulkFlowerType}
+                    onChange={(e) => setBulkFlowerType(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs"
+                  >
+                    <option value="">بدون تغيير</option>
+                    {flowerTypes.map((ft) => (
+                      <option key={ft.value} value={ft.value}>
+                        {ft.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end gap-1">
+                  <div>
+                    <label className="block text-[10px] text-[#6B4A58] mb-0.5">أو تعديل نسبي</label>
+                    <select
+                      value={bulkPriceAdjustType}
+                      onChange={(e) => setBulkPriceAdjustType(e.target.value as 'fixed_add' | 'percent')}
+                      className="px-1.5 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs"
+                    >
+                      <option value="percent">%</option>
+                      <option value="fixed_add">+/- ر.س</option>
+                    </select>
+                  </div>
+                  <input
+                    type="number"
+                    value={bulkPriceAdjustVal}
+                    onChange={(e) => setBulkPriceAdjustVal(e.target.value)}
+                    placeholder="10"
+                    className="w-16 px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[#6B4A58] mb-0.5">الحالة</label>
+                  <select
+                    value={bulkStatus}
+                    onChange={(e) => setBulkStatus(e.target.value as '' | 'draft' | 'active')}
+                    className="px-2 py-1.5 rounded-lg border border-[#EBCAD6] bg-white text-xs"
+                  >
+                    <option value="">بدون تغيير</option>
+                    <option value="draft">مسودة</option>
+                    <option value="active">نشط</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyBulkEdit}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#AD647D] text-white font-bold hover:bg-[#934E67] transition whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  تطبيق بضغطة واحدة
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Excel-like Responsive Table */}
+          {drafts.length === 0 ? (
+            <div className="p-10 text-center text-xs text-[#6B4A58] space-y-3">
+              <ImageIcon className="w-8 h-8 mx-auto text-[#EBCAD6]" />
+              <p>الجدول فارغ حالياً. استورد ملف Excel/CSV، أو ارفع صور المنتجات لتحليلها، أو أضف صفاً يدوياً.</p>
+              <button
+                type="button"
+                onClick={handleAddBlankRow}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl bg-[#AD647D] text-white font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة أول منتج</span>
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse min-w-[1460px]">
+                <thead>
+                  <tr className="bg-[#FDF5F8] text-[#4A2030] border-b border-[#EBCAD6]">
+                    <th className="p-2.5 w-9 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={() => {
+                          if (allVisibleSelected) {
+                            setSelectedKeys((prev) => {
+                              const next = new Set(prev);
+                              filteredDrafts.forEach((d) => next.delete(d.rowKey));
+                              return next;
+                            });
+                          } else {
+                            setSelectedKeys((prev) => {
+                              const next = new Set(prev);
+                              filteredDrafts.forEach((d) => next.add(d.rowKey));
+                              return next;
+                            });
+                          }
+                        }}
+                        className="accent-[#AD647D]"
+                      />
+                    </th>
+                    <th className="p-2.5 w-10 text-center">#</th>
+                    <th className="p-2.5 min-w-[130px] text-right">الصور</th>
+                    <th className="p-2.5 min-w-[100px] text-right">SKU</th>
+                    <th className="p-2.5 min-w-[170px] text-right">الاسم (عربي) *</th>
+                    <th className="p-2.5 min-w-[160px] text-right">الاسم (إنجليزي)</th>
+                    <th className="p-2.5 min-w-[180px] text-right">الوصف</th>
+                    <th className="p-2.5 w-24 text-right">السعر *</th>
+                    <th className="p-2.5 w-20 text-right">الخصم %</th>
+                    <th className="p-2.5 w-24 text-right">بعد الخصم</th>
+                    <th className="p-2.5 min-w-[140px] text-right">التصنيف *</th>
+                    <th className="p-2.5 min-w-[115px] text-right">نوع الورد</th>
+                    <th className="p-2.5 w-20 text-right">المخزون *</th>
+                    <th className="p-2.5 min-w-[130px] text-right">الألوان</th>
+                    <th className="p-2.5 min-w-[140px] text-right">المقاسات</th>
+                    <th className="p-2.5 min-w-[130px] text-right">المناسبات</th>
+                    <th className="p-2.5 w-24 text-right">الحالة</th>
+                    <th className="p-2.5 min-w-[150px] text-right">الفحص</th>
+                    <th className="p-2.5 w-20 text-center">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F8DDE6]">
+                  {filteredDrafts.map((d, rowIdx) => {
+                    const rowIssues = validationMap.get(d.rowKey) || [];
+                    const rowErrors = rowIssues.filter((e) => e.severity === 'error');
+                    const rowWarnings = rowIssues.filter((e) => e.severity === 'warning');
+                    const rowDups = duplicateMap.get(d.rowKey) || [];
+                    const isSelected = selectedKeys.has(d.rowKey);
+
+                    return (
+                      <tr
+                        key={d.rowKey}
+                        className={`align-top ${
+                          rowErrors.length > 0
+                            ? 'bg-rose-50/40'
+                            : rowDups.length > 0
+                            ? 'bg-amber-50/40'
+                            : isSelected
+                            ? 'bg-[#FDF5F8]/70'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <td className="p-2 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {
+                              setSelectedKeys((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(d.rowKey)) next.delete(d.rowKey);
+                                else next.add(d.rowKey);
+                                return next;
+                              });
+                            }}
+                            className="accent-[#AD647D] mt-2"
+                          />
+                        </td>
+                        <td className="p-2 text-center text-gray-500 font-bold tabular-nums pt-3">
+                          {d.sourceRowNumber ?? rowIdx + 1}
+                        </td>
+                        <td className="p-2">
+                          <div className="flex flex-wrap gap-1">
+                            {d.images.slice(0, 3).map((url) => (
+                              <div key={url} className="relative w-10 h-10 rounded-lg overflow-hidden border border-[#F8DDE6] bg-pink-50">
+                                <img src={url} alt="" className="w-full h-full object-cover" />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveImageFromDraft(d.rowKey, url)}
+                                  className="absolute top-0 left-0 bg-black/60 text-white p-0.5 rounded-br cursor-pointer"
+                                  aria-label="إزالة الصورة"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            ))}
+                            {d.images.length > 3 && (
+                              <span className="text-[10px] font-bold text-[#6B4A58] self-center">
+                                +{d.images.length - 3}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                activeImageTargetRowRef.current = d.rowKey;
+                                rowImageInputRef.current?.click();
+                              }}
+                              title="إضافة صور"
+                              className="w-10 h-10 rounded-lg border border-dashed border-[#AD647D]/50 text-[#AD647D] hover:bg-pink-50 flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={d.sku}
+                            dir="ltr"
+                            placeholder="FF-001"
+                            onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, sku: e.target.value }))}
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] font-mono text-[11px] bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={d.name}
+                            placeholder="اسم المنتج بالعربية"
+                            onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, name: e.target.value }))}
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs bg-white ${
+                              !d.name.trim() ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            }`}
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={d.nameEn}
+                            dir="ltr"
+                            placeholder="English name"
+                            onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, nameEn: e.target.value }))}
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <textarea
+                            rows={2}
+                            value={d.description}
+                            placeholder="وصف المنتج..."
+                            onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, description: e.target.value }))}
+                            className="w-full px-2 py-1 rounded-lg border border-[#EBCAD6] text-[11px] bg-white resize-none"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={d.price ?? ''}
+                            placeholder="السعر"
+                            onChange={(e) => handlePriceChange(d.rowKey, e.target.value)}
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums bg-white ${
+                              d.price === null || d.price <= 0 ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            }`}
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="0"
+                            max="99"
+                            value={d.discountPercent ?? ''}
+                            placeholder="%"
+                            onChange={(e) => handleDiscountChange(d.rowKey, e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs tabular-nums bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={d.salePrice ?? ''}
+                            placeholder="—"
+                            onChange={(e) => handleSalePriceChange(d.rowKey, e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs tabular-nums bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <select
+                            value={d.category}
+                            onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, category: e.target.value }))}
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs bg-white ${
+                              !d.category ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            }`}
+                          >
+                            <option value="">اختر التصنيف</option>
+                            {categories.map((c) => (
+                              <option key={c.slug || c.id} value={c.slug || c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-2">
+                          <select
+                            value={d.flowerType}
+                            onChange={(e) =>
+                              updateDraft(d.rowKey, (p) => ({
+                                ...p,
+                                flowerType: e.target.value as any,
+                                flowerTypeConfidence: 'confirmed'
+                              }))
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs bg-white"
+                          >
+                            <option value="">غير محدد</option>
+                            {flowerTypes.map((ft) => (
+                              <option key={ft.value} value={ft.value}>
+                                {ft.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={d.stock ?? ''}
+                            placeholder="الكمية"
+                            onChange={(e) =>
+                              updateDraft(d.rowKey, (p) => ({
+                                ...p,
+                                stock: e.target.value.trim() === '' ? null : Math.max(0, Math.round(Number(e.target.value)))
+                              }))
+                            }
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums bg-white ${
+                              d.stock === null ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            }`}
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={formatColorsToCell(d.colors)}
+                            placeholder="أحمر، وردي"
+                            onChange={(e) =>
+                              updateDraft(d.rowKey, (p) => ({
+                                ...p,
+                                colors: parseColorNameList(e.target.value, 0)
+                              }))
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-[11px] bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={formatSizesToCell(d.sizes)}
+                            placeholder="صغير:180 | كبير:280"
+                            onChange={(e) =>
+                              updateDraft(d.rowKey, (p) => ({
+                                ...p,
+                                sizes: parseSizesCell(e.target.value)
+                              }))
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-[11px] bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <select
+                            multiple
+                            value={d.occasions}
+                            onChange={(e) => {
+                              const picked = Array.from(e.target.selectedOptions).map((o) => o.value);
+                              updateDraft(d.rowKey, (p) => ({ ...p, occasions: picked }));
+                            }}
+                            className="w-full px-1.5 py-1 rounded-lg border border-[#EBCAD6] text-[11px] bg-white h-12"
+                          >
+                            {occasions.map((occ) => (
+                              <option key={occ.id} value={occ.id}>
+                                {occ.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="p-2">
+                          <select
+                            value={d.status}
+                            onChange={(e) =>
+                              updateDraft(d.rowKey, (p) => ({
+                                ...p,
+                                status: e.target.value === 'active' ? 'active' : 'draft'
+                              }))
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs bg-white"
+                          >
+                            <option value="draft">مسودة</option>
+                            <option value="active">نشط</option>
+                          </select>
+                        </td>
+                        <td className="p-2 text-[10px] space-y-1">
+                          {rowErrors.length > 0 && (
+                            <div className="text-rose-700 font-bold flex items-start gap-1">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <span>{rowErrors[0].message}</span>
+                            </div>
+                          )}
+                          {rowDups.length > 0 && (
+                            <div className="text-amber-800 font-bold flex items-start gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <span>{rowDups[0].message}</span>
+                            </div>
+                          )}
+                          {rowErrors.length === 0 && rowDups.length === 0 && (
+                            <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> جاهز للحفظ
+                            </span>
+                          )}
+                          {rowErrors.length === 0 && rowWarnings.length > 0 && (
+                            <p className="text-amber-700">{rowWarnings[0].message}</p>
+                          )}
+                        </td>
+                        <td className="p-2">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateRow(d.rowKey)}
+                              title="تكرار الصف"
+                              className="p-1.5 rounded-lg text-gray-500 hover:bg-pink-50 hover:text-[#AD647D] cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRow(d.rowKey)}
+                              title="حذف الصف"
+                              className="p-1.5 rounded-lg text-gray-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Save & Publish Action Footer */}
+          {drafts.length > 0 && (
+            <div className="p-4 md:p-5 border-t border-[#F8DDE6] bg-[#FDF9FB] space-y-3">
+              {isSaving && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#4A2030]">
+                    <span>
+                      {saveProgress.phase === 'uploading'
+                        ? 'جاري رفع الصور على دفعات آمنة...'
+                        : 'جاري حفظ المنتجات على دفعات في قاعدة البيانات...'}
+                    </span>
+                    <span className="tabular-nums">
+                      {saveProgress.done} / {saveProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-[#F8DDE6] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#AD647D] transition-all duration-300"
+                      style={{ width: `${saveProgress.total ? (saveProgress.done / saveProgress.total) * 100 : 0}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-[#4A2030] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoTranslateOnSave}
+                    onChange={(e) => setAutoTranslateOnSave(e.target.checked)}
+                    className="rounded accent-[#AD647D]"
+                  />
+                  <span>ترجمة تلقائية بالذكاء الاصطناعي (الباقة المجانية) للمنتجات التي تفتقد الاسم الإنجليزي</span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => requestBulkSave('draft', false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] bg-white text-[#4A2030] hover:bg-pink-50 transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5 text-[#AD647D]" />
+                    <span>حفظ كمسودة</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => requestBulkSave('keep_row_status', false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>حفظ جميع المنتجات</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving || selectedKeys.size === 0}
+                    onClick={() => requestBulkSave('publish', true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#2D141E] text-white hover:bg-[#4A2030] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5 text-[#C9A46A]" />
+                    <span>نشر المنتجات المحددة في المتجر ({selectedKeys.size})</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Results Summary Panel */}
+      {saveResults.length > 0 && (
+        <div className="bg-white rounded-3xl border border-[#F8DDE6] p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-black text-[#2D141E]">نتائج عملية الحفظ الجماعي</h3>
+            {failedResults.length > 0 && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleRetryFailedOnly}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 transition cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة محاولة المنتجات الفاشلة فقط ({failedResults.length})</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+              <p className="font-black text-emerald-800 tabular-nums">الناجحة ({successResults.length})</p>
+              <ul className="max-h-40 overflow-y-auto space-y-1 text-emerald-900">
+                {successResults.map((r) => (
+                  <li key={`${r.rowKey}_ok`} className="flex items-center justify-between gap-2">
+                    <span className="truncate">{r.name || r.productId}</span>
+                    <span className="text-[10px] shrink-0">{r.status === 'updated' ? 'مُحدَّث' : 'جديد'}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 space-y-1">
+              <p className="font-black text-amber-900 tabular-nums">تم تخطيها لمنع التكرار ({skippedResults.length})</p>
+              <ul className="max-h-40 overflow-y-auto space-y-1 text-amber-900">
+                {skippedResults.map((r) => (
+                  <li key={`${r.rowKey}_skip`}>
+                    <span className="font-bold">{r.name || r.productId}:</span> {r.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-3 space-y-1">
+              <p className="font-black text-rose-800 tabular-nums">الفاشلة ({failedResults.length})</p>
+              <ul className="max-h-40 overflow-y-auto space-y-1 text-rose-900">
+                {failedResults.map((r) => (
+                  <li key={`${r.rowKey}_fail`}>
+                    <span className="font-bold">{r.name || r.productId}:</span> {r.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit AI Cost / Quota Confirmation Modal */}
+      {showAiCostModal && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-black text-[#2D141E] flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#C9A46A]" />
+              <span>تأكيد تشغيل تحليل الصور بالذكاء الاصطناعي</span>
+            </h3>
+            <p className="text-xs text-[#6B4A58] leading-relaxed">
+              سيتم إرسال <strong>{aiModalTargets.length}</strong> مجموعة منتج (بإجمالي{' '}
+              <strong>{aiModalTargets.reduce((acc, g) => acc + g.images.length, 0)}</strong> صورة) إلى خادم تحليل الصور باستخدام نموذج الباقة المجانية (Gemini Free-Tier فقط). عند بلوغ الحد المجاني سيتوقف التحليل فوراً دون الانتقال لأي نموذج مدفوع.
+            </p>
+            <p className="text-[11px] font-bold text-[#4A2030] bg-[#FDF5F8] border border-[#F8DDE6] rounded-xl p-3">
+              ملاحظة أمان: لن يخترع الذكاء الاصطناعي أي أسعار أو كميات مخزون أو نوع ورد، ولن تُحفظ أي بيانات في المتجر قبل مراجعتك اليدوية.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAiCostModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#EBCAD6] text-xs font-bold text-[#4A2030] hover:bg-pink-50 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => void runAiAnalysisConfirmed()}
+                className="px-4 py-2 rounded-xl bg-[#AD647D] text-white text-xs font-bold hover:bg-[#934E67] cursor-pointer"
+              >
+                موافق، ابدأ التحليل
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Overwrite Duplicate Confirmation Modal */}
+      {pendingOverwritePrompt && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white rounded-3xl border border-[#F8DDE6] max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-black text-[#2D141E] flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              <span>تأكيد التعامل مع المنتجات الموجودة مسبقاً</span>
+            </h3>
+            <p className="text-xs text-[#6B4A58] leading-relaxed">
+              تطابق بعض الصفوف منتجات موجودة بالفعل في المتجر:
+            </p>
+            <ul className="text-xs font-bold text-[#4A2030] bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1 list-disc pr-5">
+              {pendingOverwritePrompt.duplicateNames.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+            <p className="text-[11px] text-[#6B4A58]">
+              اختر «تخطي المنتجات الموجودة» للحفاظ عليها دون تعديل (موصى به)، أو «تأكيد التحديث» لاستبدال بياناتها بالصفوف الجديدة.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingOverwritePrompt(null)}
+                className="px-3.5 py-2 rounded-xl border border-[#EBCAD6] text-xs font-bold text-[#4A2030] hover:bg-pink-50 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = pendingOverwritePrompt;
+                  setPendingOverwritePrompt(null);
+                  void executeBulkSave(p.rows, p.action, false);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
+              >
+                تخطي الموجود وحفظ الجديد فقط
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = pendingOverwritePrompt;
+                  setPendingOverwritePrompt(null);
+                  void executeBulkSave(p.rows, p.action, true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 cursor-pointer"
+              >
+                تأكيد التحديث والاستبدال
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

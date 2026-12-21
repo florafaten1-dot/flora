@@ -21,6 +21,14 @@ import {
   translateEntityRecord
 } from './src/lib/serverTranslation.js';
 import {
+  analyzeProductImagesWithGemini,
+  buildExcelTemplateBuffer,
+  executeBulkProductSaveBatch,
+  MAX_EXCEL_FILE_BYTES,
+  parseExcelOrCsvBuffer
+} from './src/lib/serverBulkProducts.js';
+import type { BulkFlowerTypeOption } from './src/lib/bulkProductUtils.js';
+import {
   canActorAssignRole,
   canActorModifyAccountStatus,
   maskOrderForGuestTracking,
@@ -200,6 +208,7 @@ app.use((req, res, next) => {
 
 const jsonBody1mb = express.json({ limit: '1mb' });
 const jsonBody8mb = express.json({ limit: '8mb' });
+const jsonBody12mb = express.json({ limit: '12mb' });
 const rawWebhook2mb = express.raw({ type: 'application/json', limit: '2mb' });
 app.use((req, res, next) => {
   if (req.path === '/api/email/webhook') {
@@ -207,6 +216,9 @@ app.use((req, res, next) => {
       return next();
     }
     return rawWebhook2mb(req, res, next);
+  }
+  if (req.path.startsWith('/api/admin/products/')) {
+    return jsonBody12mb(req, res, next);
   }
   if (req.path.startsWith('/api/reviews/')) {
     return jsonBody8mb(req, res, next);
@@ -4704,6 +4716,193 @@ const VALID_TRANSLATION_TYPES = new Set<TranslationEntityType>([
   'banner',
   'settings'
 ]);
+
+// ==========================================
+// Smart Bulk Products Admin APIs (Staff Only)
+// ==========================================
+async function loadBulkCatalogMetadata(authCtx: ServerAuthContext): Promise<{
+  categories: any[];
+  occasions: any[];
+  flowerTypes: BulkFlowerTypeOption[];
+}> {
+  const [categories, occasions, filterSettings] = await Promise.all([
+    listFirestoreCollectionServer<any>('categories', { limit: 200 }, authCtx).catch(() => []),
+    listFirestoreCollectionServer<any>('occasions', { limit: 200 }, authCtx).catch(() => []),
+    getFirestoreDocServer<Record<string, any>>('storeSettings', 'filterSettings', authCtx).catch(() => null)
+  ]);
+
+  const rawFlowerTypes = Array.isArray(filterSettings?.flowerTypes) ? filterSettings.flowerTypes : [];
+  const flowerTypes: BulkFlowerTypeOption[] =
+    rawFlowerTypes.length > 0
+      ? rawFlowerTypes
+          .filter((f: any) => f && typeof f.value === 'string' && f.value.trim())
+          .map((f: any) => ({
+            value: String(f.value).trim(),
+            label: String(f.name || f.label || f.value).trim(),
+            ...((f.nameEn || f.labelEn) ? { labelEn: String(f.nameEn || f.labelEn).trim() } : {})
+          }))
+      : [
+          { value: 'natural', label: 'طبيعي', labelEn: 'Natural' },
+          { value: 'artificial', label: 'صناعي', labelEn: 'Artificial' },
+          { value: 'satin', label: 'ستان', labelEn: 'Satin' }
+        ];
+
+  return { categories, occasions, flowerTypes };
+}
+
+app.get('/api/admin/products/bulk-template', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+  try {
+    const authCtx: ServerAuthContext = { userIdToken: auth.token };
+    const { categories, occasions, flowerTypes } = await loadBulkCatalogMetadata(authCtx);
+    const buffer = await buildExcelTemplateBuffer({ categories, occasions, flowerTypes });
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="flora-faten-bulk-template.xlsx"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(200).send(buffer);
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: redactSensitiveError(err?.message || 'تعذر إنشاء قالب Excel.')
+    });
+  }
+});
+
+app.post('/api/admin/products/bulk-parse', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+  try {
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename.trim().slice(0, 180) : '';
+    const fileBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+    if (!filename || !fileBase64) {
+      return res.status(400).json({
+        success: false,
+        error: 'يرجى إرفاق ملف Excel (.xlsx) أو CSV (.csv) صالح.'
+      });
+    }
+    const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/i, '');
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    if (buffer.length > MAX_EXCEL_FILE_BYTES) {
+      return res.status(413).json({
+        success: false,
+        error: 'حجم الملف يتجاوز الحد الأقصى المسموح به (5 ميجابايت).'
+      });
+    }
+    const authCtx: ServerAuthContext = { userIdToken: auth.token };
+    const { categories, occasions, flowerTypes } = await loadBulkCatalogMetadata(authCtx);
+    const parsed = await parseExcelOrCsvBuffer({
+      buffer,
+      filename,
+      categories,
+      occasions,
+      flowerTypes
+    });
+    return res.status(200).json({ success: true, ...parsed });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: redactSensitiveError(err?.message || 'تعذر قراءة الملف المرفوع.')
+    });
+  }
+});
+
+app.post('/api/admin/products/analyze-images', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  const rate = checkEmailRateLimit(`bulk-ai-img:${auth.staff.uid}`, 30, 60_000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      code: 'RATE_LIMITED',
+      stopBatch: true,
+      error: 'تم الوصول للحد المؤقت لطلبات تحليل الصور في الدقيقة. تم إيقاف الدفعة لحين انتهاء المهلة.'
+    });
+  }
+
+  try {
+    const groupId = typeof req.body?.groupId === 'string' ? req.body.groupId.trim().slice(0, 120) : `grp_${Date.now()}`;
+    const images = Array.isArray(req.body?.images) ? req.body.images : [];
+    const authCtx: ServerAuthContext = { userIdToken: auth.token };
+    const { categories, occasions, flowerTypes } = await loadBulkCatalogMetadata(authCtx);
+
+    const suggestion = await analyzeProductImagesWithGemini({
+      groupId,
+      images,
+      categories,
+      occasions,
+      flowerTypes
+    });
+    return res.status(200).json({ success: true, suggestion });
+  } catch (err: any) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 400;
+    return res.status(status).json({
+      success: false,
+      ...(err?.code ? { code: String(err.code) } : {}),
+      ...(err?.stopBatch ? { stopBatch: true } : {}),
+      error: redactSensitiveError(err?.message || 'تعذر تحليل الصور بالذكاء الاصطناعي.')
+    });
+  }
+});
+
+app.post('/api/admin/products/bulk-save', async (req, res) => {
+  const auth = await requireStaffAuth(req, res);
+  if (!auth) return;
+
+  try {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const rawMode = String(req.body?.mode || 'draft');
+    const mode: 'keep_row_status' | 'draft' | 'publish' =
+      rawMode === 'publish' ? 'publish' : rawMode === 'keep_row_status' ? 'keep_row_status' : 'draft';
+    const overwriteExisting = req.body?.overwriteExisting === true;
+    const autoTranslate = req.body?.autoTranslate === true;
+
+    const authCtx: ServerAuthContext = { userIdToken: auth.token };
+    const { categories } = await loadBulkCatalogMetadata(authCtx);
+
+    const outcome = await executeBulkProductSaveBatch({
+      rows,
+      mode,
+      overwriteExisting,
+      categories,
+      authContext: authCtx
+    });
+
+    // Optional non-blocking auto-translation for newly saved items missing English text
+    if (autoTranslate) {
+      const toTranslate = outcome.results
+        .filter((r) => r.status === 'created' || r.status === 'updated')
+        .slice(0, 5);
+      for (const item of toTranslate) {
+        const srcRow = rows.find((x: any) => String(x?.rowKey || '') === item.rowKey);
+        if (srcRow && srcRow.name && !String(srcRow.nameEn || '').trim()) {
+          getFirestoreDocServer<Record<string, any>>('products', item.productId, authCtx)
+            .then((savedRecord) => {
+              if (!savedRecord) return;
+              return translateEntityRecord({
+                entityType: 'product',
+                entityId: item.productId,
+                record: savedRecord,
+                userBearerToken: auth.token
+              });
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    return res.status(200).json({ success: true, ...outcome });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: redactSensitiveError(err?.message || 'تعذر حفظ دفعة المنتجات.')
+    });
+  }
+});
 
 app.get('/api/admin/translate/status', async (req, res) => {
   const auth = await requireStaffAuth(req, res);

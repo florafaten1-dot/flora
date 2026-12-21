@@ -57,7 +57,8 @@ import {
   History,
   Calendar,
   Mail,
-  Languages
+  Languages,
+  FileSpreadsheet
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { maskIban } from '../../lib/securityUtils';
@@ -107,6 +108,7 @@ import { AdminShareQrSection } from './AdminShareQrSection';
 import { ItemCustomizationEditor } from './ItemCustomizationEditor';
 import { TranslationManager } from './TranslationManager';
 import { TranslationStatusPanel } from './TranslationStatusPanel';
+import { BulkProductsManager } from './BulkProductsManager';
 import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 import { ReviewImageLightbox } from '../products/ReviewImageLightbox';
 import { buildSafeCsv, canActorAssignRole } from '../../lib/securityUtils';
@@ -166,7 +168,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearAllMockImages
   } = useStore();
 
-  type AdminTabId = 'overview' | 'orders' | 'support' | 'email_center' | 'products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'translations' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
+  type AdminTabId = 'overview' | 'orders' | 'support' | 'email_center' | 'products' | 'bulk_products' | 'packages' | 'categories' | 'bottom_nav' | 'inventory' | 'coupons' | 'announcements' | 'banners' | 'translations' | 'reviews' | 'settings' | 'reports' | 'affiliates' | 'users';
   const [activeTab, setActiveTab] = useState<AdminTabId>(
     initialAdminTab === 'support'
       ? 'support'
@@ -985,6 +987,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </button>
 
         <button
+          onClick={() => setActiveTab('bulk_products')}
+          className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
+            activeTab === 'bulk_products'
+              ? 'bg-[#AD647D] text-white shadow-xs'
+              : 'bg-white text-[#4A2030] hover:bg-pink-50 border border-[#F8DDE6]'
+          }`}
+        >
+          <FileSpreadsheet className="w-4 h-4 text-[#C9A46A]" />
+          <span>إضافة منتجات بالجملة</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('packages')}
           className={`py-2 px-4 rounded-2xl whitespace-nowrap transition flex items-center gap-1.5 ${
             activeTab === 'packages'
@@ -1701,6 +1715,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB 3A: SMART BULK PRODUCTS IMPORT & AI STUDIO */}
+      {activeTab === 'bulk_products' && <BulkProductsManager />}
 
       {/* TAB 3B: PACKAGES & OCCASIONS MANAGEMENT */}
       {activeTab === 'packages' && <PackagesManager />}
