@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import ExcelJS from 'exceljs';
 import { PNG } from 'pngjs';
 import {
@@ -23,6 +24,7 @@ import {
   executeBulkProductSaveBatch,
   inspectXlsxZipSafety,
   parseExcelOrCsvBuffer,
+  sanitizeXlsxBufferForTabularImport,
   type BulkSavePersistenceAdapter
 } from '../src/lib/serverBulkProducts.js';
 import { findProductByIdOrSlug, getPermanentProductUrl } from '../src/lib/shareLinks.js';
@@ -746,6 +748,258 @@ async function main() {
     const fields = extractTranslatableFields('product', imported as Record<string, any>);
     assert.ok(fields.some((f) => f.logicalKey === 'name' && f.arText === imported.name));
     assert.ok(fields.some((f) => f.logicalKey === 'description' && f.arText === imported.description));
+  });
+
+  // Helper: build minimal valid OOXML ZIP files for openpyxl / Excel regression testing
+  function makeZip(files: Array<{ name: string; data: Buffer }>): Buffer {
+    const locals: Buffer[] = [];
+    const cds: Buffer[] = [];
+    let offset = 0;
+    for (const f of files) {
+      const nameBuf = Buffer.from(f.name, 'utf8');
+      const comp = zlib.deflateRawSync(f.data);
+      const crc = ((zlib as any).crc32 ? (zlib as any).crc32(f.data) : 0) >>> 0;
+      const local = Buffer.alloc(30 + nameBuf.length);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(0, 6);
+      local.writeUInt16LE(8, 8);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(comp.length, 18);
+      local.writeUInt32LE(f.data.length, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(local, 30);
+      const cd = Buffer.alloc(46 + nameBuf.length);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(8, 10);
+      cd.writeUInt32LE(crc, 16);
+      cd.writeUInt32LE(comp.length, 20);
+      cd.writeUInt32LE(f.data.length, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      nameBuf.copy(cd, 46);
+      locals.push(local, comp);
+      cds.push(cd);
+      offset += local.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cds);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(files.length, 8);
+    eocd.writeUInt16LE(files.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cdBuf, eocd]);
+  }
+
+  function makeMinimalProductZipParts(opts: {
+    sheetExtraXml?: string;
+    sheetRelsXml?: string;
+    extraEntries?: Array<{ name: string; data: Buffer }>;
+    contentTypesExtra?: string;
+  }): Buffer {
+    const contentTypes = `<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  ${opts.contentTypesExtra || ''}
+</Types>`;
+    const rootRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+    const wbXml = `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Products" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+    const wbRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>`;
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>SKU</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>اسم المنتج بالعربية</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>السعر الأصلي</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>المخزون</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>التصنيف</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>FF-IMG-001</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>باقة جوري ملكية</t></is></c>
+      <c r="C2"><v>240</v></c>
+      <c r="D2"><v>10</v></c>
+      <c r="E2" t="inlineStr"><is><t>bouquets</t></is></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>FF-IMG-002</t></is></c>
+      <c r="B3" t="inlineStr"><is><t>فازة أبيض ناعم</t></is></c>
+      <c r="C3"><v>310</v></c>
+      <c r="D3"><v>6</v></c>
+      <c r="E3" t="inlineStr"><is><t>vases</t></is></c>
+    </row>
+  </sheetData>
+  ${opts.sheetExtraXml || ''}
+</worksheet>`;
+    const entries: Array<{ name: string; data: Buffer }> = [
+      { name: '[Content_Types].xml', data: Buffer.from(contentTypes, 'utf8') },
+      { name: '_rels/.rels', data: Buffer.from(rootRels, 'utf8') },
+      { name: 'xl/workbook.xml', data: Buffer.from(wbXml, 'utf8') },
+      { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(wbRels, 'utf8') },
+      { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml, 'utf8') }
+    ];
+    if (opts.sheetRelsXml) {
+      entries.push({ name: 'xl/worksheets/_rels/sheet1.xml.rels', data: Buffer.from(opts.sheetRelsXml, 'utf8') });
+    }
+    if (opts.extraEntries) {
+      entries.push(...opts.extraEntries);
+    }
+    return makeZip(entries);
+  }
+
+  await test('ExcelJS openpyxl default-namespace <wsDr> crash (anchors) is reproduced & fixed cleanly', async () => {
+    const png = new PNG({ width: 2, height: 2 });
+    const pngBuf = PNG.sync.write(png);
+    const openpyxlBuf = makeMinimalProductZipParts({
+      sheetExtraXml: '<drawing r:id="rId1"/>',
+      sheetRelsXml: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="/xl/drawings/drawing1.xml"/>
+</Relationships>`,
+      contentTypesExtra: '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>',
+      extraEntries: [
+        {
+          name: 'xl/drawings/drawing1.xml',
+          // Exact openpyxl pattern: default namespace without `xdr:` prefix causes ExcelJS model.drawings[name] === undefined
+          data: Buffer.from(
+            `<?xml version="1.0" encoding="UTF-8"?>
+<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <oneCellAnchor><from><col>5</col><colOff>0</colOff><row>1</row><rowOff>0</rowOff></from><ext cx="100000" cy="100000"/><pic><nvPicPr><cNvPr id="1" name="Picture 1"/><cNvPicPr/></nvPicPr><blipFill><a:blip r:embed="rId1"/></blipFill><spPr/></pic><clientData/></oneCellAnchor>
+</wsDr>`,
+            'utf8'
+          )
+        },
+        {
+          name: 'xl/drawings/_rels/drawing1.xml.rels',
+          data: Buffer.from(
+            `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/xl/media/image1.png"/>
+</Relationships>`,
+            'utf8'
+          )
+        },
+        { name: 'xl/media/image1.png', data: pngBuf }
+      ]
+    });
+
+    // Confirm raw ExcelJS literally fails with "Cannot read properties of undefined (reading 'anchors')"
+    let rawError = '';
+    try {
+      const rawWb = new ExcelJS.Workbook();
+      await rawWb.xlsx.load(openpyxlBuf as any);
+    } catch (e: any) {
+      rawError = String(e?.message || e);
+    }
+    assert.ok(rawError.includes('anchors'), `Expected raw ExcelJS anchors error, got: ${rawError}`);
+
+    // Now prove our parser handles it cleanly and detects embedded images
+    const parsed = await parseExcelOrCsvBuffer({
+      buffer: openpyxlBuf,
+      filename: 'openpyxl-with-images.xlsx',
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    assert.equal(parsed.drafts.length, 2);
+    assert.equal(parsed.drafts[0].sku, 'FF-IMG-001');
+    assert.equal(parsed.drafts[0].name, 'باقة جوري ملكية');
+    assert.equal(parsed.drafts[0].price, 240);
+    assert.equal(parsed.drafts[1].sku, 'FF-IMG-002');
+    assert.equal(parsed.embeddedImagesCount, 1);
+    assert.equal(parsed.hasDrawings, true);
+    assert.ok(parsed.warnings.some((w) => w.rowKey === '__file__' && w.message.includes('SKU')));
+
+    // Verify multiple separately uploaded images link cleanly to the imported products via SKU
+    const { assignments, unmatched } = matchImagesToDrafts(parsed.drafts, [
+      { filename: 'FF-IMG-001_1.png', urlOrKey: 'https://example.com/1a.png' },
+      { filename: 'FF-IMG-001_2.jpg', urlOrKey: 'https://example.com/1b.jpg' },
+      { filename: 'FF-IMG-001-alt.webp', urlOrKey: 'https://example.com/1c.webp' },
+      { filename: 'FF-IMG-002.png', urlOrKey: 'https://example.com/2a.png' }
+    ]);
+    assert.equal(unmatched.length, 0);
+    assert.equal(assignments[parsed.drafts[0].rowKey]?.length, 3);
+    assert.equal(assignments[parsed.drafts[1].rowKey]?.length, 1);
+  });
+
+  await test('Excel parser handles missing drawing XML, non-alphanumeric drawing_1.xml, dangling tablePart, and real ExcelJS embedded PNGs', async () => {
+    // Case A: Missing drawing1.xml referenced by sheet1.xml
+    const missingDrawingBuf = makeMinimalProductZipParts({
+      sheetExtraXml: '<drawing r:id="rId1"/><legacyDrawing r:id="rId2"/><tableParts count="1"><tablePart r:id="rId9"/></tableParts>',
+      sheetRelsXml: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="drawings/drawing_1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/>
+  <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table99.xml"/>
+</Relationships>`
+    });
+    const parsedA = await parseExcelOrCsvBuffer({
+      buffer: missingDrawingBuf,
+      filename: 'missing-drawing.xlsx',
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    assert.equal(parsedA.drafts.length, 2);
+    assert.equal(parsedA.drafts[0].sku, 'FF-IMG-001');
+
+    // Case B: Genuine ExcelJS workbook with embedded PNG images
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('المنتجات');
+    sheet.addRow(['SKU', 'اسم المنتج بالعربية', 'السعر الأصلي', 'المخزون', 'التصنيف']);
+    sheet.addRow(['FF-EMB-1', 'بوكيه التوليب الوردي', 195, 7, 'bouquets']);
+    sheet.addRow(['FF-EMB-2', 'باقة الأوركيد', 280, 4, 'bouquets']);
+    const pngBuf = PNG.sync.write(new PNG({ width: 16, height: 16 }));
+    const imgId = wb.addImage({ buffer: pngBuf as any, extension: 'png' });
+    sheet.addImage(imgId, 'F2:F2');
+    sheet.addImage(imgId, 'F3:F3');
+    const embeddedBuf = Buffer.from(await wb.xlsx.writeBuffer());
+    const parsedB = await parseExcelOrCsvBuffer({
+      buffer: embeddedBuf,
+      filename: 'excel-with-embedded-png.xlsx',
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    assert.equal(parsedB.drafts.length, 2);
+    assert.equal(parsedB.embeddedImagesCount, 1);
+    assert.equal(parsedB.hasDrawings, true);
+    assert.equal(sanitizeXlsxBufferForTabularImport(embeddedBuf).strippedPartsCount >= 3, true);
+  });
+
+  await test('Corrupted XLSX yields clear Arabic error and never exposes raw ExcelJS anchors message', async () => {
+    const brokenZip = makeZip([
+      { name: '[Content_Types].xml', data: Buffer.from('<invalid-xml', 'utf8') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook><broken', 'utf8') }
+    ]);
+    let message = '';
+    try {
+      await parseExcelOrCsvBuffer({
+        buffer: brokenZip,
+        filename: 'broken.xlsx',
+        categories: CATEGORIES,
+        occasions: OCCASIONS
+      });
+    } catch (e: any) {
+      message = String(e?.message || e);
+    }
+    assert.ok(message.length > 0);
+    assert.ok(!message.includes('Cannot read properties'));
+    assert.ok(/[\u0600-\u06FF]/.test(message), `Expected Arabic error message, got: ${message}`);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

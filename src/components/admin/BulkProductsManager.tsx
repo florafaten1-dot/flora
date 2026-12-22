@@ -513,11 +513,18 @@ export const BulkProductsManager: React.FC = () => {
       setImportWarnings(Array.isArray(data.warnings) ? data.warnings : []);
       setSaveResults([]);
       setMode('table');
+      const embeddedCount = Number(data.embeddedImagesCount) || 0;
+      const embeddedNote =
+        embeddedCount > 0
+          ? ` تم اكتشاف ${embeddedCount} صورة مضمّنة وتجاهلها بأمان؛ يمكنك الآن رفع صور المنتجات بشكل منفصل وربطها تلقائياً باستخدام SKU (عدة صور لكل منتج).`
+          : data.hasDrawings
+          ? ' تم تجاهل الرسومات/الأشكال الداخلية بأمان واستيراد بيانات المنتجات فقط.'
+          : '';
       setFeedback({
-        type: data.truncated ? 'warning' : 'success',
+        type: data.truncated || embeddedCount > 0 ? 'warning' : 'success',
         message: data.truncated
-          ? `تم استيراد ${importedDrafts.length} منتجاً (الحد الأقصى للاستيراد الواحد هو ${MAX_BULK_IMPORT_ROWS} صف). راجع الجدول أدناه قبل الحفظ.`
-          : `تم استيراد ${importedDrafts.length} منتجاً من «${file.name}». يمكنك الآن ربط الصور ومراجعة الأخطاء والتكرار قبل الحفظ.`
+          ? `تم استيراد ${importedDrafts.length} منتجاً (الحد الأقصى للاستيراد الواحد هو ${MAX_BULK_IMPORT_ROWS} صف).${embeddedNote} راجع الجدول أدناه قبل الحفظ.`
+          : `تم استيراد ${importedDrafts.length} منتجاً من «${file.name}».${embeddedNote} يمكنك الآن ربط الصور ومراجعة الأخطاء والتكرار قبل الحفظ.`
       });
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'حدث خطأ أثناء قراءة الملف.' });

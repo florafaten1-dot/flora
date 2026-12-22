@@ -1091,7 +1091,7 @@ export function matchImagesToDrafts<T extends MatchableImageEntry>(
 
     for (const { draft, sku } of skuCandidates) {
       const escaped = sku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pattern = new RegExp(`^${escaped}(?:[_\\-\\s(]\\d+\\)?)?$`, 'i');
+      const pattern = new RegExp(`^${escaped}(?:[_\\-\\s(][a-zA-Z0-9_\\-()]{1,24})?$`, 'i');
       if (stem === sku || pattern.test(stem)) {
         assignments[draft.rowKey].push(img);
         used.add(imgIdx);
