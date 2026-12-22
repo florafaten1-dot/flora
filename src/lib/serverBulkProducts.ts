@@ -16,8 +16,8 @@ import {
   MAX_BULK_IMPORT_ROWS,
   MAX_BULK_SAVE_CHUNK_SIZE,
   normalizeArabicSearchText,
+  normalizeBulkDraftForSave,
   normalizeImportedRow,
-  normalizeSku,
   parseCsvRows,
   sanitizeImportedCellValue,
   sanitizeSpreadsheetCell,
@@ -1462,33 +1462,16 @@ export async function executeBulkProductSaveBatch(options: ExecuteBulkSaveOption
   for (let i = 0; i < options.rows.length; i++) {
     const rawDraft = options.rows[i];
     const rowKey = String(rawDraft?.rowKey || `row_${i}`);
-    const cleanSku = normalizeSku(rawDraft?.sku);
-    const productId = buildProductIdFromSku(cleanSku, rowKey, rawDraft?.existingProductId);
-
-    const draft: BulkProductDraft = {
-      ...rawDraft,
-      rowKey,
-      sku: cleanSku,
-      name: String(rawDraft?.name ?? '').trim(),
-      nameEn: String(rawDraft?.nameEn ?? '').trim(),
-      description: String(rawDraft?.description ?? '').trim(),
-      descriptionEn: String(rawDraft?.descriptionEn ?? '').trim(),
-      category: String(rawDraft?.category ?? '').trim(),
-      colors: Array.isArray(rawDraft?.colors) ? rawDraft.colors : [],
-      sizes: Array.isArray(rawDraft?.sizes) ? rawDraft.sizes : [],
-      occasions: Array.isArray(rawDraft?.occasions) ? rawDraft.occasions : [],
-      seoKeywords: Array.isArray(rawDraft?.seoKeywords) ? rawDraft.seoKeywords : [],
-      images: Array.isArray(rawDraft?.images) ? rawDraft.images : [],
-      imageFilenames: Array.isArray(rawDraft?.imageFilenames) ? rawDraft.imageFilenames : [],
-      status: rawDraft?.status === 'active' ? 'active' : 'draft',
-      allowCardMessage: rawDraft?.allowCardMessage !== false
-    };
+    const draft = normalizeBulkDraftForSave(rawDraft, rowKey);
+    const cleanSku = draft.sku;
+    const productId = buildProductIdFromSku(cleanSku, rowKey, draft.existingProductId);
 
     const effectiveMode = options.mode;
     const isPublishingRow =
       effectiveMode === 'publish' || (effectiveMode === 'keep_row_status' && draft.status === 'active');
 
     const validationErrors = validateBulkProductDraft(draft, i, {
+      effectiveStatus: isPublishingRow ? 'active' : 'draft',
       requireActiveImage: isPublishingRow,
       validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
     }).filter((e) => e.severity === 'error');
@@ -1500,7 +1483,7 @@ export async function executeBulkProductSaveBatch(options: ExecuteBulkSaveOption
         name: draft.name,
         ...(cleanSku ? { sku: cleanSku } : {}),
         status: 'failed',
-        error: validationErrors[0].message
+        error: validationErrors.map((e) => e.message).join(' | ')
       });
       continue;
     }

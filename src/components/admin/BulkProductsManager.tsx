@@ -2,13 +2,18 @@ import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileSpreadsheet,
+  FolderOpen,
   Image as ImageIcon,
   Images,
   Layers,
+  Link2,
   Loader2,
   Merge,
   Plus,
@@ -18,6 +23,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Star,
   StopCircle,
   Trash2,
   Unlink,
@@ -48,8 +54,11 @@ import {
   MAX_BULK_IMAGES_BATCH,
   MAX_BULK_IMPORT_ROWS,
   MAX_IMAGES_PER_PRODUCT,
+  normalizeBulkDraftForSave,
   normalizeSku,
   parseColorNameList,
+  parseNullableInteger,
+  parseNullableNumber,
   parseSizesCell,
   sanitizeSpreadsheetCell,
   suggestColumnMapping,
@@ -62,6 +71,10 @@ import {
   type PersistedDraftImageMapping,
   saveBulkSessionLocally
 } from '../../lib/bulkDraftStorage';
+import {
+  extractImageFilesFromZip,
+  type RejectedZipEntry
+} from '../../lib/zipImageExtractor';
 import { roundCurrency } from '../../lib/discountUtils';
 
 type WorkspaceMode = 'excel' | 'ai_images' | 'table';
@@ -97,8 +110,81 @@ interface PendingSpreadsheetImport {
   mergeBySku: boolean;
 }
 
+interface UnmatchedImageItem {
+  id: string;
+  filename: string;
+  folderPath: string;
+  previewUrl: string;
+  file: File;
+}
+
 const ACCEPTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const ACCEPTED_IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+
+async function collectDroppedEntries(
+  dataTransfer: DataTransfer
+): Promise<Array<{ file: File; folderPath: string }>> {
+  const out: Array<{ file: File; folderPath: string }> = [];
+  const items = Array.from(dataTransfer.items || []);
+
+  const readEntry = (entry: any, parentPath: string): Promise<void> =>
+    new Promise((resolve) => {
+      if (!entry) {
+        resolve();
+        return;
+      }
+      if (entry.isFile) {
+        entry.file(
+          (file: File) => {
+            out.push({ file, folderPath: parentPath });
+            resolve();
+          },
+          () => resolve()
+        );
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const nextFolder = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+        const readBatch = () => {
+          reader.readEntries(
+            async (entries: any[]) => {
+              if (!entries || entries.length === 0) {
+                resolve();
+                return;
+              }
+              for (const child of entries) {
+                await readEntry(child, nextFolder);
+              }
+              readBatch();
+            },
+            () => resolve()
+          );
+        };
+        readBatch();
+      } else {
+        resolve();
+      }
+    });
+
+  if (items.length > 0 && typeof (items[0] as any).webkitGetAsEntry === 'function') {
+    for (const item of items) {
+      const entry = (item as any).webkitGetAsEntry?.();
+      if (entry) {
+        await readEntry(entry, '');
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  return Array.from(dataTransfer.files || []).map((file) => {
+    const rel = String((file as any).webkitRelativePath || '');
+    const parts = rel.split('/').filter(Boolean);
+    return {
+      file,
+      folderPath: parts.length > 1 ? parts.slice(0, -1).join('/') : ''
+    };
+  });
+}
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -132,7 +218,7 @@ export const BulkProductsManager: React.FC = () => {
   const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string | null>(null);
   const [isSavingDraftLocal, setIsSavingDraftLocal] = useState(false);
 
-  // Import state
+  // Import & Media Matching state
   const [isImportingFile, setIsImportingFile] = useState(false);
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
   const [importWarnings, setImportWarnings] = useState<BulkRowValidationError[]>([]);
@@ -140,8 +226,21 @@ export const BulkProductsManager: React.FC = () => {
   const [excelMatchNote, setExcelMatchNote] = useState<string | null>(null);
   const [isDraggingExcel, setIsDraggingExcel] = useState(false);
   const [isDraggingMatchImages, setIsDraggingMatchImages] = useState(false);
+  const [isProcessingImages, setIsProcessingImages] = useState(false);
+  const [imageImportProgress, setImageImportProgress] = useState<{ label: string; percent: number; done: number; total: number }>({
+    label: '',
+    percent: 0,
+    done: 0,
+    total: 0
+  });
+  const [unmatchedImages, setUnmatchedImages] = useState<UnmatchedImageItem[]>([]);
+  const [rejectedZipEntries, setRejectedZipEntries] = useState<RejectedZipEntry[]>([]);
+  const [manualAssignTargets, setManualAssignTargets] = useState<Record<string, string>>({});
+  const [managingImagesRowKey, setManagingImagesRowKey] = useState<string | null>(null);
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const matchImagesInputRef = useRef<HTMLInputElement | null>(null);
+  const matchFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const matchZipInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI Image Studio state
   const [aiGroups, setAiGroups] = useState<AiImageGroup[]>([]);
@@ -750,27 +849,186 @@ export const BulkProductsManager: React.FC = () => {
     });
   };
 
+  const processIncomingMediaBatch = async (
+    items: Array<{ file: File; folderPath: string }>
+  ) => {
+    if (items.length === 0) return;
+    setIsProcessingImages(true);
+    setRejectedZipEntries([]);
+    setImageImportProgress({ label: 'جاري فحص الملفات والصور...', percent: 5, done: 0, total: items.length });
+
+    const collectedFiles: Array<{ file: File; folderPath: string }> = [];
+    const rejected: RejectedZipEntry[] = [];
+
+    try {
+      const zipItems = items.filter((it) => it.file.name.toLowerCase().endsWith('.zip'));
+      const nonZipItems = items.filter((it) => !it.file.name.toLowerCase().endsWith('.zip'));
+
+      for (let z = 0; z < zipItems.length; z++) {
+        const zipFile = zipItems[z].file;
+        try {
+          const { files: extracted, result } = await extractImageFilesFromZip(zipFile, (p) => {
+            setImageImportProgress({
+              label: `جاري فك ضغط وفحص «${zipFile.name}» بأمان...`,
+              percent: p.percent,
+              done: p.done,
+              total: p.total
+            });
+          });
+          extracted.forEach((ex) => {
+            collectedFiles.push({
+              file: ex.file,
+              folderPath: ex.folderPath || zipItems[z].folderPath
+            });
+          });
+          rejected.push(...result.rejected);
+        } catch (zipErr: any) {
+          rejected.push({
+            name: zipFile.name,
+            reason: zipErr?.message || 'ملف ZIP غير آمن أو تالف.'
+          });
+        }
+      }
+
+      for (const item of nonZipItems) {
+        const f = item.file;
+        const lower = f.name.toLowerCase();
+        const isImg = ACCEPTED_IMAGE_TYPES.has(f.type.toLowerCase()) || ACCEPTED_IMAGE_EXT_RE.test(lower);
+        if (!isImg) {
+          if (lower !== '.ds_store' && lower !== 'thumbs.db' && lower !== 'desktop.ini') {
+            rejected.push({ name: f.name, reason: 'صيغة غير مدعومة (المسموح: JPG / JPEG / PNG / WebP / ZIP).' });
+          }
+          continue;
+        }
+        if (f.size > MAX_IMAGE_BYTES) {
+          rejected.push({ name: f.name, reason: 'حجم الصورة يتجاوز الحد الأقصى (5 ميجابايت).' });
+          continue;
+        }
+        collectedFiles.push(item);
+      }
+
+      const capped = collectedFiles.slice(0, MAX_BULK_IMAGES_BATCH);
+      if (collectedFiles.length > MAX_BULK_IMAGES_BATCH) {
+        rejected.push({
+          name: `${collectedFiles.length - MAX_BULK_IMAGES_BATCH} صورة إضافية`,
+          reason: `تم قبول أول ${MAX_BULK_IMAGES_BATCH} صورة فقط للالتزام بحد الدفعة الواحدة.`
+        });
+      }
+
+      if (rejected.length > 0) setRejectedZipEntries(rejected);
+
+      if (capped.length === 0) {
+        setFeedback({
+          type: 'error',
+          message:
+            rejected.length > 0
+              ? `لم تُقبل أي صورة صالحة. سبب الرفض: ${rejected[0].name} — ${rejected[0].reason}`
+              : 'يرجى اختيار صور صالحة (JPEG / JPG / PNG / WebP بحد أقصى 5 ميجابايت) أو ملف ZIP آمن.'
+        });
+        return;
+      }
+
+      const entries = capped.map((item, idx) => {
+        if (idx % 20 === 0 || idx === capped.length - 1) {
+          setImageImportProgress({
+            label: 'جاري تجهيز المعاينات ومطابقة الـ SKU...',
+            percent: Math.round(((idx + 1) / capped.length) * 100),
+            done: idx + 1,
+            total: capped.length
+          });
+        }
+        return {
+          filename: item.file.name,
+          folderPath: item.folderPath,
+          file: item.file,
+          urlOrKey: registerPreviewFile(item.file)
+        };
+      });
+
+      if (drafts.length === 0) {
+        setUnmatchedImages((prev) => [
+          ...prev,
+          ...entries.map((e) => ({
+            id: makeLocalId('unm'),
+            filename: e.filename,
+            folderPath: e.folderPath,
+            previewUrl: e.urlOrKey,
+            file: e.file
+          }))
+        ]);
+        const msg = `تم تجهيز ${entries.length} صورة بنجاح. استورد ملف Excel أو أضف منتجات ثم اضغط «إعادة المطابقة التلقائية» أو اربطها يدوياً.`;
+        setExcelMatchNote(msg);
+        setFeedback({ type: 'warning', message: msg });
+        return;
+      }
+
+      const { assignments, unmatched } = matchImagesToDrafts(drafts, entries);
+      let matchedCount = 0;
+
+      setDrafts((prev) =>
+        prev.map((d) => {
+          const hit = assignments[d.rowKey] || [];
+          if (hit.length === 0) return d;
+          matchedCount += hit.length;
+          const merged = Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
+            0,
+            MAX_IMAGES_PER_PRODUCT
+          );
+          const mergedNames = Array.from(new Set([...d.imageFilenames, ...hit.map((h) => h.filename)])).slice(
+            0,
+            MAX_IMAGES_PER_PRODUCT
+          );
+          return { ...d, images: merged, imageFilenames: mergedNames };
+        })
+      );
+
+      if (unmatched.length > 0) {
+        setUnmatchedImages((prev) => [
+          ...prev,
+          ...unmatched.map((u) => ({
+            id: makeLocalId('unm'),
+            filename: u.filename,
+            folderPath: u.folderPath,
+            previewUrl: u.urlOrKey,
+            file: u.file
+          }))
+        ]);
+      }
+
+      const rejectedNote = rejected.length > 0 ? ` (تم رفض ${rejected.length} ملفاً غير آمن أو غير مدعوم)` : '';
+      const msg =
+        unmatched.length > 0
+          ? `تم ربط ${matchedCount} صورة تلقائياً. بقيت ${unmatched.length} صورة غير مرتبطة يمكنك ربطها يدوياً أدناه${rejectedNote}.`
+          : `تمت مطابقة وربط جميع الصور (${matchedCount} صورة) بالمنتجات بنجاح${rejectedNote}!`;
+      setExcelMatchNote(msg);
+      setFeedback({ type: unmatched.length > 0 || rejected.length > 0 ? 'warning' : 'success', message: msg });
+    } finally {
+      setIsProcessingImages(false);
+      setImageImportProgress({ label: '', percent: 0, done: 0, total: 0 });
+    }
+  };
+
   const handleMatchImagesUpload = (filesList: FileList | File[]) => {
-    const rawFiles = Array.from(filesList).slice(0, MAX_BULK_IMAGES_BATCH);
-    const files = rawFiles.filter((f) => {
-      if (!ACCEPTED_IMAGE_TYPES.has(f.type.toLowerCase())) return false;
-      if (f.size > MAX_IMAGE_BYTES) return false;
-      return true;
+    const items = Array.from(filesList).map((file) => {
+      const rel = String((file as any).webkitRelativePath || '');
+      const parts = rel.split('/').filter(Boolean);
+      return {
+        file,
+        folderPath: parts.length > 1 ? parts.slice(0, -1).join('/') : ''
+      };
     });
-    if (files.length === 0) {
-      setFeedback({ type: 'error', message: 'يرجى اختيار صور صالحة (PNG / JPG / WebP بحد أقصى 5 ميجابايت لكل صورة).' });
-      return;
-    }
-    if (drafts.length === 0) {
-      setFeedback({ type: 'warning', message: 'أضف منتجات أو استورد ملف Excel أولاً قبل مطابقة الصور.' });
-      return;
-    }
+    void processIncomingMediaBatch(items);
+  };
 
-    const entries = files.map((file) => ({
-      filename: file.name,
-      urlOrKey: registerPreviewFile(file)
+  const handleAutoRematchUnmatched = () => {
+    if (unmatchedImages.length === 0 || drafts.length === 0) return;
+    const entries = unmatchedImages.map((u) => ({
+      id: u.id,
+      filename: u.filename,
+      folderPath: u.folderPath,
+      urlOrKey: u.previewUrl,
+      file: u.file
     }));
-
     const { assignments, unmatched } = matchImagesToDrafts(drafts, entries);
     let matchedCount = 0;
 
@@ -779,23 +1037,81 @@ export const BulkProductsManager: React.FC = () => {
         const hit = assignments[d.rowKey] || [];
         if (hit.length === 0) return d;
         matchedCount += hit.length;
-        const merged = Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
-          0,
-          MAX_IMAGES_PER_PRODUCT
-        );
-        return { ...d, images: merged };
+        return {
+          ...d,
+          images: Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
+            0,
+            MAX_IMAGES_PER_PRODUCT
+          ),
+          imageFilenames: Array.from(new Set([...d.imageFilenames, ...hit.map((h) => h.filename)])).slice(
+            0,
+            MAX_IMAGES_PER_PRODUCT
+          )
+        };
       })
     );
 
-    const msg =
-      unmatched.length > 0
-        ? `تم ربط ${matchedCount} صورة بالمنتجات المطابقة. تعذرت مطابقة ${unmatched.length} صورة: ${unmatched
-            .slice(0, 4)
-            .map((u) => u.filename)
-            .join('، ')}${unmatched.length > 4 ? '...' : ''}`
-        : `تمت مطابقة جميع الصور (${matchedCount} صورة) بالمنتجات بنجاح!`;
-    setExcelMatchNote(msg);
-    setFeedback({ type: unmatched.length > 0 ? 'warning' : 'success', message: msg });
+    setUnmatchedImages(
+      unmatched.map((u) => ({
+        id: u.id,
+        filename: u.filename,
+        folderPath: u.folderPath,
+        previewUrl: u.urlOrKey,
+        file: u.file
+      }))
+    );
+
+    setFeedback({
+      type: unmatched.length > 0 ? 'warning' : 'success',
+      message:
+        matchedCount > 0
+          ? `تمت إعادة المطابقة: رُبطت ${matchedCount} صورة جديدة وبقيت ${unmatched.length} صورة غير مرتبطة.`
+          : 'لم يُعثر على تطابق جديد. تأكد من SKU أو اربط الصور يدوياً.'
+    });
+  };
+
+  const handleManualAssignImage = (unmatchedId: string, targetRowKey: string) => {
+    if (!targetRowKey) return;
+    const img = unmatchedImages.find((u) => u.id === unmatchedId);
+    if (!img) return;
+    const target = drafts.find((d) => d.rowKey === targetRowKey);
+    if (!target) return;
+    if (target.images.length >= MAX_IMAGES_PER_PRODUCT) {
+      setFeedback({
+        type: 'warning',
+        message: `المنتج «${target.name || target.sku}» وصل إلى الحد الأقصى للصور (${MAX_IMAGES_PER_PRODUCT}).`
+      });
+      return;
+    }
+
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.rowKey === targetRowKey
+          ? {
+              ...d,
+              images: Array.from(new Set([...d.images, img.previewUrl])).slice(0, MAX_IMAGES_PER_PRODUCT),
+              imageFilenames: Array.from(new Set([...d.imageFilenames, img.filename])).slice(
+                0,
+                MAX_IMAGES_PER_PRODUCT
+              )
+            }
+          : d
+      )
+    );
+    setUnmatchedImages((prev) => prev.filter((u) => u.id !== unmatchedId));
+    setManualAssignTargets((prev) => {
+      const next = { ...prev };
+      delete next[unmatchedId];
+      return next;
+    });
+    setFeedback({
+      type: 'success',
+      message: `تم ربط الصورة «${img.filename}» بالمنتج «${target.name || target.sku}» بنجاح.`
+    });
+  };
+
+  const handleRemoveUnmatchedImage = (unmatchedId: string) => {
+    setUnmatchedImages((prev) => prev.filter((u) => u.id !== unmatchedId));
   };
 
   // ==============================
@@ -1125,7 +1441,7 @@ export const BulkProductsManager: React.FC = () => {
   };
 
   const handlePriceChange = (rowKey: string, rawVal: string) => {
-    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    const num = parseNullableNumber(rawVal);
     updateDraft(rowKey, (d) => {
       const price = num !== null && Number.isFinite(num) ? roundCurrency(num) : null;
       let salePrice = d.salePrice;
@@ -1145,7 +1461,7 @@ export const BulkProductsManager: React.FC = () => {
   };
 
   const handleDiscountChange = (rowKey: string, rawVal: string) => {
-    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    const num = parseNullableNumber(rawVal);
     updateDraft(rowKey, (d) => {
       if (num === null || !Number.isFinite(num) || num <= 0 || num >= 100) {
         return { ...d, discountPercent: null, salePrice: null };
@@ -1158,7 +1474,7 @@ export const BulkProductsManager: React.FC = () => {
   };
 
   const handleSalePriceChange = (rowKey: string, rawVal: string) => {
-    const num = rawVal.trim() === '' ? null : Number(rawVal);
+    const num = parseNullableNumber(rawVal);
     updateDraft(rowKey, (d) => {
       const salePrice = num !== null && Number.isFinite(num) ? roundCurrency(num) : null;
       const discountPercent =
@@ -1223,18 +1539,36 @@ export const BulkProductsManager: React.FC = () => {
     }));
   };
 
+  const handleSetPrimaryImage = (rowKey: string, imgUrl: string) => {
+    updateDraft(rowKey, (d) => {
+      if (!d.images.includes(imgUrl) || d.images[0] === imgUrl) return d;
+      return {
+        ...d,
+        images: [imgUrl, ...d.images.filter((u) => u !== imgUrl)]
+      };
+    });
+  };
+
+  const handleMoveImageOrder = (rowKey: string, fromIndex: number, direction: 'prev' | 'next') => {
+    updateDraft(rowKey, (d) => {
+      const toIndex = direction === 'prev' ? fromIndex - 1 : fromIndex + 1;
+      if (toIndex < 0 || toIndex >= d.images.length) return d;
+      const next = [...d.images];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return { ...d, images: next };
+    });
+  };
+
   const handleApplyBulkEdit = () => {
     if (selectedKeys.size === 0) return;
-    const fixedPriceVal =
-      bulkFixedPrice.trim() !== '' && Number(bulkFixedPrice) > 0
-        ? roundCurrency(Number(bulkFixedPrice))
-        : null;
-    const stockVal = bulkStock.trim() !== '' ? Math.max(0, Math.round(Number(bulkStock))) : null;
-    const discountVal =
-      bulkDiscount.trim() !== '' && Number(bulkDiscount) >= 0 && Number(bulkDiscount) < 100
-        ? Math.round(Number(bulkDiscount))
-        : null;
-    const adjustVal = bulkPriceAdjustVal.trim() !== '' ? Number(bulkPriceAdjustVal) : null;
+    const rawFixed = parseNullableNumber(bulkFixedPrice);
+    const fixedPriceVal = rawFixed !== null && rawFixed > 0 ? roundCurrency(rawFixed) : null;
+    const rawStock = parseNullableInteger(bulkStock);
+    const stockVal = rawStock !== null && rawStock >= 0 ? rawStock : null;
+    const rawDisc = parseNullableNumber(bulkDiscount);
+    const discountVal = rawDisc !== null && rawDisc >= 0 && rawDisc < 100 ? Math.round(rawDisc) : null;
+    const adjustVal = parseNullableNumber(bulkPriceAdjustVal);
 
     setDrafts((prev) =>
       prev.map((d) => {
@@ -1344,7 +1678,8 @@ export const BulkProductsManager: React.FC = () => {
   const executeBulkSave = async (
     targetRows: BulkProductDraft[],
     action: 'keep_row_status' | 'draft' | 'publish',
-    overwriteExisting: boolean
+    overwriteExisting: boolean,
+    options?: { isRetry?: boolean; localOnlyCount?: number }
   ) => {
     if (targetRows.length === 0) return;
 
@@ -1356,9 +1691,12 @@ export const BulkProductsManager: React.FC = () => {
     const imageUploadFailedRows = new Map<string, string>();
 
     try {
-      // Phase 1: Upload any pending local blob image files in small safe batches
+      // Phase 1: Normalize numbers right before upload & save so exact table values reach server
+      const normalizedRows = targetRows.map((r, i) => normalizeBulkDraftForSave(r, r.rowKey || `row_${i}`));
+
+      // Phase 2: Upload any pending local blob image files safely with progress %
       const uniquePendingUrls = new Set<string>();
-      targetRows.forEach((r) => {
+      normalizedRows.forEach((r) => {
         r.images.forEach((u) => {
           if (pendingFilesRef.current.has(u)) {
             uniquePendingUrls.add(u);
@@ -1376,7 +1714,7 @@ export const BulkProductsManager: React.FC = () => {
             try {
               const hostedUrl = await uploadProductImage(file);
               uploadedUrlCache.set(blobUrl, hostedUrl);
-              // Update draft thumbnail URL permanently so retry skips re-uploading
+              // Keep uploaded URL cached on draft so retry never re-uploads succeeded images
               pendingFilesRef.current.delete(blobUrl);
             } catch (err: any) {
               imageUploadFailedRows.set(
@@ -1401,7 +1739,7 @@ export const BulkProductsManager: React.FC = () => {
 
       // Prepare rows with uploaded URLs; isolate rows whose image upload failed
       const rowsReadyForServer: BulkProductDraft[] = [];
-      for (const row of targetRows) {
+      for (const row of normalizedRows) {
         const failedImgUrl = row.images.find((u) => imageUploadFailedRows.has(u));
         if (failedImgUrl) {
           accumulatedResults.push({
@@ -1420,7 +1758,7 @@ export const BulkProductsManager: React.FC = () => {
         });
       }
 
-      // Phase 2: Save to server in chunks of 10 (prevents Vercel timeouts)
+      // Phase 3: Save to server in chunks of 10 (prevents Vercel timeouts)
       const chunks = chunkArray(rowsReadyForServer, DEFAULT_BULK_SAVE_CHUNK_SIZE);
       setSaveProgress({ phase: 'saving', done: 0, total: rowsReadyForServer.length });
       const headers = await getAuthHeaders(true);
@@ -1470,16 +1808,28 @@ export const BulkProductsManager: React.FC = () => {
         setSaveProgress({ phase: 'saving', done: processedCount, total: rowsReadyForServer.length });
       }
 
-      setSaveResults(accumulatedResults);
+      // Merge retry results with prior results so already-succeeded items are preserved
+      const mergedResults = (() => {
+        if (!options?.isRetry || saveResults.length === 0) return accumulatedResults;
+        const map = new Map<string, BulkSaveRowResult>();
+        saveResults.forEach((r) => map.set(r.rowKey, r));
+        accumulatedResults.forEach((r) => map.set(r.rowKey, r));
+        return Array.from(map.values());
+      })();
+      setSaveResults(mergedResults);
 
-      const created = accumulatedResults.filter((r) => r.status === 'created').length;
-      const updated = accumulatedResults.filter((r) => r.status === 'updated').length;
-      const skipped = accumulatedResults.filter((r) => r.status === 'skipped_duplicate').length;
-      const failed = accumulatedResults.filter((r) => r.status === 'failed').length;
+      const created = mergedResults.filter((r) => r.status === 'created').length;
+      const updated = mergedResults.filter((r) => r.status === 'updated').length;
+      const skipped = mergedResults.filter((r) => r.status === 'skipped_duplicate').length;
+      const failed = mergedResults.filter((r) => r.status === 'failed').length;
+      const localOnlyNote =
+        options?.localOnlyCount && options.localOnlyCount > 0
+          ? ` وتم الاحتفاظ بـ ${options.localOnlyCount} مسودة غير مكتملة محلياً دون نشرها (لاستكمال الحقول الناقصة).`
+          : '';
 
       setFeedback({
-        type: failed > 0 || skipped > 0 ? 'warning' : 'success',
-        message: `اكتملت العملية: ${created} تم إنشاؤه، ${updated} تم تحديثه، ${skipped} متخطى (موجود مسبقاً)، ${failed} فاشل.`
+        type: failed > 0 || skipped > 0 || (options?.localOnlyCount || 0) > 0 ? 'warning' : 'success',
+        message: `اكتملت العملية: ${created} تم إنشاؤه، ${updated} تم تحديثه، ${skipped} متخطى (موجود مسبقاً)، ${failed} فاشل.${localOnlyNote}`
       });
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'حدث خطأ غير متوقع أثناء الحفظ الجماعي.' });
@@ -1489,15 +1839,96 @@ export const BulkProductsManager: React.FC = () => {
     }
   };
 
-  const requestBulkSave = (action: 'keep_row_status' | 'draft' | 'publish', onlySelected = false) => {
-    const targetRows = onlySelected
+  const requestBulkSave = async (action: 'keep_row_status' | 'draft' | 'publish', onlySelected = false) => {
+    const rawTargets = onlySelected
       ? drafts.filter((d) => selectedKeys.has(d.rowKey))
       : drafts;
 
-    if (targetRows.length === 0) {
+    if (rawTargets.length === 0) {
       setFeedback({
         type: 'warning',
         message: onlySelected ? 'يرجى تحديد منتج واحد على الأقل للنشر.' : 'لا توجد منتجات في الجدول للحفظ.'
+      });
+      return;
+    }
+
+    const targetRows = rawTargets.map((r, i) => normalizeBulkDraftForSave(r, r.rowKey || `row_${i}`));
+
+    // Draft mode: ALWAYS persist full table (including incomplete rows + local images) locally first.
+    // Send only Firestore-complete rows as unpublished drafts (isActive=false); never invent fake prices.
+    if (action === 'draft') {
+      await persistCurrentDraft(false);
+      const completeForStore: BulkProductDraft[] = [];
+      let incompleteLocalCount = 0;
+
+      targetRows.forEach((row, idx) => {
+        const errs = validateBulkProductDraft(row, idx, {
+          effectiveStatus: 'draft',
+          requireActiveImage: false,
+          validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+        }).filter((e) => e.severity === 'error');
+        if (errs.length === 0) {
+          completeForStore.push(row);
+        } else {
+          incompleteLocalCount++;
+        }
+      });
+
+      if (completeForStore.length === 0) {
+        setFeedback({
+          type: 'warning',
+          message: `تم حفظ جميع الصفوف (${incompleteLocalCount}) كمسودات محلية بأمان مع صورها لاستكمال الحقول الناقصة لاحقاً (لا يمكن رفع صفوف ناقصة السعر أو التصنيف أو الاسم إلى قاعدة المتجر).`
+        });
+        return;
+      }
+
+      const storeMatches = completeForStore.filter((d) =>
+        (duplicateMap.get(d.rowKey) || []).some(
+          (m) => m.reason === 'id_in_store' || m.reason === 'sku_in_store' || m.reason === 'name_in_store'
+        )
+      );
+      if (storeMatches.length > 0) {
+        setPendingOverwritePrompt({
+          rows: completeForStore,
+          action: 'draft',
+          duplicateNames: storeMatches.slice(0, 6).map((d) => d.name || d.sku || d.rowKey)
+        });
+        return;
+      }
+
+      void executeBulkSave(completeForStore, 'draft', false, { localOnlyCount: incompleteLocalCount });
+      return;
+    }
+
+    // Strict Unified Pre-Flight Validation for FINAL SAVE (`keep_row_status`) & PUBLISH (`publish`)
+    const invalidSummary: Array<{ label: string; fields: string }> = [];
+    for (let i = 0; i < targetRows.length; i++) {
+      const row = targetRows[i];
+      const isPublishingRow = action === 'publish' || (action === 'keep_row_status' && row.status === 'active');
+      const errs = validateBulkProductDraft(row, i, {
+        effectiveStatus: isPublishingRow ? 'active' : 'draft',
+        requireActiveImage: isPublishingRow,
+        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+      }).filter((e) => e.severity === 'error');
+      if (errs.length > 0) {
+        invalidSummary.push({
+          label: row.name || row.sku || `صف ${row.sourceRowNumber ?? i + 1}`,
+          fields: errs.map((e) => e.message).join('، ')
+        });
+      }
+    }
+
+    if (invalidSummary.length > 0) {
+      setRowFilter('errors');
+      const preview = invalidSummary
+        .slice(0, 4)
+        .map((it) => `«${it.label}»: ${it.fields}`)
+        .join(' — ');
+      setFeedback({
+        type: 'error',
+        message: `تم منع ${action === 'publish' ? 'النشر' : 'الحفظ النهائي'}: توجد ${invalidSummary.length} منتجات غير مكتملة (${preview}${
+          invalidSummary.length > 4 ? ' ...' : ''
+        }). أكمل الحقول المميزة بالأحمر أو احفظها كمسودة غير منشورة.`
       });
       return;
     }
@@ -1524,9 +1955,36 @@ export const BulkProductsManager: React.FC = () => {
 
   const handleRetryFailedOnly = () => {
     const failedKeys = new Set(saveResults.filter((r) => r.status === 'failed').map((r) => r.rowKey));
-    const retryRows = drafts.filter((d) => failedKeys.has(d.rowKey));
+    const succeededKeys = new Set(
+      saveResults
+        .filter((r) => r.status === 'created' || r.status === 'updated' || r.status === 'skipped_duplicate')
+        .map((r) => r.rowKey)
+    );
+    const retryRows = drafts.filter((d) => failedKeys.has(d.rowKey) && !succeededKeys.has(d.rowKey));
     if (retryRows.length === 0) return;
-    void executeBulkSave(retryRows, lastSaveAction, false);
+
+    if (lastSaveAction === 'publish' || lastSaveAction === 'keep_row_status') {
+      const stillInvalid = retryRows.some((row, i) => {
+        const isPub = lastSaveAction === 'publish' || row.status === 'active';
+        return (
+          validateBulkProductDraft(normalizeBulkDraftForSave(row, row.rowKey), i, {
+            effectiveStatus: isPub ? 'active' : 'draft',
+            requireActiveImage: isPub,
+            validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+          }).filter((e) => e.severity === 'error').length > 0
+        );
+      });
+      if (stillInvalid) {
+        setRowFilter('errors');
+        setFeedback({
+          type: 'error',
+          message: 'بعض الصفوف الفاشلة ما زالت تفتقد حقولاً إلزامية (المميزة بالأحمر). أكملها قبل إعادة المحاولة.'
+        });
+        return;
+      }
+    }
+
+    void executeBulkSave(retryRows, lastSaveAction, false, { isRetry: true });
   };
 
   const successResults = saveResults.filter((r) => r.status === 'created' || r.status === 'updated');
@@ -1719,7 +2177,7 @@ export const BulkProductsManager: React.FC = () => {
             </div>
           </div>
 
-          {/* Companion Multi-Image Matching */}
+          {/* Companion Multi-Image / Folder / ZIP Matching */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -1729,9 +2187,10 @@ export const BulkProductsManager: React.FC = () => {
             onDrop={(e) => {
               e.preventDefault();
               setIsDraggingMatchImages(false);
-              if (e.dataTransfer.files?.length) {
-                handleMatchImagesUpload(e.dataTransfer.files);
-              }
+              void (async () => {
+                const dropped = await collectDroppedEntries(e.dataTransfer);
+                if (dropped.length > 0) await processIncomingMediaBatch(dropped);
+              })();
             }}
             className={`bg-white rounded-3xl border-2 border-dashed p-6 md:p-8 text-center transition ${
               isDraggingMatchImages ? 'border-[#C9A46A] bg-[#FDF9F1]' : 'border-[#E6D6BA]'
@@ -1741,7 +2200,30 @@ export const BulkProductsManager: React.FC = () => {
               ref={matchImagesInputRef}
               type="file"
               multiple
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,.zip"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleMatchImagesUpload(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={matchFolderInputRef}
+              type="file"
+              multiple
+              // @ts-expect-error webkitdirectory is supported by Chromium/Safari/Firefox
+              webkitdirectory=""
+              directory=""
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleMatchImagesUpload(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={matchZipInputRef}
+              type="file"
+              accept=".zip,application/zip"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) handleMatchImagesUpload(e.target.files);
@@ -1749,20 +2231,61 @@ export const BulkProductsManager: React.FC = () => {
               }}
             />
             <div className="w-12 h-12 rounded-2xl bg-[#FDF9F1] border border-[#E6D6BA] flex items-center justify-center mx-auto mb-3">
-              <Images className="w-6 h-6 text-[#C9A46A]" />
+              {isProcessingImages ? (
+                <Loader2 className="w-6 h-6 text-[#C9A46A] animate-spin" />
+              ) : (
+                <Images className="w-6 h-6 text-[#C9A46A]" />
+              )}
             </div>
-            <h3 className="text-sm font-black text-[#2D141E]">مطابقة الصور تلقائياً بالـ SKU أو اسم الملف</h3>
+            <h3 className="text-sm font-black text-[#2D141E]">رفع الصور أو المجلدات أو ملف ZIP وربطها بالـ SKU</h3>
             <p className="text-xs text-[#6B4A58] mt-1">
-              ارفع صور المنتجات دفعة واحدة (مثل <span dir="ltr" className="font-mono">FF-001_1.jpg, FF-001_2.jpg</span>) ليتم ربط عدة صور بالمنتج نفسه تلقائياً.
+              يدعم JPG / JPEG / PNG / WebP أو ملف <span dir="ltr" className="font-mono">.zip</span> أو مجلد كامل (مثل <span dir="ltr" className="font-mono">FF-001_1.jpg</span> أو <span dir="ltr" className="font-mono">FF-001/1.jpg</span>) مع حماية من Zip Bomb وPath Traversal.
             </p>
-            <button
-              type="button"
-              onClick={() => matchImagesInputRef.current?.click()}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#C9A46A] text-[#5C4115] bg-[#FDF9F1] hover:bg-[#FAF1E0] transition cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>رفع صور للمطابقة</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <button
+                type="button"
+                disabled={isProcessingImages}
+                onClick={() => matchZipInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold bg-[#C9A46A] text-white hover:bg-[#B08C53] transition cursor-pointer disabled:opacity-60"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>رفع ملف ZIP</span>
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingImages}
+                onClick={() => matchImagesInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-[#C9A46A] text-[#5C4115] bg-[#FDF9F1] hover:bg-[#FAF1E0] transition cursor-pointer disabled:opacity-60"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>صور فردية / متعددة</span>
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingImages}
+                onClick={() => matchFolderInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] text-[#4A2030] bg-white hover:bg-pink-50 transition cursor-pointer disabled:opacity-60"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-[#AD647D]" />
+                <span>رفع مجلد</span>
+              </button>
+            </div>
+
+            {isProcessingImages && (
+              <div className="mt-4 text-right space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold text-[#4A2030]">
+                  <span>{imageImportProgress.label}</span>
+                  <span className="tabular-nums">{imageImportProgress.percent}%</span>
+                </div>
+                <div className="w-full h-2 bg-[#F8DDE6] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#C9A46A] transition-all duration-200"
+                    style={{ width: `${imageImportProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {excelMatchNote && (
               <p className="text-[11px] font-bold text-[#4A2030] mt-3 bg-[#FDF5F8] border border-[#F8DDE6] rounded-xl px-3 py-2">
                 {excelMatchNote}
@@ -2526,24 +3049,52 @@ export const BulkProductsManager: React.FC = () => {
                           {d.sourceRowNumber ?? rowIdx + 1}
                         </td>
                         <td className="p-2">
-                          <div className="flex flex-wrap gap-1">
-                            {d.images.slice(0, 3).map((url) => (
-                              <div key={url} className="relative w-10 h-10 rounded-lg overflow-hidden border border-[#F8DDE6] bg-pink-50">
+                          <div className="flex flex-wrap gap-1.5">
+                            {d.images.slice(0, 3).map((url, imgIdx) => (
+                              <div
+                                key={`${url}_${imgIdx}`}
+                                className={`group relative w-12 h-12 rounded-lg overflow-hidden border bg-pink-50 ${
+                                  imgIdx === 0 ? 'border-[#C9A46A] ring-1 ring-[#C9A46A]/60' : 'border-[#F8DDE6]'
+                                }`}
+                              >
                                 <img src={url} alt="" className="w-full h-full object-cover" />
+                                {imgIdx === 0 && (
+                                  <span className="absolute bottom-0 inset-x-0 bg-[#2D141E]/80 text-[#FDF9F1] text-[8px] font-bold text-center leading-tight py-0.5">
+                                    رئيسية
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveImageFromDraft(d.rowKey, url)}
-                                  className="absolute top-0 left-0 bg-black/60 text-white p-0.5 rounded-br cursor-pointer"
+                                  className="absolute top-0 left-0 bg-black/70 text-white p-0.5 rounded-br cursor-pointer"
+                                  title="حذف الصورة"
                                   aria-label="إزالة الصورة"
                                 >
                                   <X className="w-2.5 h-2.5" />
                                 </button>
+                                {imgIdx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetPrimaryImage(d.rowKey, url)}
+                                    className="absolute top-0 right-0 bg-[#C9A46A]/90 text-white p-0.5 rounded-bl cursor-pointer opacity-0 group-hover:opacity-100 transition"
+                                    title="تعيين كصورة رئيسية"
+                                    aria-label="تعيين كصورة رئيسية"
+                                  >
+                                    <Star className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
                               </div>
                             ))}
-                            {d.images.length > 3 && (
-                              <span className="text-[10px] font-bold text-[#6B4A58] self-center">
-                                +{d.images.length - 3}
-                              </span>
+                            {d.images.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setManagingImagesRowKey(d.rowKey)}
+                                className="h-12 px-2 rounded-lg border border-[#EBCAD6] bg-[#FDF5F8] text-[#4A2030] hover:bg-pink-100 text-[10px] font-bold flex flex-col items-center justify-center cursor-pointer"
+                                title="إدارة وترتيب جميع صور المنتج"
+                              >
+                                <span>{d.images.length > 3 ? `+${d.images.length - 3}` : d.images.length}</span>
+                                <span className="text-[8px]">ترتيب</span>
+                              </button>
                             )}
                             <button
                               type="button"
@@ -2552,7 +3103,11 @@ export const BulkProductsManager: React.FC = () => {
                                 rowImageInputRef.current?.click();
                               }}
                               title="إضافة صور"
-                              className="w-10 h-10 rounded-lg border border-dashed border-[#AD647D]/50 text-[#AD647D] hover:bg-pink-50 flex items-center justify-center cursor-pointer"
+                              className={`w-12 h-12 rounded-lg border border-dashed flex items-center justify-center cursor-pointer ${
+                                d.status === 'active' && d.images.length === 0
+                                  ? 'border-rose-500 bg-rose-50/50 text-rose-600'
+                                  : 'border-[#AD647D]/50 text-[#AD647D] hover:bg-pink-50'
+                              }`}
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
@@ -2574,8 +3129,10 @@ export const BulkProductsManager: React.FC = () => {
                             value={d.name}
                             placeholder="اسم المنتج بالعربية"
                             onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, name: e.target.value }))}
-                            className={`w-full px-2 py-1.5 rounded-lg border text-xs bg-white ${
-                              !d.name.trim() ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs ${
+                              !d.name.trim()
+                                ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-200'
+                                : 'border-[#EBCAD6] bg-white'
                             }`}
                           />
                         </td>
@@ -2606,8 +3163,10 @@ export const BulkProductsManager: React.FC = () => {
                             value={d.price ?? ''}
                             placeholder="السعر"
                             onChange={(e) => handlePriceChange(d.rowKey, e.target.value)}
-                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums bg-white ${
-                              d.price === null || d.price <= 0 ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums ${
+                              d.price === null || d.price <= 0
+                                ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-200'
+                                : 'border-[#EBCAD6] bg-white'
                             }`}
                           />
                         </td>
@@ -2630,15 +3189,21 @@ export const BulkProductsManager: React.FC = () => {
                             value={d.salePrice ?? ''}
                             placeholder="—"
                             onChange={(e) => handleSalePriceChange(d.rowKey, e.target.value)}
-                            className="w-full px-2 py-1.5 rounded-lg border border-[#EBCAD6] text-xs tabular-nums bg-white"
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums ${
+                              d.salePrice !== null && d.price !== null && d.salePrice >= d.price
+                                ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-200'
+                                : 'border-[#EBCAD6] bg-white'
+                            }`}
                           />
                         </td>
                         <td className="p-2">
                           <select
                             value={d.category}
                             onChange={(e) => updateDraft(d.rowKey, (p) => ({ ...p, category: e.target.value }))}
-                            className={`w-full px-2 py-1.5 rounded-lg border text-xs bg-white ${
-                              !d.category ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs ${
+                              !d.category
+                                ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-200'
+                                : 'border-[#EBCAD6] bg-white'
                             }`}
                           >
                             <option value="">اختر التصنيف</option>
@@ -2677,13 +3242,15 @@ export const BulkProductsManager: React.FC = () => {
                             value={d.stock ?? ''}
                             placeholder="الكمية"
                             onChange={(e) =>
-                              updateDraft(d.rowKey, (p) => ({
-                                ...p,
-                                stock: e.target.value.trim() === '' ? null : Math.max(0, Math.round(Number(e.target.value)))
-                              }))
+                              updateDraft(d.rowKey, (p) => {
+                                const parsed = parseNullableInteger(e.target.value);
+                                return { ...p, stock: parsed === null ? null : Math.max(0, parsed) };
+                              })
                             }
-                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums bg-white ${
-                              d.stock === null ? 'border-rose-300' : 'border-[#EBCAD6]'
+                            className={`w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums ${
+                              d.stock === null
+                                ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-200'
+                                : 'border-[#EBCAD6] bg-white'
                             }`}
                           />
                         </td>
@@ -2817,7 +3384,7 @@ export const BulkProductsManager: React.FC = () => {
                         : 'جاري حفظ المنتجات على دفعات في قاعدة البيانات...'}
                     </span>
                     <span className="tabular-nums">
-                      {saveProgress.done} / {saveProgress.total}
+                      {saveProgress.done} / {saveProgress.total} ({saveProgress.total ? Math.round((saveProgress.done / saveProgress.total) * 100) : 0}%)
                     </span>
                   </div>
                   <div className="w-full h-2.5 bg-[#F8DDE6] rounded-full overflow-hidden">
@@ -2844,7 +3411,7 @@ export const BulkProductsManager: React.FC = () => {
                   <button
                     type="button"
                     disabled={isSaving}
-                    onClick={() => requestBulkSave('draft', false)}
+                    onClick={() => void requestBulkSave('draft', false)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] bg-white text-[#4A2030] hover:bg-pink-50 transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                   >
                     <Save className="w-3.5 h-3.5 text-[#AD647D]" />
@@ -2853,7 +3420,7 @@ export const BulkProductsManager: React.FC = () => {
                   <button
                     type="button"
                     disabled={isSaving}
-                    onClick={() => requestBulkSave('keep_row_status', false)}
+                    onClick={() => void requestBulkSave('keep_row_status', false)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                   >
                     {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -2862,7 +3429,7 @@ export const BulkProductsManager: React.FC = () => {
                   <button
                     type="button"
                     disabled={isSaving || selectedKeys.size === 0}
-                    onClick={() => requestBulkSave('publish', true)}
+                    onClick={() => void requestBulkSave('publish', true)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-[#2D141E] text-white hover:bg-[#4A2030] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   >
                     <Send className="w-3.5 h-3.5 text-[#C9A46A]" />
@@ -2872,6 +3439,129 @@ export const BulkProductsManager: React.FC = () => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Unmatched Images Manual Linking Panel (visible in excel & table modes) */}
+      {(mode === 'excel' || mode === 'table') && unmatchedImages.length > 0 && (
+        <div className="bg-white rounded-3xl border border-amber-200 p-4 md:p-5 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-amber-900 flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-amber-600" />
+                <span>الصور غير المرتبطة ({unmatchedImages.length}) — اربطها يدوياً بأي منتج</span>
+              </h3>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                اختر المنتج المناسب لكل صورة ثم اضغط «ربط»، أو عدّل رموز SKU في الجدول ثم اضغط «إعادة المطابقة التلقائية».
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {drafts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAutoRematchUnmatched}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>إعادة المطابقة التلقائية</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setUnmatchedImages([])}
+                className="px-3 py-1.5 rounded-xl border border-amber-200 text-amber-900 text-xs font-bold hover:bg-amber-50 cursor-pointer"
+              >
+                مسح القائمة
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-96 overflow-y-auto">
+            {unmatchedImages.map((img) => {
+              const targetKey = manualAssignTargets[img.id] || '';
+              return (
+                <div
+                  key={img.id}
+                  className="flex items-center gap-2.5 p-2.5 rounded-2xl border border-[#F8DDE6] bg-[#FDF9FB]"
+                >
+                  <img
+                    src={img.previewUrl}
+                    alt={img.filename}
+                    className="w-12 h-12 rounded-xl object-cover border border-[#EBCAD6] shrink-0"
+                  />
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="text-[11px] font-bold text-[#2D141E] truncate" dir="ltr" title={img.filename}>
+                      {img.filename}
+                    </p>
+                    {img.folderPath && (
+                      <p className="text-[10px] text-[#6B4A58] truncate" dir="ltr">
+                        {img.folderPath}/
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={targetKey}
+                        onChange={(e) =>
+                          setManualAssignTargets((prev) => ({ ...prev, [img.id]: e.target.value }))
+                        }
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-[#EBCAD6] text-[10px] bg-white"
+                      >
+                        <option value="">اختر المنتج...</option>
+                        {drafts.map((d, i) => (
+                          <option key={d.rowKey} value={d.rowKey}>
+                            {d.sku ? `${d.sku} — ` : `صف ${d.sourceRowNumber ?? i + 1} — `}
+                            {d.name || 'بدون اسم'}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!targetKey}
+                        onClick={() => handleManualAssignImage(img.id, targetKey)}
+                        className="px-2.5 py-1 rounded-lg bg-[#AD647D] text-white text-[10px] font-bold hover:bg-[#934E67] disabled:opacity-40 cursor-pointer shrink-0"
+                      >
+                        ربط
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveUnmatchedImage(img.id)}
+                        title="حذف الصورة"
+                        className="p-1 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Rejected ZIP / Unsafe Files Notice */}
+      {(mode === 'excel' || mode === 'table') && rejectedZipEntries.length > 0 && (
+        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-black text-rose-900">
+              ملفات تم رفضها لأسباب أمنية أو عدم دعم الصيغة ({rejectedZipEntries.length}):
+            </p>
+            <button
+              type="button"
+              onClick={() => setRejectedZipEntries([])}
+              className="text-rose-700 hover:text-rose-900 cursor-pointer"
+              aria-label="إغلاق"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <ul className="text-[11px] text-rose-800 space-y-1 max-h-32 overflow-y-auto pr-4 list-disc">
+            {rejectedZipEntries.slice(0, 20).map((rej, idx) => (
+              <li key={`${rej.name}_${idx}`}>
+                <span className="font-bold" dir="ltr">{rej.name}:</span> {rej.reason}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -3019,6 +3709,119 @@ export const BulkProductsManager: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Row Image Manager Modal (reorder, set primary, delete, add) */}
+      {managingImagesRowKey && (() => {
+        const target = drafts.find((d) => d.rowKey === managingImagesRowKey);
+        if (!target) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" dir="rtl">
+            <div className="bg-white rounded-3xl border border-[#F8DDE6] max-w-2xl w-full p-5 md:p-6 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-black text-[#2D141E]">
+                    إدارة وترتيب صور المنتج ({target.images.length})
+                  </h3>
+                  <p className="text-xs text-[#6B4A58]">
+                    {target.sku ? `${target.sku} — ` : ''}
+                    {target.name || 'منتج بدون اسم'} (الصورة الأولى هي الصورة الرئيسية)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManagingImagesRowKey(null)}
+                  className="p-1.5 rounded-xl text-[#6B4A58] hover:bg-pink-50 cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {target.images.map((url, idx) => (
+                  <div
+                    key={`${url}_${idx}`}
+                    className={`rounded-2xl border p-2 space-y-2 ${
+                      idx === 0 ? 'border-[#C9A46A] bg-[#FDF9F1]' : 'border-[#F8DDE6] bg-white'
+                    }`}
+                  >
+                    <div className="relative aspect-square rounded-xl overflow-hidden bg-pink-50">
+                      <img src={url} alt="" className="w-full h-full object-cover" />
+                      {idx === 0 && (
+                        <span className="absolute top-1.5 right-1.5 bg-[#2D141E] text-[#FDF9F1] text-[10px] font-bold px-2 py-0.5 rounded-full">
+                          رئيسية
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveImageOrder(target.rowKey, idx, 'prev')}
+                          className="p-1 rounded-lg border border-[#EBCAD6] text-[#4A2030] hover:bg-pink-50 disabled:opacity-30 cursor-pointer"
+                          title="تقديم الصورة"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === target.images.length - 1}
+                          onClick={() => handleMoveImageOrder(target.rowKey, idx, 'next')}
+                          className="p-1 rounded-lg border border-[#EBCAD6] text-[#4A2030] hover:bg-pink-50 disabled:opacity-30 cursor-pointer"
+                          title="تأخير الصورة"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetPrimaryImage(target.rowKey, url)}
+                            className="p-1 rounded-lg border border-[#C9A46A] text-[#5C4115] hover:bg-[#FAF1E0] cursor-pointer"
+                            title="تحديد كصورة رئيسية"
+                          >
+                            <Star className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveImageFromDraft(target.rowKey, url)}
+                          className="p-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="حذف الصورة"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[#F8DDE6]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    activeImageTargetRowRef.current = target.rowKey;
+                    rowImageInputRef.current?.click();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#AD647D] text-[#AD647D] text-xs font-bold hover:bg-pink-50 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>إضافة صور أخرى</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagingImagesRowKey(null)}
+                  className="px-4 py-2 rounded-xl bg-[#AD647D] text-white text-xs font-bold hover:bg-[#934E67] cursor-pointer"
+                >
+                  تم
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

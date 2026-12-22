@@ -15,6 +15,7 @@ import {
   mapRowsToBulkDrafts,
   matchCategorySlug,
   matchImagesToDrafts,
+  normalizeBulkDraftForSave,
   parseCsvRows,
   resolveRowHeaderField,
   sanitizeImportedCellValue,
@@ -23,6 +24,10 @@ import {
   toFirestoreProductPayload,
   validateBulkProductDraft
 } from '../src/lib/bulkProductUtils.js';
+import {
+  extractImagesFromZipBuffer,
+  isUnsafeZipPath
+} from '../src/lib/zipImageExtractor.js';
 import {
   analyzeProductImagesWithGemini,
   buildExcelTemplateBuffer,
@@ -1167,6 +1172,382 @@ async function main() {
       assert.ok(fields.has('category'));
       assert.ok(fields.has('stock'));
     }
+  });
+
+  // Helper: build ZIP with optional custom flags / forged declared uncompressedSize
+  function makeCustomZip(
+    files: Array<{
+      name: string;
+      data: Buffer;
+      gpFlags?: number;
+      method?: 0 | 8;
+      declaredUncompressedOverride?: number;
+    }>
+  ): Buffer {
+    const locals: Buffer[] = [];
+    const cds: Buffer[] = [];
+    let offset = 0;
+    for (const f of files) {
+      const nameBuf = Buffer.from(f.name, 'utf8');
+      const method = f.method ?? 8;
+      const gpFlags = f.gpFlags ?? 0;
+      const comp = method === 0 ? f.data : zlib.deflateRawSync(f.data);
+      const crc = ((zlib as any).crc32 ? (zlib as any).crc32(f.data) : 0) >>> 0;
+      const declaredUncomp = f.declaredUncompressedOverride ?? f.data.length;
+
+      const local = Buffer.alloc(30 + nameBuf.length);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(gpFlags, 6);
+      local.writeUInt16LE(method, 8);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(comp.length, 18);
+      local.writeUInt32LE(declaredUncomp, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(local, 30);
+
+      const cd = Buffer.alloc(46 + nameBuf.length);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(gpFlags, 8);
+      cd.writeUInt16LE(method, 10);
+      cd.writeUInt32LE(crc, 16);
+      cd.writeUInt32LE(comp.length, 20);
+      cd.writeUInt32LE(declaredUncomp, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      nameBuf.copy(cd, 46);
+
+      locals.push(local, comp);
+      cds.push(cd);
+      offset += local.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cds);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(files.length, 8);
+    eocd.writeUInt16LE(files.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cdBuf, eocd]);
+  }
+
+  function toArrayBuffer(buf: Buffer): ArrayBuffer {
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  }
+
+  function createTinyJpegBuffer(): Buffer {
+    return Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+      0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9
+    ]);
+  }
+
+  function createTinyWebpBuffer(): Buffer {
+    const b = Buffer.alloc(24);
+    b.write('RIFF', 0, 'ascii');
+    b.writeUInt32LE(16, 4);
+    b.write('WEBP', 8, 'ascii');
+    b.write('VP8 ', 12, 'ascii');
+    b.writeUInt32LE(4, 16);
+    return b;
+  }
+
+  await test('ZIP archive with 150 images (PNG/JPEG/WebP, filename + folder SKU) links 100% to 60 products with zero collisions', async () => {
+    const xlsxBuf = await buildBatchXlsxBuffer(60);
+    const parsed = await parseExcelOrCsvBuffer({
+      buffer: xlsxBuf,
+      filename: 'bulk-60-for-zip.xlsx',
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    assert.equal(parsed.drafts.length, 60);
+
+    const png = createTinyPngBuffer(10, 10);
+    const jpg = createTinyJpegBuffer();
+    const webp = createTinyWebpBuffer();
+
+    // 60 products * 2 images = 120 + 30 extra images (1 for products 1..30) = 150 images total
+    const zipEntries: Array<{ name: string; data: Buffer }> = [];
+    for (let i = 1; i <= 60; i++) {
+      const sku = `FF-${String(i).padStart(3, '0')}`;
+      // First 20 products use nested SKU folders (e.g., products/FF-001/front.png)
+      if (i <= 20) {
+        zipEntries.push({ name: `products/${sku}/front.png`, data: png });
+        zipEntries.push({ name: `products/${sku}/detail.jpg`, data: jpg });
+      } else {
+        zipEntries.push({ name: `${sku}_1.png`, data: png });
+        zipEntries.push({ name: `${sku}_2.webp`, data: webp });
+      }
+      if (i <= 30) {
+        zipEntries.push({ name: `${sku}-angle3.jpg`, data: jpg });
+      }
+    }
+    assert.equal(zipEntries.length, 150);
+
+    const zipBuf = makeCustomZip(zipEntries);
+    const progressEvents: number[] = [];
+    const extracted = await extractImagesFromZipBuffer(toArrayBuffer(zipBuf), {
+      onProgress: (p) => progressEvents.push(p.percent)
+    });
+
+    assert.equal(extracted.images.length, 150);
+    assert.equal(extracted.rejected.length, 0);
+    assert.ok(progressEvents.length >= 2 && progressEvents[progressEvents.length - 1] === 100);
+
+    const matched = matchImagesToDrafts(
+      parsed.drafts,
+      extracted.images.map((img, idx) => ({
+        filename: img.filename,
+        folderPath: img.folderPath,
+        urlOrKey: `img_${idx}`
+      }))
+    );
+
+    assert.equal(matched.unmatched.length, 0);
+    let totalAssigned = 0;
+    for (let i = 1; i <= 60; i++) {
+      const d = parsed.drafts[i - 1];
+      const count = matched.assignments[d.rowKey]?.length ?? 0;
+      const expected = i <= 30 ? 3 : 2;
+      assert.equal(count, expected, `Expected ${expected} images for ${d.sku}, got ${count}`);
+      totalAssigned += count;
+    }
+    assert.equal(totalAssigned, 150);
+
+    // Extra collision guard: FF-1 vs FF-10 via folder name
+    const collisionDrafts = [parsed.drafts[0], parsed.drafts[9]].map((d, idx) => ({
+      ...d,
+      rowKey: idx === 0 ? 'rk_1' : 'rk_10',
+      sku: idx === 0 ? 'FF-1' : 'FF-10',
+      imageFilenames: []
+    }));
+    const colMatch = matchImagesToDrafts(collisionDrafts, [
+      { filename: 'hero.png', folderPath: 'batch/FF-10', urlOrKey: 'u10' },
+      { filename: 'hero.png', folderPath: 'batch/FF-1', urlOrKey: 'u1' }
+    ]);
+    assert.deepEqual(colMatch.assignments.rk_10.map((e) => e.urlOrKey), ['u10']);
+    assert.deepEqual(colMatch.assignments.rk_1.map((e) => e.urlOrKey), ['u1']);
+    assert.equal(colMatch.unmatched.length, 0);
+  });
+
+  await test('ZIP security blocks Path Traversal, encrypted entries, disguised SVG/PHP, .exe/.zip, and ignores OS junk', async () => {
+    assert.equal(isUnsafeZipPath('../evil.png'), true);
+    assert.equal(isUnsafeZipPath('/etc/passwd.jpg'), true);
+    assert.equal(isUnsafeZipPath('C:\\win\\a.png'), true);
+    assert.equal(isUnsafeZipPath('valid/FF-001/a.png'), false);
+
+    const png = createTinyPngBuffer(8, 8);
+    const mixedZip = makeCustomZip([
+      { name: 'FF-OK_1.png', data: png },
+      { name: '__MACOSX/._FF-OK_1.png', data: Buffer.from('junk') },
+      { name: 'products/.DS_Store', data: Buffer.from('junk') },
+      { name: '../zip-slip.png', data: png },
+      { name: 'encrypted.png', data: png, gpFlags: 0x01 },
+      { name: 'fake-svg.jpg', data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>') },
+      { name: 'shell.jpg', data: Buffer.from('<?php echo system($_GET["c"]); ?>') },
+      { name: 'malware.exe', data: Buffer.from('MZfakeexe') },
+      { name: 'nested.zip', data: makeCustomZip([{ name: 'a.png', data: png }]) }
+    ]);
+
+    const res = await extractImagesFromZipBuffer(toArrayBuffer(mixedZip));
+    assert.equal(res.images.length, 1);
+    assert.equal(res.images[0].filename, 'FF-OK_1.png');
+    assert.equal(res.ignoredSystemCount, 2);
+    assert.equal(res.rejected.length, 6);
+    assert.ok(res.rejected.some((r) => r.reason.includes('Path Traversal')));
+    assert.ok(res.rejected.some((r) => r.reason.includes('مشفّر')));
+    assert.ok(res.rejected.some((r) => r.reason.includes('امتداد خطير')));
+    assert.ok(res.rejected.some((r) => r.reason.includes('ليس صورة حقيقية')));
+  });
+
+  await test('ZIP security blocks Zip Bomb with high compression ratio AND forged declared size via streaming cap', async () => {
+    // Case A: Declared high compression ratio
+    const zero2Mb = Buffer.alloc(2 * 1024 * 1024, 0);
+    const ratioBomb = makeCustomZip([{ name: 'bomb.png', data: zero2Mb }]);
+    let errA = '';
+    try {
+      await extractImagesFromZipBuffer(toArrayBuffer(ratioBomb));
+    } catch (e: any) {
+      errA = String(e?.message || e);
+    }
+    assert.ok(errA.includes('Zip Bomb'), `Expected Zip Bomb rejection (ratio), got: ${errA}`);
+
+    // Case B: Forged small declared uncompressed size (1024 bytes) hiding a 6MB zero stream
+    const zero6Mb = Buffer.alloc(6 * 1024 * 1024, 0);
+    const forgedBomb = makeCustomZip([
+      { name: 'forged.png', data: zero6Mb, declaredUncompressedOverride: 1024 }
+    ]);
+    let errB = '';
+    try {
+      await extractImagesFromZipBuffer(toArrayBuffer(forgedBomb));
+    } catch (e: any) {
+      errB = String(e?.message || e);
+    }
+    assert.ok(errB.includes('Zip Bomb'), `Expected Zip Bomb rejection (streaming cap), got: ${errB}`);
+  });
+
+  await test('Unified validation blocks publishing draft rows missing original price or images and joins all errors', async () => {
+    const { store, adapter } = makeInMemoryAdapter();
+    const res = await executeBulkProductSaveBatch({
+      mode: 'publish',
+      overwriteExisting: true,
+      categories: CATEGORIES,
+      adapter,
+      rows: [
+        {
+          rowKey: 'no_price_row',
+          sku: 'FF-NOPRICE',
+          name: 'باقة بدون سعر',
+          nameEn: '',
+          description: '',
+          descriptionEn: '',
+          price: null,
+          discountPercent: null,
+          salePrice: null,
+          category: 'bouquets',
+          flowerType: 'natural',
+          stock: 5,
+          colors: [],
+          sizes: [],
+          occasions: [],
+          seoKeywords: [],
+          images: [],
+          imageFilenames: [],
+          status: 'draft', // MUST still be rejected when mode === 'publish'!
+          allowCardMessage: true
+        },
+        {
+          rowKey: 'zero_price_row',
+          sku: 'FF-ZERO',
+          name: 'باقة سعرها صفر',
+          nameEn: '',
+          description: '',
+          descriptionEn: '',
+          price: 0,
+          discountPercent: null,
+          salePrice: null,
+          category: '',
+          flowerType: '',
+          stock: null,
+          colors: [],
+          sizes: [],
+          occasions: [],
+          seoKeywords: [],
+          images: [],
+          imageFilenames: [],
+          status: 'draft',
+          allowCardMessage: true
+        }
+      ]
+    });
+    assert.equal(store.size, 0);
+    assert.equal(res.summary.failed, 2);
+    assert.equal(res.results[0].status, 'failed');
+    assert.ok(res.results[0].error?.includes('السعر الأصلي'));
+    assert.ok(res.results[0].error?.includes('صورة واحدة على الأقل'));
+    assert.ok(res.results[0].error?.includes(' | '));
+    assert.ok(res.results[1].error?.includes('السعر الأصلي'));
+    assert.ok(res.results[1].error?.includes('تصنيف المنتج'));
+    assert.ok(res.results[1].error?.includes('المخزون'));
+  });
+
+  await test('Arabic-Indic digit normalization & retry-failed-only preserves succeeded rows without duplicates', async () => {
+    const normalized = normalizeBulkDraftForSave(
+      {
+        sku: ' ff-ar-1 ',
+        name: 'باقة أرقام عربية',
+        price: '٢٧٥' as any,
+        discountPercent: '١٠' as any,
+        stock: '١٢' as any,
+        category: 'bouquets',
+        images: ['https://example.com/ar.jpg'],
+        status: 'draft'
+      },
+      'rk_ar'
+    );
+    assert.equal(normalized.price, 275);
+    assert.equal(normalized.discountPercent, 10);
+    assert.equal(normalized.salePrice, computeSalePriceFromDiscount(275, 10));
+    assert.equal(normalized.stock, 12);
+
+    const badPriceNorm = normalizeBulkDraftForSave(
+      { price: 'abc' as any, stock: 'xyz' as any },
+      'rk_bad'
+    );
+    assert.equal(badPriceNorm.price, null);
+    assert.equal(badPriceNorm.stock, null);
+
+    // 60 products with 3 transient failures -> retry failed ONLY -> zero duplicates
+    const failOnceIds = new Set([
+      buildProductIdFromSku('FF-R-005'),
+      buildProductIdFromSku('FF-R-025'),
+      buildProductIdFromSku('FF-R-055')
+    ]);
+    const { store, saveCalls, adapter } = makeInMemoryAdapter([], failOnceIds);
+    const batch60: BulkProductDraft[] = Array.from({ length: 60 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        rowKey: `rk_${n}`,
+        sku: `FF-R-${String(n).padStart(3, '0')}`,
+        name: `باقة رقم ${n}`,
+        nameEn: '',
+        description: '',
+        descriptionEn: '',
+        price: '٢٠٠' as any, // raw Arabic-Indic string sent to server
+        discountPercent: null,
+        salePrice: null,
+        category: 'bouquets',
+        flowerType: 'natural',
+        stock: '٨' as any,
+        colors: [],
+        sizes: [],
+        occasions: [],
+        seoKeywords: [],
+        images: [`https://example.com/${n}.jpg`],
+        imageFilenames: [],
+        status: 'active',
+        allowCardMessage: true
+      };
+    });
+
+    const chunks = chunkArray(batch60, DEFAULT_BULK_SAVE_CHUNK_SIZE);
+    let firstCreated = 0;
+    const failedKeys = new Set<string>();
+    for (const chunk of chunks) {
+      const firstPass = await executeBulkProductSaveBatch({
+        mode: 'publish',
+        overwriteExisting: false,
+        rows: chunk,
+        categories: CATEGORIES,
+        adapter
+      });
+      firstCreated += firstPass.summary.created;
+      for (const r of firstPass.results) {
+        if (r.status === 'failed') failedKeys.add(r.rowKey);
+      }
+    }
+    assert.equal(firstCreated, 57);
+    assert.equal(failedKeys.size, 3);
+    assert.equal(store.size, 57);
+
+    const failedDraftsOnly = batch60.filter((d) => failedKeys.has(d.rowKey));
+    assert.equal(failedDraftsOnly.length, 3);
+
+    const retryPass = await executeBulkProductSaveBatch({
+      mode: 'publish',
+      overwriteExisting: false,
+      rows: failedDraftsOnly,
+      categories: CATEGORIES,
+      adapter
+    });
+    assert.equal(retryPass.summary.created, 3);
+    assert.equal(retryPass.summary.failed, 0);
+    assert.equal(store.size, 60);
+    assert.equal(saveCalls.length, 63); // 60 first pass + 3 retry ONLY (no re-saves of succeeded items)
+    assert.equal(store.get(buildProductIdFromSku('FF-R-005'))?.price, 200);
+    assert.equal(store.get(buildProductIdFromSku('FF-R-005'))?.stock, 8);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

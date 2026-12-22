@@ -156,7 +156,7 @@ export const MAX_BULK_SAVE_CHUNK_SIZE = 20;
 export const DEFAULT_BULK_SAVE_CHUNK_SIZE = 10;
 export const MAX_IMAGES_PER_PRODUCT = 20;
 export const MAX_AI_IMAGES_PER_GROUP = 5;
-export const MAX_BULK_IMAGES_BATCH = 150;
+export const MAX_BULK_IMAGES_BATCH = 250;
 
 const ARABIC_INDIC_DIGIT_MAP = '٠١٢٣٤٥٦٧٨٩';
 const PERSIAN_DIGIT_MAP = '۰۱۲۳۴۵۶۷۸۹';
@@ -1355,13 +1355,78 @@ export function sanitizeSpreadsheetCell(value: string): string {
   return s;
 }
 
+/**
+ * Normalizes numeric and array fields on a draft right before validation or server submission,
+ * ensuring Arabic-Indic digits, string numbers from Excel/UI, and blank values stay exact.
+ */
+export function normalizeBulkDraftForSave(rawDraft: Partial<BulkProductDraft>, fallbackRowKey = 'row'): BulkProductDraft {
+  const rowKey = String(rawDraft?.rowKey || fallbackRowKey);
+  const cleanSku = normalizeSku(rawDraft?.sku);
+  const parsedPrice = parseNullableNumber(rawDraft?.price);
+  const parsedDiscount = parseNullableNumber(rawDraft?.discountPercent);
+  const parsedSale = parseNullableNumber(rawDraft?.salePrice);
+  const parsedStock = parseNullableInteger(rawDraft?.stock);
+
+  const price = parsedPrice !== null && Number.isFinite(parsedPrice) ? roundCurrency(parsedPrice) : null;
+  let discountPercent =
+    parsedDiscount !== null && Number.isFinite(parsedDiscount) && parsedDiscount > 0 && parsedDiscount < 100
+      ? Math.round(parsedDiscount)
+      : null;
+  let salePrice =
+    parsedSale !== null && Number.isFinite(parsedSale) && parsedSale > 0 ? roundCurrency(parsedSale) : null;
+
+  if (price !== null && price > 0) {
+    if (salePrice !== null && salePrice < price) {
+      discountPercent = computeDiscountPercentFromPrices(price, salePrice);
+    } else if (discountPercent !== null) {
+      salePrice = computeSalePriceFromDiscount(price, discountPercent);
+    }
+  }
+
+  return {
+    rowKey,
+    ...(rawDraft?.sourceRowNumber !== undefined ? { sourceRowNumber: rawDraft.sourceRowNumber } : {}),
+    ...(rawDraft?.existingProductId ? { existingProductId: rawDraft.existingProductId } : {}),
+    sku: cleanSku,
+    name: String(rawDraft?.name ?? '').trim(),
+    nameEn: String(rawDraft?.nameEn ?? '').trim(),
+    description: String(rawDraft?.description ?? '').trim(),
+    descriptionEn: String(rawDraft?.descriptionEn ?? '').trim(),
+    ...(rawDraft?.careInstructions !== undefined ? { careInstructions: String(rawDraft.careInstructions ?? '').trim() } : {}),
+    ...(rawDraft?.careInstructionsEn !== undefined ? { careInstructionsEn: String(rawDraft.careInstructionsEn ?? '').trim() } : {}),
+    price,
+    discountPercent,
+    salePrice,
+    category: String(rawDraft?.category ?? '').trim(),
+    flowerType: (rawDraft?.flowerType || '') as FlowerType | '',
+    ...(rawDraft?.flowerTypeConfidence !== undefined ? { flowerTypeConfidence: rawDraft.flowerTypeConfidence } : {}),
+    stock: parsedStock,
+    colors: Array.isArray(rawDraft?.colors) ? rawDraft.colors : [],
+    sizes: Array.isArray(rawDraft?.sizes) ? rawDraft.sizes : [],
+    occasions: Array.isArray(rawDraft?.occasions) ? rawDraft.occasions : [],
+    seoKeywords: Array.isArray(rawDraft?.seoKeywords) ? rawDraft.seoKeywords : [],
+    images: Array.isArray(rawDraft?.images) ? rawDraft.images : [],
+    imageFilenames: Array.isArray(rawDraft?.imageFilenames) ? rawDraft.imageFilenames : [],
+    status: rawDraft?.status === 'active' ? 'active' : 'draft',
+    allowCardMessage: rawDraft?.allowCardMessage !== false,
+    ...(rawDraft?.aiGenerated !== undefined ? { aiGenerated: rawDraft.aiGenerated } : {}),
+    ...(rawDraft?.aiNotes !== undefined ? { aiNotes: rawDraft.aiNotes } : {})
+  };
+}
+
 export function validateBulkProductDraft(
   draft: BulkProductDraft,
   rowIndex: number,
-  options?: { requireActiveImage?: boolean; validCategorySlugs?: Set<string> }
+  options?: {
+    requireActiveImage?: boolean;
+    validCategorySlugs?: Set<string>;
+    /** Effective target publish status (`publish` overrides a draft row's own status). */
+    effectiveStatus?: BulkProductStatus;
+  }
 ): BulkRowValidationError[] {
   const errors: BulkRowValidationError[] = [];
   const rowNumber = draft.sourceRowNumber ?? rowIndex + 1;
+  const targetStatus: BulkProductStatus = options?.effectiveStatus ?? draft.status;
   const push = (field: string, message: string, severity: 'error' | 'warning' = 'error') => {
     errors.push({ rowKey: draft.rowKey, rowNumber, field, message, severity });
   };
@@ -1450,9 +1515,9 @@ export function validateBulkProductDraft(
     }
   }
 
-  if (draft.status === 'active' && options?.requireActiveImage && draft.images.length === 0) {
+  if (targetStatus === 'active' && options?.requireActiveImage && draft.images.length === 0) {
     push('images', 'لا يمكن نشر منتج بدون صورة واحدة على الأقل — احفظه كمسودة أو أضف صورة.');
-  } else if (draft.images.length === 0 && draft.status === 'draft') {
+  } else if (draft.images.length === 0 && targetStatus === 'draft') {
     push('images', 'بدون صورة حالياً — يُنصح بإرفاق صورة قبل النشر.', 'warning');
   }
 
@@ -1555,12 +1620,15 @@ function stripFilenameExtension(filename: string): string {
 export interface MatchableImageEntry {
   filename: string;
   urlOrKey: string;
+  /** Optional relative folder path inside ZIP or selected directory (e.g., `FF-001/angle2`) */
+  folderPath?: string;
 }
 
 /**
  * Matches uploaded images to bulk product drafts by:
  * 1. Exact listed `imageFilenames` match (case-insensitive, with or without extension)
- * 2. SKU match (exact or prefix `SKU_1.jpg`, `SKU-2.webp`, `SKU (1).png`)
+ * 2. SKU match on filename stem (exact or prefix `SKU_1.jpg`, `SKU-2.webp`, `SKU (1).png`)
+ * 3. Immediate parent folder name SKU match (e.g. ZIP folder `FF-001/front.jpg`)
  * Supports multiple images per product without duplicating the same URL.
  */
 export function matchImagesToDrafts<T extends MatchableImageEntry>(
@@ -1595,17 +1663,17 @@ export function matchImagesToDrafts<T extends MatchableImageEntry>(
     }
   });
 
+  // Sort longest SKU first to prevent "FF-1" stealing "FF-10_1.jpg"
+  const skuCandidates = [...drafts]
+    .map((d) => ({ draft: d, sku: normalizeSku(d.sku) }))
+    .filter((x) => Boolean(x.sku))
+    .sort((a, b) => b.sku.length - a.sku.length);
+
   // Pass 2: Match remaining images by SKU prefix/exact stem
   images.forEach((img, imgIdx) => {
     if (used.has(imgIdx)) return;
     const stem = stripFilenameExtension(img.filename).toUpperCase().replace(/\s+/g, '-');
     if (!stem) return;
-
-    // Sort longest SKU first to prevent "FF-1" stealing "FF-10_1.jpg"
-    const skuCandidates = [...drafts]
-      .map((d) => ({ draft: d, sku: normalizeSku(d.sku) }))
-      .filter((x) => Boolean(x.sku))
-      .sort((a, b) => b.sku.length - a.sku.length);
 
     for (const { draft, sku } of skuCandidates) {
       const escaped = sku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1615,6 +1683,30 @@ export function matchImagesToDrafts<T extends MatchableImageEntry>(
         used.add(imgIdx);
         break;
       }
+    }
+  });
+
+  // Pass 3: Match remaining images by parent folder name SKU (e.g. `FF-001/1.jpg`)
+  images.forEach((img, imgIdx) => {
+    if (used.has(imgIdx) || !img.folderPath) return;
+    const folderSegments = img.folderPath
+      .replace(/\\/g, '/')
+      .split('/')
+      .map((s) => s.trim().toUpperCase().replace(/\s+/g, '-'))
+      .filter(Boolean)
+      .reverse();
+
+    for (const seg of folderSegments) {
+      let hit = false;
+      for (const { draft, sku } of skuCandidates) {
+        if (seg === sku) {
+          assignments[draft.rowKey].push(img);
+          used.add(imgIdx);
+          hit = true;
+          break;
+        }
+      }
+      if (hit) break;
     }
   });
 
