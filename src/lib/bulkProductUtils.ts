@@ -440,31 +440,99 @@ export function isSafeProductImageUrl(raw: unknown): boolean {
   return false;
 }
 
+function stripArabicDefiniteArticle(norm: string): string {
+  return norm
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w))
+    .join(' ');
+}
+
+const ARABIC_CATEGORY_TOKEN_PAIRS: Record<string, string> = {
+  باقه: 'باقات',
+  باقات: 'باقه',
+  فازه: 'فازات',
+  فازات: 'فازه',
+  بوكيه: 'بوكيهات',
+  بوكيهات: 'بوكيه',
+  هديه: 'هدايا',
+  هدايا: 'هديه',
+  صندوق: 'صناديق',
+  صناديق: 'صندوق',
+  سله: 'سلال',
+  سلال: 'سله',
+  بكج: 'بكجات',
+  بكجات: 'بكج'
+};
+
+function buildArabicCategoryVariants(raw: string): string[] {
+  const norm = normalizeArabicSearchText(raw);
+  if (!norm) return [];
+  const noAl = stripArabicDefiniteArticle(norm);
+  const variants = new Set<string>([norm, noAl]);
+
+  for (const base of [norm, noAl]) {
+    const tokens = base.split(' ').filter(Boolean);
+    tokens.forEach((tok, idx) => {
+      const bareTok = stripArabicDefiniteArticle(tok);
+      const swap = ARABIC_CATEGORY_TOKEN_PAIRS[tok] || ARABIC_CATEGORY_TOKEN_PAIRS[bareTok];
+      if (swap) {
+        const nextTokens = [...tokens];
+        nextTokens[idx] = swap;
+        variants.add(nextTokens.join(' '));
+      }
+    });
+  }
+  return Array.from(variants).filter(Boolean);
+}
+
 export function matchCategorySlug(raw: unknown, categories: Category[]): string {
   const text = String(raw ?? '').trim();
   if (!text) return '';
   const lower = text.toLowerCase();
   const norm = normalizeArabicSearchText(text);
+  const variants = buildArabicCategoryVariants(text);
+  if (!norm) return '';
+
+  // 1. Exact id or slug match
   for (const cat of categories) {
     if (cat.slug?.toLowerCase() === lower || cat.id?.toLowerCase() === lower) {
       return cat.slug || cat.id;
     }
   }
+
+  // 2. Exact normalized Arabic or English name match (including definite article & plural/singular variants)
   for (const cat of categories) {
+    const catArVariants = buildArabicCategoryVariants(cat.name || '');
+    const catEnNorm = normalizeArabicSearchText(cat.nameEn || '');
+    const slugNorm = normalizeArabicSearchText(cat.slug || '');
+    const idNorm = normalizeArabicSearchText(cat.id || '');
     if (
-      normalizeArabicSearchText(cat.name) === norm ||
-      normalizeArabicSearchText(cat.nameEn || '') === norm
+      (catEnNorm && catEnNorm === norm) ||
+      (slugNorm && slugNorm === norm) ||
+      (idNorm && idNorm === norm) ||
+      variants.some((v) => catArVariants.includes(v))
     ) {
       return cat.slug || cat.id;
     }
   }
-  for (const cat of categories) {
-    const cNorm = normalizeArabicSearchText(cat.name);
-    const ceNorm = normalizeArabicSearchText(cat.nameEn || '');
-    if ((cNorm && norm.includes(cNorm)) || (ceNorm && norm.includes(ceNorm))) {
-      return cat.slug || cat.id;
+
+  // 3. Unambiguous substring match (ONLY if exactly one category matches and input is meaningful)
+  if (norm.length >= 3) {
+    const hits = categories.filter((cat) => {
+      const cAr = stripArabicDefiniteArticle(normalizeArabicSearchText(cat.name || ''));
+      const cEn = normalizeArabicSearchText(cat.nameEn || '');
+      const inputNoAl = stripArabicDefiniteArticle(norm);
+      return (
+        (cAr && cAr.length >= 3 && (inputNoAl.includes(cAr) || cAr.includes(inputNoAl))) ||
+        (cEn && cEn.length >= 3 && (norm.includes(cEn) || cEn.includes(norm)))
+      );
+    });
+    if (hits.length === 1) {
+      return hits[0].slug || hits[0].id;
     }
   }
+
   return '';
 }
 
@@ -480,46 +548,91 @@ export function matchFlowerTypeValue(
   if (!text) return '';
   const lower = text.toLowerCase();
   const norm = normalizeArabicSearchText(text);
+  const noAl = stripArabicDefiniteArticle(norm);
 
   for (const ft of flowerTypes) {
     if (ft.value.toLowerCase() === lower) return ft.value as FlowerType;
   }
   for (const ft of flowerTypes) {
-    if (
-      normalizeArabicSearchText(ft.label) === norm ||
-      normalizeArabicSearchText(ft.labelEn || '') === norm
-    ) {
+    const lblAr = stripArabicDefiniteArticle(normalizeArabicSearchText(ft.label || ''));
+    const lblEn = normalizeArabicSearchText(ft.labelEn || '');
+    if ((lblAr && (lblAr === noAl || norm === normalizeArabicSearchText(ft.label))) || (lblEn && lblEn === norm)) {
       return ft.value as FlowerType;
     }
   }
-  if (norm.includes('طبيعي') || norm.includes('fresh') || norm.includes('natural')) return 'natural';
-  if (norm.includes('ستان') || norm.includes('ساتان') || norm.includes('satin') || norm.includes('ribbon')) {
+  if (
+    noAl.includes('طبيعي') ||
+    noAl.includes('فريش') ||
+    norm.includes('fresh') ||
+    norm.includes('natural')
+  ) {
+    return 'natural';
+  }
+  if (
+    noAl.includes('ستان') ||
+    noAl.includes('ساتان') ||
+    noAl.includes('شريط') ||
+    noAl.includes('شرائط') ||
+    norm.includes('satin') ||
+    norm.includes('ribbon')
+  ) {
     return (flowerTypes.some((f) => f.value === 'satin') ? 'satin' : 'artificial') as FlowerType;
   }
-  if (norm.includes('صناعي') || norm.includes('دائم') || norm.includes('artificial') || norm.includes('silk')) {
+  if (
+    noAl.includes('صناعي') ||
+    noAl.includes('دائم') ||
+    noAl.includes('حرير') ||
+    norm.includes('artificial') ||
+    norm.includes('silk') ||
+    norm.includes('faux')
+  ) {
     return 'artificial';
   }
-  if (norm.includes('مجفف') || norm.includes('dried') || norm.includes('preserved')) {
+  if (noAl.includes('مجفف') || norm.includes('dried') || norm.includes('preserved')) {
     const found = flowerTypes.find((f) => f.value === 'dried' || f.value === 'preserved');
     return (found ? found.value : '') as FlowerType | '';
   }
   return '';
 }
 
+const IGNORED_OCCASION_TOKENS = new Set([
+  'all',
+  'كل',
+  'الكل',
+  'جميع',
+  'جميع المناسبات',
+  'كل المناسبات',
+  'none',
+  'لا يوجد',
+  'غير محدد',
+  'n a',
+  'na'
+]);
+
 export function matchOccasionIds(raw: unknown, occasions: OccasionInfo[]): string[] {
   const parts = splitMultiValueCell(raw);
+  if (parts.length === 0) return [];
   const out: string[] = [];
   const seen = new Set<string>();
   for (const part of parts) {
     const lower = part.toLowerCase();
     const norm = normalizeArabicSearchText(part);
-    const match = occasions.find(
-      (occ) =>
+    const noAl = stripArabicDefiniteArticle(norm);
+    // Never auto-select all occasions when a cell contains "all" / "الكل" / "none"
+    if (!norm || IGNORED_OCCASION_TOKENS.has(norm) || IGNORED_OCCASION_TOKENS.has(noAl)) {
+      continue;
+    }
+    const match = occasions.find((occ) => {
+      const oAr = normalizeArabicSearchText(occ.name);
+      const oArNoAl = stripArabicDefiniteArticle(oAr);
+      const oEn = normalizeArabicSearchText(occ.nameEn || '');
+      return (
         occ.id.toLowerCase() === lower ||
-        normalizeArabicSearchText(occ.name) === norm ||
-        normalizeArabicSearchText(occ.nameEn || '') === norm ||
-        (norm.length >= 3 && normalizeArabicSearchText(occ.name).includes(norm))
-    );
+        oAr === norm ||
+        (oArNoAl && oArNoAl === noAl) ||
+        (oEn && oEn === norm)
+      );
+    });
     if (match && !seen.has(match.id)) {
       seen.add(match.id);
       out.push(match.id);
@@ -548,26 +661,334 @@ export function normalizeStatusCell(raw: unknown): BulkProductStatus {
   return 'draft';
 }
 
+export type BulkImportFieldKey = keyof NormalizedRawRow;
+
+export interface BulkImportFieldDef {
+  key: BulkImportFieldKey;
+  labelAr: string;
+  labelEn: string;
+  required?: boolean;
+  hint?: string;
+}
+
+export const BULK_IMPORT_FIELDS: BulkImportFieldDef[] = [
+  { key: 'sku', labelAr: 'رمز المنتج (SKU)', labelEn: 'SKU', hint: 'لمنع التكرار ومطابقة الصور' },
+  { key: 'name', labelAr: 'اسم المنتج بالعربية', labelEn: 'Arabic Name', required: true },
+  { key: 'nameEn', labelAr: 'اسم المنتج بالإنجليزية', labelEn: 'English Name' },
+  { key: 'description', labelAr: 'الوصف بالعربية', labelEn: 'Arabic Description' },
+  { key: 'descriptionEn', labelAr: 'الوصف بالإنجليزية', labelEn: 'English Description' },
+  { key: 'careInstructions', labelAr: 'تعليمات العناية بالعربية', labelEn: 'Care Instructions (AR)' },
+  { key: 'careInstructionsEn', labelAr: 'تعليمات العناية بالإنجليزية', labelEn: 'Care Instructions (EN)' },
+  { key: 'price', labelAr: 'السعر الأصلي (ر.س)', labelEn: 'Original Price (SAR)', required: true },
+  { key: 'discountPercent', labelAr: 'نسبة الخصم %', labelEn: 'Discount %' },
+  { key: 'salePrice', labelAr: 'السعر بعد الخصم (ر.س)', labelEn: 'Sale Price (SAR)' },
+  { key: 'category', labelAr: 'التصنيف (الاسم أو المعرّف)', labelEn: 'Category', required: true },
+  { key: 'flowerType', labelAr: 'نوع الورد', labelEn: 'Flower Type' },
+  { key: 'stock', labelAr: 'المخزون (الكمية)', labelEn: 'Stock Quantity', required: true },
+  { key: 'colors', labelAr: 'الألوان', labelEn: 'Colors' },
+  { key: 'sizes', labelAr: 'المقاسات (اختياري — للسعر الموحد اتركه فارغاً)', labelEn: 'Sizes (Optional)' },
+  { key: 'occasions', labelAr: 'المناسبات (اختياري)', labelEn: 'Occasions (Optional)' },
+  { key: 'images', labelAr: 'أسماء / روابط الصور', labelEn: 'Images / Filenames' },
+  { key: 'seoKeywords', labelAr: 'الكلمات المفتاحية SEO', labelEn: 'SEO Keywords' },
+  { key: 'status', labelAr: 'الحالة (مسودة / نشط)', labelEn: 'Status (draft / active)' }
+];
+
+export type BulkColumnMapping = Record<string, BulkImportFieldKey | ''>;
+
 const COLUMN_HEADER_ALIASES: Record<keyof NormalizedRawRow, string[]> = {
-  sku: ['sku', 'رمز المنتج', 'كود المنتج', 'الكود', 'الرمز', 'code', 'product code', 'item code'],
-  name: ['name', 'namear', 'name_ar', 'الاسم', 'اسم المنتج', 'اسم المنتج بالعربية', 'الاسم بالعربي', 'product name', 'arabic name', 'title'],
-  nameEn: ['nameen', 'name_en', 'الاسم بالانجليزية', 'الاسم بالانجليزي', 'اسم المنتج بالانجليزية', 'english name', 'title en'],
-  description: ['description', 'descriptionar', 'description_ar', 'الوصف', 'الوصف بالعربية', 'وصف المنتج', 'arabic description'],
-  descriptionEn: ['descriptionen', 'description_en', 'الوصف بالانجليزية', 'الوصف بالانجليزي', 'english description'],
-  careInstructions: ['careinstructions', 'care instructions', 'تعليمات العناية', 'العناية'],
-  careInstructionsEn: ['careinstructionsen', 'care instructions en'],
-  price: ['price', 'originalprice', 'original_price', 'السعر', 'السعر الاصلي', 'سعر المنتج', 'السعر قبل الخصم', 'سعر قبل الخصم'],
-  discountPercent: ['discountpercent', 'discount_percent', 'discount', 'الخصم', 'نسبة الخصم', 'نسبة الخصم %', 'خصم %'],
-  salePrice: ['saleprice', 'sale_price', 'السعر بعد الخصم', 'سعر البيع', 'سعر العرض', 'سعر الخصم', 'discounted price'],
-  category: ['category', 'categoryslug', 'category_slug', 'التصنيف', 'القسم', 'الفئة', 'slug'],
-  flowerType: ['flowertype', 'flower_type', 'نوع الورد', 'نوع الزهور', 'نوع الزهرة', 'النوع'],
-  stock: ['stock', 'quantity', 'qty', 'المخزون', 'الكمية', 'الكمية المتوفرة', 'العدد'],
-  colors: ['colors', 'color', 'الالوان', 'الألوان', 'اللون'],
-  sizes: ['sizes', 'size', 'المقاسات', 'الاحجام', 'الأحجام', 'الحجم', 'المقاس'],
-  occasions: ['occasions', 'occasion', 'المناسبات', 'المناسبة'],
-  images: ['images', 'image', 'imagefilenames', 'image_filenames', 'الصور', 'الصورة', 'اسماء الصور', 'أسماء الصور', 'روابط الصور', 'filename', 'filenames', 'photo'],
-  seoKeywords: ['seokeywords', 'seo_keywords', 'keywords', 'الكلمات المفتاحية', 'كلمات مفتاحية', 'seo'],
-  status: ['status', 'الحالة', 'حالة النشر', 'isactive', 'is_active']
+  sku: [
+    'sku',
+    'sku code',
+    'item sku',
+    'product sku',
+    'رمز sku',
+    'كود sku',
+    'رمز المنتج',
+    'كود المنتج',
+    'كود الصنف',
+    'رقم المنتج',
+    'رقم الصنف',
+    'الكود',
+    'الرمز',
+    'code',
+    'product code',
+    'item code',
+    'product id',
+    'ref',
+    'reference'
+  ],
+  name: [
+    'name',
+    'namear',
+    'name_ar',
+    'product name',
+    'product_name',
+    'product name ar',
+    'product_name_ar',
+    'arabic name',
+    'name ar',
+    'title',
+    'title ar',
+    'arabic title',
+    'item name',
+    'الاسم',
+    'الاسم عربي',
+    'الاسم بالعربي',
+    'الاسم بالعربية',
+    'اسم المنتج',
+    'اسم المنتج عربي',
+    'اسم المنتج بالعربي',
+    'اسم المنتج بالعربية',
+    'اسم الباقة',
+    'اسم الباقة بالعربية',
+    'اسم الصنف',
+    'عنوان المنتج',
+    'المنتج'
+  ],
+  nameEn: [
+    'nameen',
+    'name_en',
+    'product name en',
+    'product_name_en',
+    'english name',
+    'name en',
+    'title en',
+    'english title',
+    'الاسم انجليزي',
+    'الاسم بالانجليزي',
+    'الاسم بالانجليزية',
+    'اسم المنتج انجليزي',
+    'اسم المنتج بالانجليزي',
+    'اسم المنتج بالانجليزية',
+    'اسم الباقة بالانجليزية'
+  ],
+  description: [
+    'description',
+    'descriptionar',
+    'description_ar',
+    'short description',
+    'long description',
+    'arabic description',
+    'details',
+    'product description',
+    'الوصف',
+    'الوصف عربي',
+    'الوصف بالعربي',
+    'الوصف بالعربية',
+    'وصف المنتج',
+    'وصف المنتج بالعربية',
+    'وصف قصير',
+    'تفاصيل المنتج',
+    'التفاصيل'
+  ],
+  descriptionEn: [
+    'descriptionen',
+    'description_en',
+    'english description',
+    'description en',
+    'product description en',
+    'الوصف انجليزي',
+    'الوصف بالانجليزي',
+    'الوصف بالانجليزية',
+    'وصف المنتج بالانجليزية'
+  ],
+  careInstructions: [
+    'careinstructions',
+    'care instructions',
+    'care',
+    'تعليمات العناية',
+    'العناية',
+    'طريقة العناية',
+    'ارشادات العناية'
+  ],
+  careInstructionsEn: [
+    'careinstructionsen',
+    'care instructions en',
+    'care en',
+    'تعليمات العناية بالانجليزية'
+  ],
+  price: [
+    'price',
+    'originalprice',
+    'original_price',
+    'baseprice',
+    'base_price',
+    'unitprice',
+    'unit_price',
+    'regularprice',
+    'regular_price',
+    'selling price',
+    'price sar',
+    'unit price',
+    'السعر',
+    'السعر الاصلي',
+    'السعر الاساسي',
+    'السعر الموحد',
+    'سعر المنتج',
+    'سعر البيع',
+    'سعر الوحدة',
+    'سعر القطعة',
+    'السعر قبل الخصم',
+    'سعر قبل الخصم',
+    'السعر ريال',
+    'السعر رس'
+  ],
+  discountPercent: [
+    'discountpercent',
+    'discount_percent',
+    'discount percentage',
+    'discount',
+    'الخصم',
+    'نسبة الخصم',
+    'نسبة الخصم %',
+    'خصم %',
+    'خصم'
+  ],
+  salePrice: [
+    'saleprice',
+    'sale_price',
+    'discounted price',
+    'offer price',
+    'promo price',
+    'final price',
+    'السعر بعد الخصم',
+    'سعر بعد الخصم',
+    'سعر العرض',
+    'سعر الخصم',
+    'السعر النهائي'
+  ],
+  category: [
+    'category',
+    'categoryslug',
+    'category_slug',
+    'categoryid',
+    'category_id',
+    'categoryname',
+    'category_name',
+    'section',
+    'collection',
+    'department',
+    'التصنيف',
+    'تصنيف المنتج',
+    'اسم التصنيف',
+    'معرف التصنيف',
+    'القسم',
+    'الفئة',
+    'فئة المنتج',
+    'slug'
+  ],
+  flowerType: [
+    'flowertype',
+    'flower_type',
+    'flower type ar',
+    'flower',
+    'rose type',
+    'arrangement type',
+    'material',
+    'نوع الورد',
+    'نوع الزهور',
+    'نوع الزهرة',
+    'نوع التنسيق',
+    'نوع الورود',
+    'الخامة',
+    'خامة الورد'
+  ],
+  stock: [
+    'stock',
+    'quantity',
+    'qty',
+    'inventory',
+    'stock_qty',
+    'stock_quantity',
+    'available qty',
+    'available',
+    'count',
+    'units',
+    'المخزون',
+    'المخزون المتوفر',
+    'الكمية',
+    'الكمية المتوفرة',
+    'الكمية بالمخزون',
+    'الرصيد',
+    'الرصيد المتاح',
+    'المتوفر',
+    'العدد'
+  ],
+  colors: [
+    'colors',
+    'color',
+    'available colors',
+    'الالوان',
+    'الألوان',
+    'اللون',
+    'الوان المنتج',
+    'الالوان المتوفرة'
+  ],
+  sizes: [
+    'sizes',
+    'size',
+    'available sizes',
+    'variants',
+    'المقاسات',
+    'الاحجام',
+    'الأحجام',
+    'الحجم',
+    'المقاس',
+    'المقاسات المتوفرة'
+  ],
+  occasions: [
+    'occasions',
+    'occasion',
+    'occasion_ids',
+    'events',
+    'المناسبات',
+    'المناسبة',
+    'المناسبات المناسبة',
+    'مناسب ل'
+  ],
+  images: [
+    'images',
+    'image',
+    'image url',
+    'image urls',
+    'imageurls',
+    'imagefilenames',
+    'image_filenames',
+    'image_urls',
+    'photo',
+    'photos',
+    'filename',
+    'filenames',
+    'picture',
+    'الصور',
+    'الصورة',
+    'اسماء الصور',
+    'أسماء الصور',
+    'روابط الصور',
+    'رابط الصورة',
+    'ملفات الصور'
+  ],
+  seoKeywords: [
+    'seokeywords',
+    'seo_keywords',
+    'keywords',
+    'tags',
+    'seo',
+    'الكلمات المفتاحية',
+    'كلمات مفتاحية',
+    'الكلمات المفتاحية seo',
+    'كلمات البحث'
+  ],
+  status: [
+    'status',
+    'isactive',
+    'is_active',
+    'state',
+    'published',
+    'الحالة',
+    'حالة النشر',
+    'حالة المنتج'
+  ]
 };
 
 interface NormalizedRawRow {
@@ -596,8 +1017,17 @@ function normalizeHeaderKey(header: string): string {
   return normalizeArabicSearchText(header).replace(/\s+/g, ' ').trim();
 }
 
-export function resolveRowHeaderField(rawHeader: string): keyof NormalizedRawRow | null {
-  const cleaned = normalizeHeaderKey(rawHeader);
+function stripHeaderHintsAndUnits(rawHeader: string): string {
+  return String(rawHeader ?? '')
+    .replace(/\((?!\s*(?:ar|en|عربي|عربية|انجليزي|إنجليزي|انجليزية|إنجليزية|بالعربي|بالعربية|بالانجليزي|بالانجليزية)\s*\))[^)]*\)/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[*•:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchExactHeaderAlias(candidate: string): keyof NormalizedRawRow | null {
+  const cleaned = normalizeHeaderKey(candidate);
   const compact = cleaned.replace(/[\s_-]+/g, '');
   if (!cleaned) return null;
   for (const [field, aliases] of Object.entries(COLUMN_HEADER_ALIASES) as Array<
@@ -613,6 +1043,56 @@ export function resolveRowHeaderField(rawHeader: string): keyof NormalizedRawRow
   return null;
 }
 
+export function resolveRowHeaderField(rawHeader: string): keyof NormalizedRawRow | null {
+  const trimmed = String(rawHeader ?? '').trim();
+  if (!trimmed) return null;
+
+  // 1. Exact match on full header
+  const direct = matchExactHeaderAlias(trimmed);
+  if (direct) return direct;
+
+  // 2. Strip units/hints inside parentheses like "السعر (ر.س)" or "المخزون (اختياري)"
+  const stripped = stripHeaderHintsAndUnits(trimmed);
+  if (stripped && stripped !== trimmed) {
+    const strippedHit = matchExactHeaderAlias(stripped);
+    if (strippedHit) return strippedHit;
+  }
+
+  // 3. Try bilingual split segments like "اسم المنتج / Product Name" or "Price - السعر"
+  const segments = trimmed.split(/\s*[\/|—–-]\s*/).map((s) => s.trim()).filter((s) => s.length >= 2);
+  if (segments.length > 1) {
+    for (const seg of segments) {
+      const segHit = matchExactHeaderAlias(seg) || matchExactHeaderAlias(stripHeaderHintsAndUnits(seg));
+      if (segHit) return segHit;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Generates an initial best-effort column mapping from Excel/CSV headers.
+ * Prevents two columns from auto-mapping to the same target field unless edited manually.
+ */
+export function suggestColumnMapping(headers: string[]): BulkColumnMapping {
+  const mapping: BulkColumnMapping = {};
+  const claimedFields = new Set<BulkImportFieldKey>();
+
+  for (const header of headers) {
+    const clean = String(header ?? '').trim();
+    if (!clean) continue;
+    const hit = resolveRowHeaderField(clean);
+    if (hit && !claimedFields.has(hit)) {
+      mapping[clean] = hit;
+      claimedFields.add(hit);
+    } else {
+      mapping[clean] = '';
+    }
+  }
+
+  return mapping;
+}
+
 export function normalizeImportedRow(
   rawRow: Record<string, unknown>,
   rowIndex: number,
@@ -620,16 +1100,29 @@ export function normalizeImportedRow(
     categories: Category[];
     occasions: OccasionInfo[];
     flowerTypes?: BulkFlowerTypeOption[];
+    explicitColumnMapping?: BulkColumnMapping;
   }
 ): { draft: BulkProductDraft; warnings: BulkRowValidationError[] } {
   const mapped: NormalizedRawRow = {};
   const warnings: BulkRowValidationError[] = [];
   const rowNumber = rowIndex + 2; // +1 for 1-based, +1 for header row
 
-  for (const [rawKey, value] of Object.entries(rawRow || {})) {
-    const field = resolveRowHeaderField(rawKey);
-    if (field && (mapped[field] === undefined || mapped[field] === '')) {
-      mapped[field] = value;
+  if (options.explicitColumnMapping) {
+    for (const [rawKey, value] of Object.entries(rawRow || {})) {
+      const field = options.explicitColumnMapping[rawKey];
+      if (!field) continue;
+      if (value !== undefined && value !== null && String(value).trim() !== '') {
+        mapped[field] = value;
+      } else if (mapped[field] === undefined) {
+        mapped[field] = value;
+      }
+    }
+  } else {
+    for (const [rawKey, value] of Object.entries(rawRow || {})) {
+      const field = resolveRowHeaderField(rawKey);
+      if (field && (mapped[field] === undefined || mapped[field] === '')) {
+        mapped[field] = value;
+      }
     }
   }
 
@@ -671,7 +1164,7 @@ export function normalizeImportedRow(
   }
 
   const matchedCategory = matchCategorySlug(mapped.category, options.categories);
-  if (mapped.category && !matchedCategory) {
+  if (mapped.category && String(mapped.category).trim() && !matchedCategory) {
     warnings.push({
       rowKey,
       rowNumber,
@@ -682,7 +1175,7 @@ export function normalizeImportedRow(
   }
 
   const matchedFlower = matchFlowerTypeValue(mapped.flowerType, options.flowerTypes);
-  if (mapped.flowerType && !matchedFlower) {
+  if (mapped.flowerType && String(mapped.flowerType).trim() && !matchedFlower) {
     warnings.push({
       rowKey,
       rowNumber,
@@ -704,6 +1197,7 @@ export function normalizeImportedRow(
     descriptionEn: String(mapped.descriptionEn ?? '').trim().slice(0, 4000),
     ...(mapped.careInstructions ? { careInstructions: String(mapped.careInstructions).trim().slice(0, 2000) } : {}),
     ...(mapped.careInstructionsEn ? { careInstructionsEn: String(mapped.careInstructionsEn).trim().slice(0, 2000) } : {}),
+    // Never invent default prices, stock, sizes, or occasions
     price: rawPrice !== null ? roundCurrency(rawPrice) : null,
     discountPercent: rawDiscount,
     salePrice: rawSale !== null ? roundCurrency(rawSale) : null,
@@ -711,7 +1205,7 @@ export function normalizeImportedRow(
     flowerType: matchedFlower,
     flowerTypeConfidence: matchedFlower ? 'confirmed' : '',
     stock: parsedStock,
-    colors: parseColorNameList(mapped.colors, parsedStock && parsedStock > 0 ? 0 : 0),
+    colors: parseColorNameList(mapped.colors, 0),
     sizes: parseSizesCell(mapped.sizes),
     occasions: matchOccasionIds(mapped.occasions, options.occasions),
     seoKeywords: splitMultiValueCell(mapped.seoKeywords).slice(0, 30),
@@ -722,6 +1216,30 @@ export function normalizeImportedRow(
   };
 
   return { draft, warnings };
+}
+
+export function mapRowsToBulkDrafts(
+  rawRows: Record<string, unknown>[],
+  mapping: BulkColumnMapping,
+  options: {
+    categories: Category[];
+    occasions: OccasionInfo[];
+    flowerTypes?: BulkFlowerTypeOption[];
+  }
+): { drafts: BulkProductDraft[]; warnings: BulkRowValidationError[] } {
+  const drafts: BulkProductDraft[] = [];
+  const warnings: BulkRowValidationError[] = [];
+  rawRows.forEach((row, idx) => {
+    const res = normalizeImportedRow(row, idx, {
+      categories: options.categories,
+      occasions: options.occasions,
+      flowerTypes: options.flowerTypes,
+      explicitColumnMapping: mapping
+    });
+    drafts.push(res.draft);
+    warnings.push(...res.warnings);
+  });
+  return { drafts, warnings };
 }
 
 /** Neutralizes dangerous spreadsheet formula payloads when importing cells. */

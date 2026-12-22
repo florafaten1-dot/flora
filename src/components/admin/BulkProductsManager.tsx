@@ -27,7 +27,10 @@ import {
 import { auth } from '../../lib/firebase';
 import { useStore } from '../../context/StoreContext';
 import {
+  BULK_IMPORT_FIELDS,
   type BulkAiSuggestion,
+  type BulkColumnMapping,
+  type BulkImportFieldKey,
   type BulkProductDraft,
   type BulkRowValidationError,
   type BulkSaveRowResult,
@@ -39,14 +42,17 @@ import {
   detectBulkDuplicates,
   formatColorsToCell,
   formatSizesToCell,
+  mapRowsToBulkDrafts,
   matchImagesToDrafts,
   MAX_AI_IMAGES_PER_GROUP,
   MAX_BULK_IMAGES_BATCH,
   MAX_BULK_IMPORT_ROWS,
   MAX_IMAGES_PER_PRODUCT,
+  normalizeSku,
   parseColorNameList,
   parseSizesCell,
   sanitizeSpreadsheetCell,
+  suggestColumnMapping,
   validateBulkProductDraft
 } from '../../lib/bulkProductUtils';
 import {
@@ -76,6 +82,19 @@ interface AiImageGroup {
   suggestion?: BulkAiSuggestion;
   error?: string;
   addedToTable?: boolean;
+}
+
+interface PendingSpreadsheetImport {
+  filename: string;
+  rawHeaders: string[];
+  rawRows: Record<string, unknown>[];
+  suggestedMapping: BulkColumnMapping;
+  mapping: BulkColumnMapping;
+  truncated: boolean;
+  embeddedImagesCount: number;
+  hasDrawings: boolean;
+  fileWarnings: BulkRowValidationError[];
+  mergeBySku: boolean;
 }
 
 const ACCEPTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
@@ -117,6 +136,7 @@ export const BulkProductsManager: React.FC = () => {
   const [isImportingFile, setIsImportingFile] = useState(false);
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
   const [importWarnings, setImportWarnings] = useState<BulkRowValidationError[]>([]);
+  const [pendingImport, setPendingImport] = useState<PendingSpreadsheetImport | null>(null);
   const [excelMatchNote, setExcelMatchNote] = useState<string | null>(null);
   const [isDraggingExcel, setIsDraggingExcel] = useState(false);
   const [isDraggingMatchImages, setIsDraggingMatchImages] = useState(false);
@@ -508,16 +528,63 @@ export const BulkProductsManager: React.FC = () => {
       if (!res.ok || !data.success) {
         throw new Error(data?.error || 'تعذر قراءة ملف المنتجات.');
       }
+      const embeddedCount = Number(data.embeddedImagesCount) || 0;
+      const hasDrawings = Boolean(data.hasDrawings);
+      const rawHeaders: string[] = Array.isArray(data.rawHeaders)
+        ? data.rawHeaders.map((h: unknown) => String(h ?? '').trim()).filter(Boolean)
+        : [];
+      const rawRows: Record<string, unknown>[] = Array.isArray(data.rawRows) ? data.rawRows : [];
+      const allServerWarnings: BulkRowValidationError[] = Array.isArray(data.warnings) ? data.warnings : [];
+      const fileWarnings = allServerWarnings.filter((w) => w.rowKey === '__file__');
+
+      if (rawHeaders.length > 0 && rawRows.length > 0) {
+        const baseSuggested: BulkColumnMapping =
+          data.suggestedMapping && typeof data.suggestedMapping === 'object'
+            ? { ...data.suggestedMapping }
+            : suggestColumnMapping(rawHeaders);
+        const normalizedSuggested: BulkColumnMapping = {};
+        for (const h of rawHeaders) {
+          normalizedSuggested[h] = (baseSuggested[h] || '') as BulkImportFieldKey | '';
+        }
+        const matchedCount = Object.values(normalizedSuggested).filter(Boolean).length;
+
+        setPendingImport({
+          filename: file.name,
+          rawHeaders,
+          rawRows,
+          suggestedMapping: normalizedSuggested,
+          mapping: { ...normalizedSuggested },
+          truncated: Boolean(data.truncated),
+          embeddedImagesCount: embeddedCount,
+          hasDrawings,
+          fileWarnings,
+          mergeBySku: false
+        });
+        setImportWarnings(fileWarnings);
+        setMode('excel');
+        const embeddedNote =
+          embeddedCount > 0
+            ? ` تم اكتشاف ${embeddedCount} صورة مضمّنة وتجاهلها بأمان.`
+            : hasDrawings
+            ? ' تم تجاهل الرسومات الداخلية بأمان.'
+            : '';
+        setFeedback({
+          type: data.truncated || embeddedCount > 0 ? 'warning' : 'success',
+          message: `تمت قراءة ${rawRows.length} منتجاً و${rawHeaders.length} عموداً من «${file.name}» (مطابقة تلقائية لـ ${matchedCount} عمود).${embeddedNote} راجع مطابقة الأعمدة أدناه ثم اضغط «اعتماد المطابقة واستيراد المنتجات للجدول».`
+        });
+        return;
+      }
+
+      // Graceful fallback if rawRows is unavailable
       const importedDrafts: BulkProductDraft[] = Array.isArray(data.drafts) ? data.drafts : [];
       setDrafts((prev) => [...prev, ...importedDrafts]);
-      setImportWarnings(Array.isArray(data.warnings) ? data.warnings : []);
+      setImportWarnings(allServerWarnings);
       setSaveResults([]);
       setMode('table');
-      const embeddedCount = Number(data.embeddedImagesCount) || 0;
       const embeddedNote =
         embeddedCount > 0
           ? ` تم اكتشاف ${embeddedCount} صورة مضمّنة وتجاهلها بأمان؛ يمكنك الآن رفع صور المنتجات بشكل منفصل وربطها تلقائياً باستخدام SKU (عدة صور لكل منتج).`
-          : data.hasDrawings
+          : hasDrawings
           ? ' تم تجاهل الرسومات/الأشكال الداخلية بأمان واستيراد بيانات المنتجات فقط.'
           : '';
       setFeedback({
@@ -531,6 +598,156 @@ export const BulkProductsManager: React.FC = () => {
     } finally {
       setIsImportingFile(false);
     }
+  };
+
+  const handleApplyPendingImportMapping = () => {
+    if (!pendingImport) return;
+    const mappedFieldSet = new Set(
+      Object.values(pendingImport.mapping).filter((v): v is BulkImportFieldKey => Boolean(v))
+    );
+    if (mappedFieldSet.size === 0) {
+      setFeedback({
+        type: 'error',
+        message: 'يرجى مطابقة عمود واحد على الأقل قبل اعتماد الاستيراد.'
+      });
+      return;
+    }
+
+    const mappedFlowerTypes = flowerTypes.map((ft) => ({
+      value: ft.value,
+      label: ft.name,
+      labelEn: ft.nameEn
+    }));
+
+    const { drafts: mappedDrafts, warnings: mappingWarnings } = mapRowsToBulkDrafts(
+      pendingImport.rawRows,
+      pendingImport.mapping,
+      {
+        categories,
+        occasions,
+        flowerTypes: mappedFlowerTypes
+      }
+    );
+
+    let updatedCount = 0;
+    let addedCount = 0;
+
+    if (pendingImport.mergeBySku && drafts.length > 0) {
+      const next = drafts.map((item) => ({ ...item }));
+      const indexBySku = new Map<string, number>();
+      next.forEach((item, idx) => {
+        const clean = normalizeSku(item.sku);
+        if (clean && !indexBySku.has(clean)) {
+          indexBySku.set(clean, idx);
+        }
+      });
+
+      for (const incoming of mappedDrafts) {
+        const cleanSku = normalizeSku(incoming.sku);
+        const matchIdx = cleanSku ? indexBySku.get(cleanSku) : undefined;
+        if (matchIdx === undefined) {
+          next.push(incoming);
+          addedCount++;
+          if (cleanSku) indexBySku.set(cleanSku, next.length - 1);
+          continue;
+        }
+        const existing = next[matchIdx];
+        updatedCount++;
+        const mergedFilenames = Array.from(
+          new Set([...existing.imageFilenames, ...incoming.imageFilenames])
+        ).slice(0, MAX_IMAGES_PER_PRODUCT);
+        const mergedImages =
+          existing.images.length > 0
+            ? existing.images
+            : incoming.images.slice(0, MAX_IMAGES_PER_PRODUCT);
+
+        next[matchIdx] = {
+          ...existing,
+          // Strictly keep existing rowKey, sku, existingProductId, and uploaded images
+          sku: existing.sku,
+          images: mergedImages,
+          imageFilenames: mergedFilenames,
+          name: mappedFieldSet.has('name') && incoming.name.trim() ? incoming.name : existing.name,
+          nameEn: mappedFieldSet.has('nameEn') && incoming.nameEn.trim() ? incoming.nameEn : existing.nameEn,
+          description:
+            mappedFieldSet.has('description') && incoming.description.trim()
+              ? incoming.description
+              : existing.description,
+          descriptionEn:
+            mappedFieldSet.has('descriptionEn') && incoming.descriptionEn.trim()
+              ? incoming.descriptionEn
+              : existing.descriptionEn,
+          careInstructions:
+            mappedFieldSet.has('careInstructions') && incoming.careInstructions?.trim()
+              ? incoming.careInstructions
+              : existing.careInstructions,
+          careInstructionsEn:
+            mappedFieldSet.has('careInstructionsEn') && incoming.careInstructionsEn?.trim()
+              ? incoming.careInstructionsEn
+              : existing.careInstructionsEn,
+          price: mappedFieldSet.has('price') && incoming.price !== null ? incoming.price : existing.price,
+          discountPercent:
+            (mappedFieldSet.has('discountPercent') || mappedFieldSet.has('salePrice')) &&
+            incoming.discountPercent !== null
+              ? incoming.discountPercent
+              : existing.discountPercent,
+          salePrice:
+            (mappedFieldSet.has('salePrice') || mappedFieldSet.has('discountPercent')) &&
+            incoming.salePrice !== null
+              ? incoming.salePrice
+              : existing.salePrice,
+          category:
+            mappedFieldSet.has('category') && incoming.category.trim() ? incoming.category : existing.category,
+          flowerType:
+            mappedFieldSet.has('flowerType') && incoming.flowerType ? incoming.flowerType : existing.flowerType,
+          flowerTypeConfidence:
+            mappedFieldSet.has('flowerType') && incoming.flowerType
+              ? 'confirmed'
+              : existing.flowerTypeConfidence,
+          stock: mappedFieldSet.has('stock') && incoming.stock !== null ? incoming.stock : existing.stock,
+          colors: mappedFieldSet.has('colors') && incoming.colors.length > 0 ? incoming.colors : existing.colors,
+          sizes: mappedFieldSet.has('sizes') && incoming.sizes.length > 0 ? incoming.sizes : existing.sizes,
+          occasions:
+            mappedFieldSet.has('occasions') && incoming.occasions.length > 0
+              ? incoming.occasions
+              : existing.occasions,
+          seoKeywords:
+            mappedFieldSet.has('seoKeywords') && incoming.seoKeywords.length > 0
+              ? incoming.seoKeywords
+              : existing.seoKeywords,
+          status: mappedFieldSet.has('status') ? incoming.status : existing.status
+        };
+      }
+      setDrafts(next);
+    } else {
+      addedCount = mappedDrafts.length;
+      setDrafts((prev) => [...prev, ...mappedDrafts]);
+    }
+
+    const combinedWarnings = [...pendingImport.fileWarnings, ...mappingWarnings];
+    setImportWarnings(combinedWarnings);
+    setSaveResults([]);
+    const embeddedNote =
+      pendingImport.embeddedImagesCount > 0
+        ? ` (تم اكتشاف ${pendingImport.embeddedImagesCount} صورة مضمّنة وتجاهلها بأمان — يمكنك رفع الصور منفصلة وربطها بالـ SKU).`
+        : '';
+    const mergedText = pendingImport.mergeBySku
+      ? `تم تحديث ${updatedCount} صفاً مطابقاً بالـ SKU (مع الاحتفاظ بالصور الحالية) وإضافة ${addedCount} صفاً جديداً`
+      : `تم استيراد ${addedCount} منتجاً`;
+    const missingRequired = BULK_IMPORT_FIELDS.filter((f) => f.required && !mappedFieldSet.has(f.key)).map(
+      (f) => f.labelAr
+    );
+    const missingNote =
+      missingRequired.length > 0
+        ? ` تنبيه: لم يتم ربط الحقول الإلزامية التالية (${missingRequired.join('، ')}) — ستظهر كحقول ناقصة لكل صف في الجدول.`
+        : '';
+
+    setPendingImport(null);
+    setMode('table');
+    setFeedback({
+      type: missingRequired.length > 0 || mappingWarnings.length > 0 || pendingImport.truncated ? 'warning' : 'success',
+      message: `${mergedText} من «${pendingImport.filename}».${embeddedNote}${missingNote}`
+    });
   };
 
   const handleMatchImagesUpload = (filesList: FileList | File[]) => {
@@ -1553,13 +1770,234 @@ export const BulkProductsManager: React.FC = () => {
             )}
           </div>
 
+          {/* Manual Column Mapping Panel BEFORE Import */}
+          {pendingImport && (() => {
+            const mappingEntries = pendingImport.rawHeaders.map((header) => {
+              const current = pendingImport.mapping[header] || '';
+              const suggested = pendingImport.suggestedMapping[header] || '';
+              const samples = pendingImport.rawRows
+                .map((r) => String(r[header] ?? '').trim())
+                .filter(Boolean)
+                .slice(0, 2);
+              const status: 'auto' | 'manual' | 'unmapped' = !current
+                ? 'unmapped'
+                : current === suggested
+                ? 'auto'
+                : 'manual';
+              return { header, current, suggested, samples, status };
+            });
+
+            const mappedFieldsList = mappingEntries.map((e) => e.current).filter(Boolean) as BulkImportFieldKey[];
+            const mappedFieldSet = new Set<BulkImportFieldKey>(mappedFieldsList);
+            const fieldCounts = new Map<BulkImportFieldKey, number>();
+            mappedFieldsList.forEach((f) => fieldCounts.set(f, (fieldCounts.get(f) || 0) + 1));
+            const duplicateFields = Array.from(fieldCounts.entries())
+              .filter(([, count]) => count > 1)
+              .map(([k]) => BULK_IMPORT_FIELDS.find((f) => f.key === k)?.labelAr || k);
+
+            const requiredFields = BULK_IMPORT_FIELDS.filter((f) => f.required);
+            const missingRequired = requiredFields.filter((f) => !mappedFieldSet.has(f.key));
+            const unmappedCount = mappingEntries.filter((e) => e.status === 'unmapped').length;
+
+            return (
+              <div className="lg:col-span-2 bg-white rounded-3xl border border-[#EBCAD6] shadow-sm overflow-hidden">
+                <div className="p-4 md:p-5 border-b border-[#F8DDE6] bg-[#FDF5F8]/70 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-[#2D141E]">
+                      مطابقة أعمدة Excel مع حقول المنتجات قبل الاستيراد
+                    </h3>
+                    <p className="text-xs text-[#6B4A58] mt-1">
+                      الملف: <span className="font-bold text-[#4A2030]">{pendingImport.filename}</span> —{' '}
+                      <span className="tabular-nums font-bold">{pendingImport.rawRows.length}</span> صف و{' '}
+                      <span className="tabular-nums font-bold">{pendingImport.rawHeaders.length}</span> عمود.
+                      راجع المطابقة أو غيّر أي عمود يدوياً قبل إدخال البيانات إلى الجدول.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImport(null)}
+                    className="p-1.5 rounded-xl text-[#6B4A58] hover:bg-white cursor-pointer"
+                    aria-label="إغلاق المطابقة"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Status Summary Bar */}
+                <div className="px-4 md:px-5 py-3 border-b border-[#F8DDE6] bg-white flex flex-wrap items-center gap-3 text-[11px]">
+                  <span className="font-bold text-emerald-700 inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    مربوط: {mappedFieldsList.length} عمود
+                  </span>
+                  {unmappedCount > 0 && (
+                    <span className="font-bold text-amber-700 inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      غير مربوط (سيُتجاهل): {unmappedCount}
+                    </span>
+                  )}
+                  <span className="text-[#6B4A58]">|</span>
+                  {requiredFields.map((rf) => {
+                    const ok = mappedFieldSet.has(rf.key);
+                    return (
+                      <span
+                        key={rf.key}
+                        className={`font-bold inline-flex items-center gap-1 ${
+                          ok ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {ok ? '✓' : '✗'} {rf.labelAr}
+                      </span>
+                    );
+                  })}
+                </div>
+
+                {duplicateFields.length > 0 && (
+                  <div className="mx-4 md:mx-5 mt-3 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      تنبيه: تم ربط أكثر من عمود بنفس الحقل ({duplicateFields.join('، ')}). عند التداخل ستُعتمد القيمة الأخيرة غير الفارغة.
+                    </span>
+                  </div>
+                )}
+
+                {missingRequired.length > 0 && (
+                  <div className="mx-4 md:mx-5 mt-3 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                    <span>
+                      حقول أساسية غير مربوطة بعد: <strong>{missingRequired.map((f) => f.labelAr).join('، ')}</strong>. يمكنك ربطها الآن أو استكمالها يدوياً داخل الجدول دون إنشاء قيم افتراضية.
+                    </span>
+                  </div>
+                )}
+
+                <div className="mx-4 md:mx-5 mt-3 px-3 py-2 rounded-xl bg-[#FDF9F1] border border-[#E6D6BA] text-[11px] text-[#5C4115]">
+                  لن يتم إنشاء أي أسعار أو مقاسات أو كميات مخزون افتراضية، ولن يتم تحديد جميع المناسبات تلقائياً. للمنتجات ذات السعر الموحد، اترك عمود المقاسات غير مربوط أو فارغاً.
+                </div>
+
+                {/* Mapping Table */}
+                <div className="p-4 md:p-5 overflow-x-auto max-h-[420px] overflow-y-auto">
+                  <table className="w-full text-xs border-collapse min-w-[700px]">
+                    <thead>
+                      <tr className="bg-[#FDF5F8] text-[#4A2030] border-b border-[#EBCAD6]">
+                        <th className="p-2.5 text-right font-bold">عمود الملف</th>
+                        <th className="p-2.5 text-right font-bold">أمثلة من القيم</th>
+                        <th className="p-2.5 text-right font-bold min-w-[260px]">مطابقة مع حقل المنتج</th>
+                        <th className="p-2.5 text-center font-bold w-28">الحالة</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F8DDE6]">
+                      {mappingEntries.map((entry) => (
+                        <tr
+                          key={entry.header}
+                          className={entry.status === 'unmapped' ? 'bg-amber-50/30' : 'bg-white'}
+                        >
+                          <td className="p-2.5 font-bold text-[#2D141E]">{entry.header}</td>
+                          <td className="p-2.5 text-[11px] text-[#6B4A58]">
+                            {entry.samples.length > 0 ? (
+                              <span className="line-clamp-2">{entry.samples.join(' | ')}</span>
+                            ) : (
+                              <span className="text-gray-400">(فارغ)</span>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <select
+                              value={entry.current}
+                              onChange={(e) => {
+                                const val = e.target.value as BulkImportFieldKey | '';
+                                setPendingImport((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        mapping: { ...prev.mapping, [entry.header]: val }
+                                      }
+                                    : null
+                                );
+                              }}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs bg-white ${
+                                entry.status === 'unmapped' ? 'border-amber-300' : 'border-[#EBCAD6]'
+                              }`}
+                            >
+                              <option value="">— تجاهل هذا العمود —</option>
+                              {BULK_IMPORT_FIELDS.map((field) => (
+                                <option key={field.key} value={field.key}>
+                                  {field.labelAr}
+                                  {field.required ? ' *' : ''} ({field.labelEn})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="p-2.5 text-center text-[11px] font-bold">
+                            {entry.status === 'auto' && (
+                              <span className="text-emerald-700">مطابق تلقائياً</span>
+                            )}
+                            {entry.status === 'manual' && (
+                              <span className="text-[#AD647D]">مربوط يدوياً</span>
+                            )}
+                            {entry.status === 'unmapped' && (
+                              <span className="text-amber-700">غير مربوط</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Actions Footer */}
+                <div className="p-4 md:p-5 border-t border-[#F8DDE6] bg-[#FDF5F8]/40 flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#4A2030] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pendingImport.mergeBySku}
+                      onChange={(e) =>
+                        setPendingImport((prev) =>
+                          prev ? { ...prev, mergeBySku: e.target.checked } : null
+                        )
+                      }
+                      className="accent-[#AD647D]"
+                    />
+                    <span>دمج وتحديث الصفوف المطابقة بالـ SKU مع الاحتفاظ بالمسودة والصور الحالية</span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingImport((prev) =>
+                          prev ? { ...prev, mapping: { ...prev.suggestedMapping } } : null
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-[#EBCAD6] text-[#4A2030] bg-white hover:bg-pink-50 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>إعادة المطابقة التلقائية</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingImport(null)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-gray-200 text-gray-600 bg-white hover:bg-gray-50 transition cursor-pointer"
+                    >
+                      <span>إلغاء</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyPendingImportMapping}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-2xl text-xs font-bold bg-[#AD647D] text-white hover:bg-[#934E67] transition cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>اعتماد المطابقة واستيراد ({pendingImport.rawRows.length}) منتج للجدول</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {importWarnings.length > 0 && (
             <div className="lg:col-span-2 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-1.5">
               <p className="text-xs font-black text-amber-900">ملاحظات الصفوف المستوردة ({importWarnings.length}):</p>
               <ul className="text-[11px] text-amber-800 space-y-1 max-h-36 overflow-y-auto pr-4 list-disc">
                 {importWarnings.slice(0, 30).map((w, idx) => (
                   <li key={`${w.rowKey}_${w.field}_${idx}`}>
-                    <span className="font-bold">صف {w.rowNumber}:</span> {w.message}
+                    <span className="font-bold">{w.rowKey === '__file__' ? 'الملف:' : `صف ${w.rowNumber}:`}</span> {w.message}
                   </li>
                 ))}
               </ul>
@@ -2038,10 +2476,13 @@ export const BulkProductsManager: React.FC = () => {
                     <th className="p-2.5 min-w-[115px] text-right">نوع الورد</th>
                     <th className="p-2.5 w-20 text-right">المخزون *</th>
                     <th className="p-2.5 min-w-[130px] text-right">الألوان</th>
-                    <th className="p-2.5 min-w-[140px] text-right">المقاسات</th>
+                    <th className="p-2.5 min-w-[140px] text-right">
+                      المقاسات
+                      <span className="block text-[9px] font-normal text-[#6B4A58]">(اتركه فارغاً للسعر الموحد)</span>
+                    </th>
                     <th className="p-2.5 min-w-[130px] text-right">المناسبات</th>
                     <th className="p-2.5 w-24 text-right">الحالة</th>
-                    <th className="p-2.5 min-w-[150px] text-right">الفحص</th>
+                    <th className="p-2.5 min-w-[200px] text-right">الفحص والحقول الناقصة</th>
                     <th className="p-2.5 w-20 text-center">إجراء</th>
                   </tr>
                 </thead>
@@ -2307,25 +2748,33 @@ export const BulkProductsManager: React.FC = () => {
                           </select>
                         </td>
                         <td className="p-2 text-[10px] space-y-1">
-                          {rowErrors.length > 0 && (
-                            <div className="text-rose-700 font-bold flex items-start gap-1">
+                          {rowErrors.map((err, idx) => (
+                            <div key={`${err.field}_${idx}`} className="text-rose-700 font-bold flex items-start gap-1">
                               <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                              <span>{rowErrors[0].message}</span>
+                              <span>{err.message}</span>
                             </div>
-                          )}
-                          {rowDups.length > 0 && (
-                            <div className="text-amber-800 font-bold flex items-start gap-1">
+                          ))}
+                          {rowDups.map((dup, idx) => (
+                            <div key={`${dup.reason}_${idx}`} className="text-amber-800 font-bold flex items-start gap-1">
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                              <span>{rowDups[0].message}</span>
+                              <span>{dup.message}</span>
                             </div>
-                          )}
-                          {rowErrors.length === 0 && rowDups.length === 0 && (
+                          ))}
+                          {rowWarnings.map((warn, idx) => (
+                            <p key={`w_${warn.field}_${idx}`} className="text-amber-700 flex items-start gap-1">
+                              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                              <span>{warn.message}</span>
+                            </p>
+                          ))}
+                          {rowErrors.length === 0 && rowDups.length === 0 && rowWarnings.length === 0 && (
                             <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
                               <CheckCircle2 className="w-3 h-3" /> جاهز للحفظ
                             </span>
                           )}
-                          {rowErrors.length === 0 && rowWarnings.length > 0 && (
-                            <p className="text-amber-700">{rowWarnings[0].message}</p>
+                          {rowErrors.length === 0 && rowDups.length === 0 && rowWarnings.length > 0 && (
+                            <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> جاهز للحفظ مع تنبيه
+                            </span>
                           )}
                         </td>
                         <td className="p-2">

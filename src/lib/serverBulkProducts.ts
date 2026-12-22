@@ -5,6 +5,7 @@ import type { Category, FlowerType, OccasionInfo, Product } from '../types/index
 import {
   buildProductIdFromSku,
   type BulkAiSuggestion,
+  type BulkColumnMapping,
   type BulkFlowerTypeOption,
   type BulkProductDraft,
   type BulkRowValidationError,
@@ -20,6 +21,7 @@ import {
   parseCsvRows,
   sanitizeImportedCellValue,
   sanitizeSpreadsheetCell,
+  suggestColumnMapping,
   toFirestoreProductPayload,
   validateBulkProductDraft
 } from './bulkProductUtils.js';
@@ -734,6 +736,7 @@ export async function buildExcelTemplateBuffer(options: {
     { header: 'اسم المنتج بالإنجليزية', key: 'nameEn', width: 28 },
     { header: 'الوصف بالعربية', key: 'description', width: 42 },
     { header: 'الوصف بالإنجليزية', key: 'descriptionEn', width: 42 },
+    { header: 'تعليمات العناية', key: 'careInstructions', width: 30 },
     { header: 'السعر الأصلي', key: 'price', width: 14 },
     { header: 'نسبة الخصم %', key: 'discountPercent', width: 14 },
     { header: 'السعر بعد الخصم', key: 'salePrice', width: 16 },
@@ -764,6 +767,7 @@ export async function buildExcelTemplateBuffer(options: {
   });
 
   const sampleCategory = options.categories[0]?.slug || 'bouquets';
+  const sampleCategoryAr = options.categories[0]?.name || sampleCategory;
   const sampleOccasion = options.occasions[0]?.id || 'romantic';
   const sampleFlower = options.flowerTypes?.[0]?.value || 'natural';
 
@@ -774,6 +778,7 @@ export async function buildExcelTemplateBuffer(options: {
       nameEn: 'Example: Luxury Rose Bouquet',
       description: 'وصف تسويقي فاخر للباقة مع تغليف أنيق مناسب للهدايا داخل مكة المكرمة.',
       descriptionEn: 'Luxury rose bouquet wrapped in signature Flora Faten packaging.',
+      careInstructions: 'تُحفظ في مكان بارد ويُغيّر الماء كل يومين.',
       price: 250,
       discountPercent: 10,
       salePrice: 225,
@@ -789,19 +794,20 @@ export async function buildExcelTemplateBuffer(options: {
     },
     {
       sku: 'FF-EX-002',
-      name: 'مثال (احذفه قبل الرفع): فازة ورد ستان',
+      name: 'مثال (احذفه قبل الرفع): فازة ورد ستان بسعر موحد',
       nameEn: 'Example: Satin Rose Vase',
-      description: 'تنسيق ورد ستان يدوم طويلاً مع قاعدة فاخرة جاهزة للإهداء.',
+      description: 'تنسيق ورد ستان يدوم طويلاً بسعر موحد دون مقاسات.',
       descriptionEn: 'Long-lasting handmade satin rose arrangement in a luxury vase.',
+      careInstructions: 'يُحفظ بعيداً عن أشعة الشمس المباشرة والرطوبة.',
       price: 320,
       discountPercent: '',
       salePrice: '',
-      category: sampleCategory,
-      flowerType: 'artificial',
+      category: sampleCategoryAr,
+      flowerType: 'ستان',
       stock: 8,
       colors: 'وردي، ذهبي',
-      sizes: 'قياسي:320',
-      occasions: sampleOccasion,
+      sizes: '',
+      occasions: '',
       images: 'FF-EX-002.png',
       seoKeywords: 'ورد ستان, فازة فاخرة, مكة',
       status: 'مسودة'
@@ -917,6 +923,9 @@ export async function parseExcelOrCsvBuffer(options: {
   truncated: boolean;
   embeddedImagesCount: number;
   hasDrawings: boolean;
+  rawHeaders: string[];
+  rawRows: Record<string, string>[];
+  suggestedMapping: BulkColumnMapping;
 }> {
   if (!options.buffer || options.buffer.length === 0) {
     throw new Error('الملف المرفوع فارغ.');
@@ -926,6 +935,7 @@ export async function parseExcelOrCsvBuffer(options: {
   }
 
   const lowerName = String(options.filename || '').toLowerCase();
+  let rawHeaders: string[] = [];
   let rawRows: Record<string, string>[] = [];
   let embeddedImagesCount = 0;
   let hasDrawings = false;
@@ -939,7 +949,9 @@ export async function parseExcelOrCsvBuffer(options: {
       throw new Error('ملف CSV يحتوي على بيانات ثنائية غير صالحة.');
     }
     const csvText = options.buffer.toString('utf8');
-    rawRows = parseCsvRows(csvText).rows;
+    const parsedCsv = parseCsvRows(csvText);
+    rawHeaders = parsedCsv.headers.map((h) => String(h ?? '').trim()).filter(Boolean);
+    rawRows = parsedCsv.rows;
   } else if (lowerName.endsWith('.xlsx')) {
     const safety = inspectXlsxZipSafety(options.buffer);
     if (!safety.valid) {
@@ -976,9 +988,15 @@ export async function parseExcelOrCsvBuffer(options: {
 
     const headerRow = sheet.getRow(1);
     const headers: string[] = [];
+    const seenHeaders = new Set<string>();
     headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       if (colNumber <= MAX_BULK_IMPORT_COLUMNS) {
-        headers[colNumber] = extractExcelCellText(cell.value).slice(0, 120);
+        const base = extractExcelCellText(cell.value).slice(0, 120).trim();
+        if (!base) return;
+        const uniqueHeader = seenHeaders.has(base) ? `${base} (${colNumber})` : base;
+        seenHeaders.add(uniqueHeader);
+        headers[colNumber] = uniqueHeader;
+        rawHeaders.push(uniqueHeader);
       }
     });
 
@@ -1009,6 +1027,7 @@ export async function parseExcelOrCsvBuffer(options: {
 
   const truncated = rawRows.length >= MAX_BULK_IMPORT_ROWS;
   const limited = rawRows.slice(0, MAX_BULK_IMPORT_ROWS);
+  const suggestedMapping = suggestColumnMapping(rawHeaders);
 
   const drafts: BulkProductDraft[] = [];
   const warnings: BulkRowValidationError[] = [];
@@ -1035,7 +1054,8 @@ export async function parseExcelOrCsvBuffer(options: {
     const { draft, warnings: rowWarnings } = normalizeImportedRow(row, idx, {
       categories: options.categories,
       occasions: options.occasions,
-      flowerTypes: options.flowerTypes
+      flowerTypes: options.flowerTypes,
+      explicitColumnMapping: suggestedMapping
     });
     drafts.push(draft);
     warnings.push(...rowWarnings);
@@ -1047,7 +1067,10 @@ export async function parseExcelOrCsvBuffer(options: {
     totalRowsRead: limited.length,
     truncated,
     embeddedImagesCount,
-    hasDrawings
+    hasDrawings,
+    rawHeaders,
+    rawRows: limited,
+    suggestedMapping
   };
 }
 

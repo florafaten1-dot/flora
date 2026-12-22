@@ -4,6 +4,7 @@ import ExcelJS from 'exceljs';
 import { PNG } from 'pngjs';
 import {
   buildProductIdFromSku,
+  type BulkColumnMapping,
   type BulkProductDraft,
   chunkArray,
   computeDiscountPercentFromPrices,
@@ -11,10 +12,14 @@ import {
   DEFAULT_BULK_SAVE_CHUNK_SIZE,
   detectBulkDuplicates,
   FIRESTORE_PRODUCT_ALLOWED_KEYS,
+  mapRowsToBulkDrafts,
+  matchCategorySlug,
   matchImagesToDrafts,
   parseCsvRows,
+  resolveRowHeaderField,
   sanitizeImportedCellValue,
   sanitizeSpreadsheetCell,
+  suggestColumnMapping,
   toFirestoreProductPayload,
   validateBulkProductDraft
 } from '../src/lib/bulkProductUtils.js';
@@ -1000,6 +1005,168 @@ async function main() {
     assert.ok(message.length > 0);
     assert.ok(!message.includes('Cannot read properties'));
     assert.ok(/[\u0600-\u06FF]/.test(message), `Expected Arabic error message, got: ${message}`);
+  });
+
+  await test('Excel template round-trip matches 100% of headers and delivers every field including uniform price without sizes', async () => {
+    const tplBuf = await buildExcelTemplateBuffer({ categories: CATEGORIES, occasions: OCCASIONS });
+    const parsed = await parseExcelOrCsvBuffer({
+      buffer: tplBuf,
+      filename: 'flora-faten-bulk-template.xlsx',
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+
+    assert.ok(parsed.rawHeaders.length >= 16);
+    assert.ok(parsed.rawRows.length >= 2);
+
+    // Every single template header MUST resolve unambiguously to a known field
+    const seenFields = new Set<string>();
+    for (const h of parsed.rawHeaders) {
+      const mapped = resolveRowHeaderField(h);
+      assert.ok(mapped, `Template header failed to match any field: "${h}"`);
+      assert.equal(seenFields.has(mapped), false, `Duplicate field mapping "${mapped}" for header "${h}"`);
+      seenFields.add(mapped);
+      assert.equal(parsed.suggestedMapping[h], mapped);
+    }
+
+    assert.equal(parsed.drafts.length, 2);
+
+    // Sample Row 1 (with sizes, occasions, discount, careInstructions, slug category)
+    const r1 = parsed.drafts[0];
+    assert.ok(r1.sku);
+    assert.ok(r1.name.length > 0);
+    assert.ok(r1.nameEn.length > 0);
+    assert.ok(r1.description.length > 0);
+    assert.ok((r1.careInstructions || '').length > 0);
+    assert.ok(r1.price !== null && r1.price > 0);
+    assert.equal(r1.category, 'bouquets');
+    assert.equal(r1.flowerType, 'natural');
+    assert.ok(r1.stock !== null && r1.stock >= 0);
+    assert.ok(r1.sizes.length >= 1);
+    assert.ok(r1.images.length === 0 && r1.imageFilenames.length >= 1);
+    assert.ok(r1.seoKeywords.length >= 1);
+
+    // Sample Row 2 (Arabic category name, satin flower type, UNIFORM PRICE without sizes, empty occasions)
+    const r2 = parsed.drafts[1];
+    assert.equal(r2.sku, 'FF-EX-002');
+    assert.ok(r2.name.length > 0);
+    assert.equal(r2.category, 'bouquets');
+    assert.equal(r2.flowerType, 'satin');
+    assert.ok(r2.price !== null && r2.price > 0);
+    assert.ok(r2.stock !== null && r2.stock >= 0);
+    assert.deepEqual(r2.sizes, []);
+    assert.deepEqual(r2.occasions, []);
+  });
+
+  await test('Arabic/English header variants with units, bilingual separators, and "سعر البيع" map to exact fields', () => {
+    const headers = [
+      'كود الصنف',
+      'اسم المنتج / Product Name',
+      'سعر البيع (ر.س)',
+      'سعر العرض',
+      'القسم (Category)',
+      'الخامة',
+      'المخزون (عدد)',
+      'المناسبة',
+      'الاسم بالإنجليزية'
+    ];
+    const mapping = suggestColumnMapping(headers);
+    assert.equal(mapping['كود الصنف'], 'sku');
+    assert.equal(mapping['اسم المنتج / Product Name'], 'name');
+    assert.equal(mapping['سعر البيع (ر.س)'], 'price');
+    assert.equal(mapping['سعر العرض'], 'salePrice');
+    assert.equal(mapping['القسم (Category)'], 'category');
+    assert.equal(mapping['الخامة'], 'flowerType');
+    assert.equal(mapping['المخزون (عدد)'], 'stock');
+    assert.equal(mapping['المناسبة'], 'occasions');
+    assert.equal(mapping['الاسم بالإنجليزية'], 'nameEn');
+  });
+
+  await test('Manual explicitColumnMapping imports completely non-standard column headers accurately', () => {
+    const rawRows = [
+      {
+        'عنوان_الصنف': 'فازة اللوتس الملكية',
+        'ثمن_القطعة': '390',
+        'نوع_القسم': 'فازة فاخرة',
+        'تفاصيل_الورد': 'صناعي',
+        'عدد_متاح': '7',
+        'رمز_خاص': 'LOTUS-9'
+      }
+    ];
+    const manualMapping: BulkColumnMapping = {
+      'عنوان_الصنف': 'name',
+      'ثمن_القطعة': 'price',
+      'نوع_القسم': 'category',
+      'تفاصيل_الورد': 'flowerType',
+      'عدد_متاح': 'stock',
+      'رمز_خاص': 'sku'
+    };
+    const { drafts, warnings } = mapRowsToBulkDrafts(rawRows, manualMapping, {
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    assert.equal(warnings.length, 0);
+    assert.equal(drafts.length, 1);
+    assert.equal(drafts[0].sku, 'LOTUS-9');
+    assert.equal(drafts[0].name, 'فازة اللوتس الملكية');
+    assert.equal(drafts[0].price, 390);
+    assert.equal(drafts[0].category, 'vases');
+    assert.equal(drafts[0].flowerType, 'artificial');
+    assert.equal(drafts[0].stock, 7);
+    assert.deepEqual(drafts[0].sizes, []);
+    assert.deepEqual(drafts[0].occasions, []);
+  });
+
+  await test('Category matching resolves ID, slug, AR/EN name, definite article, and Arabic singular/plural', () => {
+    assert.equal(matchCategorySlug('cat-1', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('bouquets', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('باقات ورد', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('باقة ورد', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('الباقات', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('Bouquets', CATEGORIES), 'bouquets');
+    assert.equal(matchCategorySlug('فازة فاخرة', CATEGORIES), 'vases');
+    assert.equal(matchCategorySlug('Luxury Vases', CATEGORIES), 'vases');
+    assert.equal(matchCategorySlug('قسم غير موجود إطلاقاً', CATEGORIES), '');
+  });
+
+  await test('Importer never invents default price/stock/sizes/flowerType and never auto-selects all occasions', () => {
+    const rawRows = [
+      {
+        'SKU': 'NO-DEF-1',
+        'اسم المنتج': 'باقة بدون سعر أو مخزون',
+        'المناسبات': 'الكل'
+      },
+      {
+        'SKU': 'NO-DEF-2',
+        'اسم المنتج': 'باقة أخرى',
+        'المناسبات': 'all'
+      },
+      {
+        'SKU': 'NO-DEF-3',
+        'اسم المنتج': 'باقة ثالثة',
+        'المناسبات': 'جميع المناسبات'
+      }
+    ];
+    const mapping = suggestColumnMapping(['SKU', 'اسم المنتج', 'المناسبات']);
+    const { drafts } = mapRowsToBulkDrafts(rawRows, mapping, {
+      categories: CATEGORIES,
+      occasions: OCCASIONS
+    });
+    for (const d of drafts) {
+      assert.equal(d.price, null);
+      assert.equal(d.stock, null);
+      assert.equal(d.category, '');
+      assert.equal(d.flowerType, '');
+      assert.deepEqual(d.sizes, []);
+      assert.deepEqual(d.occasions, []);
+      const errs = validateBulkProductDraft(d, 0, { validCategorySlugs: new Set(['bouquets', 'vases']) }).filter(
+        (e) => e.severity === 'error'
+      );
+      const fields = new Set(errs.map((e) => e.field));
+      assert.ok(fields.has('price'));
+      assert.ok(fields.has('category'));
+      assert.ok(fields.has('stock'));
+    }
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
