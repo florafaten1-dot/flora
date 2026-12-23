@@ -56,45 +56,18 @@
       }
     </style>
     
-    <!-- Structured Data (JSON-LD) for Local Florist Store in Makkah -->
+    <!-- Structured Data (JSON-LD) for an online florist serving Makkah city -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "Florist",
+      "@type": "OnlineStore",
       "name": "Flora Faten | فلورا فاتن",
       "@id": "https://www.florafaten.store/#store",
       "url": "https://www.florafaten.store/",
       "priceRange": "$$",
-      "address": {
-        "@type": "PostalAddress",
-        "streetAddress": "حي الحمراء",
-        "addressLocality": "مكة المكرمة",
-        "addressRegion": "منطقة مكة المكرمة",
-        "postalCode": "24225",
-        "addressCountry": "SA"
-      },
-      "geo": {
-        "@type": "GeoCoordinates",
-        "latitude": 21.4225,
-        "longitude": 39.8262
-      },
       "areaServed": {
-        "@type": "AdministrativeArea",
+        "@type": "City",
         "name": "مكة المكرمة"
-      },
-      "openingHoursSpecification": {
-        "@type": "OpeningHoursSpecification",
-        "dayOfWeek": [
-          "Monday",
-          "Tuesday",
-          "Wednesday",
-          "Thursday",
-          "Friday",
-          "Saturday",
-          "Sunday"
-        ],
-        "opens": "09:00",
-        "closes": "23:30"
       },
       "paymentAccepted": "Cash",
       "currenciesAccepted": "SAR"

@@ -423,8 +423,8 @@ export const PrivacyPolicyView: React.FC = () => {
           </h3>
           <p>
             {isEn
-              ? 'We collect only the minimum information necessary to craft and deliver your bouquet inside Makkah Al-Mukarramah:'
-              : 'نحن نلتزم بمبدأ الحد الأدنى لجمع البيانات، ولا نجمع إلا ما هو ضروري لتنفيذ طلبك وإيصال باقتك إلى عنوانك بمكة المكرمة:'}
+              ? 'For order fulfillment, we collect the minimum information necessary to craft and deliver your bouquet inside Makkah Al-Mukarramah:'
+              : 'عند تنفيذ الطلب، نلتزم بالحد الأدنى من البيانات اللازمة لتجهيز باقتك وتوصيلها إلى عنوانك داخل مدينة مكة المكرمة:'}
           </p>
           <ul className={`list-disc list-inside space-y-1 text-gray-600 ${isEn ? 'pl-2' : 'pr-2'}`}>
             <li>{isEn ? 'Name and mobile number to coordinate delivery.' : 'الاسم ورقم الجوال للتواصل وتنسيق التسليم.'}</li>
@@ -438,7 +438,7 @@ export const PrivacyPolicyView: React.FC = () => {
             <Lock className="w-4 h-4" />
             {isEn ? '2. Purpose of Data Use' : '2. الغرض من استخدام البيانات'}
           </h3>
-          <p>{isEn ? 'Your data is used strictly for:' : 'تُستخدم بياناتك حصريًا للأغراض التشغيلية التالية:'}</p>
+          <p>{isEn ? 'Your order information is used for:' : 'تُستخدم بيانات طلبك للأغراض التشغيلية التالية:'}</p>
           <ul className={`list-disc list-inside space-y-1 text-gray-600 ${isEn ? 'pl-2' : 'pr-2'}`}>
             <li>{isEn ? 'Handcrafting and preparing your satin rose bouquet and add-ons.' : 'حياكة وتجهيز باقة ورد الساتان والملحقات المطلوبة.'}</li>
             <li>{isEn ? 'Coordinating scheduled delivery with our Makkah courier.' : 'تنسيق موعد وموقع التوصيل مع مندوب التوصيل المعتمد داخل مكة.'}</li>
@@ -449,7 +449,7 @@ export const PrivacyPolicyView: React.FC = () => {
         <section className="space-y-2 pt-4 border-t border-pink-50">
           <h3 className="font-bold text-sm text-[#AD647D] flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4" />
-            {isEn ? '3. No Unauthorized Sharing' : '3. عدم مشاركة البيانات مع أطراف خارجية'}
+            {isEn ? '3. No Unauthorized Sharing' : '3. عدم مشاركة البيانات دون تصريح'}
           </h3>
           <p>
             {isEn
@@ -460,8 +460,18 @@ export const PrivacyPolicyView: React.FC = () => {
 
         <section className="space-y-2 pt-4 border-t border-pink-50">
           <h3 className="font-bold text-sm text-[#AD647D] flex items-center gap-1.5">
+            {isEn ? '4. Public website analytics' : '4. تحليلات زيارات المتجر'}
+          </h3>
+          <p>{isEn
+            ? 'We use Vercel Web Analytics to count visits to selected public catalog pages and improve the store. The service does not rely on cookies. Our integration excludes account, order tracking and administration routes, URL query parameters and fragments, and does not send customer or order details as analytics events.'
+            : 'نستخدم Vercel Web Analytics لقياس زيارات صفحات العرض العامة المختارة وتحسين المتجر. لا تعتمد الخدمة على ملفات تعريف الارتباط. يستبعد الربط صفحات الحسابات وتتبع الطلبات والإدارة، والروابط ذات معاملات البحث أو المعرّفات بعد علامة #، ولا يرسل بيانات العملاء أو الطلبات كأحداث تحليلات.'}</p>
+          <a href="https://vercel.com/docs/analytics/privacy-policy" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">{isEn ? 'Vercel analytics privacy information' : 'معلومات خصوصية تحليلات Vercel'}</a>
+        </section>
+
+        <section className="space-y-2 pt-4 border-t border-pink-50">
+          <h3 className="font-bold text-sm text-[#AD647D] flex items-center gap-1.5">
             <FileText className="w-4 h-4" />
-            {isEn ? '4. Your Rights' : '4. حقوقك القانونية'}
+            {isEn ? '5. Your Rights' : '5. حقوقك القانونية'}
           </h3>
           <p>
             {isEn
