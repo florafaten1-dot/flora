@@ -229,13 +229,19 @@ async function waitForStoreReady(page: Page) {
   await expect(page.getByText('لحظات ونفتح لك أبواب الأناقة...')).toBeHidden({ timeout: 20_000 });
 }
 
-async function signInViaAccountView(page: Page, email: string, password: string) {
+async function signInViaAccountView(page: Page, email: string, password: string, expectsOwnerRedirect = false) {
   await page.getByTestId('header-account-button').click();
   await expect(page.getByPlaceholder('name@example.com')).toBeVisible();
   await page.getByPlaceholder('name@example.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(password);
   await page.locator('form button[type="submit"]', { hasText: 'تسجيل الدخول' }).click();
-  await expect(page.getByRole('button', { name: /تسجيل الخروج/ })).toBeVisible({ timeout: 15_000 });
+  if (expectsOwnerRedirect) {
+    // A verified owner must land directly in the protected dashboard, not the account view.
+    await expect(page.getByRole('button', { name: 'إعدادات المتجر والتوصيل' })).toBeVisible({ timeout: 25_000 });
+    await expect(page).toHaveURL(/(?:\?|&)tab=admin(?:&|$)/);
+  } else {
+    await expect(page.getByRole('button', { name: /تسجيل الخروج/ })).toBeVisible({ timeout: 15_000 });
+  }
 }
 
 async function signOutFromAccount(page: Page) {
@@ -560,7 +566,7 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     // Owner sign-in & full Admin Dashboard access
     await page.goto('/');
     await waitForStoreReady(page);
-    await signInViaAccountView(page, seeded.ownerAcc.email, 'E2ePass123!');
+    await signInViaAccountView(page, seeded.ownerAcc.email, 'E2ePass123!', true);
     await page.goto('/?tab=admin');
     await waitForStoreReady(page);
     await expect(page.getByRole('button', { name: /المسوقون وصناع المحتوى/ })).toBeVisible({ timeout: 20_000 });
