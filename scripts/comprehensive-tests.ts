@@ -14,6 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { analyticsBeforeSend, sanitizePublicAnalyticsUrl } from '../src/lib/storeAnalytics';
 import { INITIAL_SETTINGS, STORE_OCCASIONS } from '../src/lib/initialData';
 import {
   moderateProductReviewWorkflow,
@@ -934,7 +935,7 @@ assert(
     if (r.destination !== '/index.html') return false;
     const matcher = new RegExp('^' + r.source + '$');
     return matcher.test('/product/test') && matcher.test('/en') &&
-      !matcher.test('/api/admin/verify') && !matcher.test('/catalog/batch01/FF-001_01.jpeg');
+      !matcher.test('/api/admin/verify') && !matcher.test('/catalog/batch01/FF-001_01.jpeg') && !matcher.test('/_vercel/insights/script.js');
   }),
   '16.1 vercel.json routes /api/* to /api/index serverless handler and SPA paths to /index.html'
 );
@@ -3741,6 +3742,17 @@ try {
   secGateServer.closeAllConnections?.();
   await new Promise<void>((resolve) => secGateServer.close(() => resolve()));
 }
+
+
+// --- Public Web Analytics Privacy ---
+const analyticsOrigin = 'https://www.florafaten.store';
+assert(sanitizePublicAnalyticsUrl(analyticsOrigin + '/') === analyticsOrigin + '/', '31.1 Public homepage view is eligible for analytics');
+assert(sanitizePublicAnalyticsUrl(analyticsOrigin + '/product/prod_sku_ff-003') !== null && sanitizePublicAnalyticsUrl(analyticsOrigin + '/en/package/gift-1') !== null, '31.2 Public product and package URLs are eligible');
+assert(['/admin','/?tab=admin','/tracking','/account','/?orderId=private','/product/prod_sku_ff-003?token=private','/#private','/unsubscribe','/checkout'].every(u => sanitizePublicAnalyticsUrl(analyticsOrigin + u) === null), '31.3 Private routes, queries, fragments and order URLs are excluded');
+assert(sanitizePublicAnalyticsUrl('https://other.example/product/a') === null && sanitizePublicAnalyticsUrl('not a URL') === null, '31.4 Unknown origins and malformed URLs are excluded');
+assert(analyticsBeforeSend({type:'event',url:analyticsOrigin + '/'}) === null && analyticsBeforeSend({type:'pageview',url:analyticsOrigin + '/admin'}) === null, '31.5 Custom events and private pageviews are blocked');
+assert(analyticsBeforeSend({type:'pageview',url:analyticsOrigin + '/product/prod_sku_ff-003'})?.url === analyticsOrigin + '/product/prod_sku_ff-003', '31.6 Safe pageviews remain functional');
+assert(indexHtmlContent.includes('"@type": "OnlineStore"') && indexHtmlContent.includes('"@type": "City"') && !indexHtmlContent.includes('"latitude"') && !indexHtmlContent.includes('"streetAddress"'), '31.7 Store structured data does not imply a physical storefront or invented coordinates');
 
 // --- SUMMARY ---
 console.log('\n====================================================');
