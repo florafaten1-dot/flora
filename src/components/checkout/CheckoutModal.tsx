@@ -39,7 +39,8 @@ const MAKKAH_ZONE_LABELS_EN: Record<string, string> = {
   'مكة المكرمة - النوارية والعمرة': 'Makkah Al-Mukarramah - Al-Nawariyah & Al-Umrah',
   'مكة المكرمة - الزاهر والعتيبية': 'Makkah Al-Mukarramah - Al-Zahir & Al-Otaibiyah',
   'مكة المكرمة - التنعيم والشهداء': 'Makkah Al-Mukarramah - Al-Taneem & Al-Shuhada',
-  'مكة المكرمة - المنطقة المركزية والحرم': 'Makkah Al-Mukarramah - Central Area & Al-Haram'
+  'مكة المكرمة - المنطقة المركزية والحرم': 'Makkah Al-Mukarramah - Central Area & Al-Haram',
+  'مكة المكرمة - جميع الأحياء الأخرى': 'Makkah Al-Mukarramah - All other districts'
 };
 
 const TIME_SLOTS = [
@@ -103,18 +104,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Address in Makkah (Canonical Arabic values satisfy firestore.rules `matches('.*مكة.*')`)
   const makkahFallbackCities = [
-    { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 15, active: true },
-    { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 15, active: true },
+    { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 20, active: true },
+    { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 20, active: true },
     { name: 'مكة المكرمة - الرصيفة والزهراء', fee: 20, active: true },
     { name: 'مكة المكرمة - العوالي والنسيم', fee: 20, active: true },
     { name: 'مكة المكرمة - العزيزية والجامعة', fee: 20, active: true },
     { name: 'مكة المكرمة - الشوقية والكعكية', fee: 20, active: true },
     { name: 'مكة المكرمة - بطحاء قريش والهجرة', fee: 20, active: true },
-    { name: 'مكة المكرمة - الشرائع والخضراء', fee: 25, active: true },
-    { name: 'مكة المكرمة - النوارية والعمرة', fee: 25, active: true },
+    { name: 'مكة المكرمة - الشرائع والخضراء', fee: 20, active: true },
+    { name: 'مكة المكرمة - النوارية والعمرة', fee: 20, active: true },
     { name: 'مكة المكرمة - الزاهر والعتيبية', fee: 20, active: true },
-    { name: 'مكة المكرمة - التنعيم والشهداء', fee: 25, active: true },
-    { name: 'مكة المكرمة - المنطقة المركزية والحرم', fee: 25, active: true }
+    { name: 'مكة المكرمة - التنعيم والشهداء', fee: 20, active: true },
+    { name: 'مكة المكرمة - المنطقة المركزية والحرم', fee: 20, active: true },
+    { name: 'مكة المكرمة - جميع الأحياء الأخرى', fee: 20, active: true }
   ];
 
   const activeCities =
@@ -160,7 +162,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   }
 
   const netProductsAmount = Math.max(0, cartSubtotal - discountAmount);
-  const isFreeDelivery = netProductsAmount >= (settings.freeDeliveryThreshold ?? 300);
+  const isFreeDelivery = netProductsAmount >= (settings.freeDeliveryThreshold ?? 120);
   const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
 
   // Saudi 15% VAT included in gross price: extracted as Gross * 15 / 115
@@ -1068,8 +1070,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <span className="font-semibold">
                         {isFreeDelivery
                           ? isEn
-                            ? `Free (orders ≥ ${currency(settings.freeDeliveryThreshold ?? 300)})`
-                            : `مجاناً (تجاوز ${settings.freeDeliveryThreshold ?? 300} ر.س)`
+                            ? `Free (orders ≥ ${currency(settings.freeDeliveryThreshold ?? 120)})`
+                            : `مجاناً (من ${settings.freeDeliveryThreshold ?? 120} ر.س)`
                           : currency(deliveryFee)}
                       </span>
                     </div>
