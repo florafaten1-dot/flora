@@ -3,3 +3,4 @@ Allow: /
 Disallow: /admin
 
 Sitemap: https://www.florafaten.store/sitemap.xml
+Sitemap: https://www.florafaten.store/catalog-sitemap.xml
