@@ -660,7 +660,7 @@ export const INITIAL_SETTINGS: StoreSettings = {
   address: 'مكة المكرمة - التوصيل لجميع أحياء مكة المكرمة',
   taxNumber: '310984562100003',
   deliveryFeeDefault: 20,
-  freeDeliveryThreshold: 300,
+  freeDeliveryThreshold: 120,
   minOrderAmount: 20,
   publicSiteUrl: 'https://www.florafaten.store',
   announcementText: '🌸 متجر Flora Faten | التوصيل لجميع أحياء مكة المكرمة خلال من 2 إلى 5 أيام عمل | الدفع عند الاستلام فقط 💐',
@@ -681,18 +681,19 @@ export const INITIAL_SETTINGS: StoreSettings = {
   bottomNavSettings: DEFAULT_BOTTOM_NAV_SETTINGS,
   supportSettings: DEFAULT_SUPPORT_SETTINGS,
   cities: [
-    { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 15, active: true },
-    { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 15, active: true },
+    { name: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)', fee: 20, active: true },
+    { name: 'مكة المكرمة - حي الحمراء وأم الجود', fee: 20, active: true },
     { name: 'مكة المكرمة - الرصيفة والزهراء', fee: 20, active: true },
     { name: 'مكة المكرمة - العوالي والنسيم', fee: 20, active: true },
     { name: 'مكة المكرمة - العزيزية والجامعة', fee: 20, active: true },
     { name: 'مكة المكرمة - الشوقية والكعكية', fee: 20, active: true },
     { name: 'مكة المكرمة - بطحاء قريش والهجرة', fee: 20, active: true },
-    { name: 'مكة المكرمة - الشرائع والخضراء', fee: 25, active: true },
-    { name: 'مكة المكرمة - النوارية والعمرة', fee: 25, active: true },
+    { name: 'مكة المكرمة - الشرائع والخضراء', fee: 20, active: true },
+    { name: 'مكة المكرمة - النوارية والعمرة', fee: 20, active: true },
     { name: 'مكة المكرمة - الزاهر والعتيبية', fee: 20, active: true },
-    { name: 'مكة المكرمة - التنعيم والشهداء', fee: 25, active: true },
-    { name: 'مكة المكرمة - المنطقة المركزية والحرم', fee: 25, active: true }
+    { name: 'مكة المكرمة - التنعيم والشهداء', fee: 20, active: true },
+    { name: 'مكة المكرمة - المنطقة المركزية والحرم', fee: 20, active: true },
+    { name: 'مكة المكرمة - جميع الأحياء الأخرى', fee: 20, active: true }
   ],
   updatedAt: new Date().toISOString()
 };
