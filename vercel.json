@@ -53,6 +53,10 @@
   ],
   "rewrites": [
     {
+      "source": "/catalog-sitemap.xml",
+      "destination": "/api/index?__path=catalog-sitemap.xml"
+    },
+    {
       "source": "/api",
       "destination": "/api/index"
     },
