@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { normalizeBulkDraftForSave, validateBulkProductDraft, matchImagesToDrafts } from '../src/lib/bulkProductUtils.js';
+import { normalizeBulkDraftForSave, validateBulkProductDraft, matchImagesToDrafts, mapRowsToBulkDrafts } from '../src/lib/bulkProductUtils.js';
 import { makeGoogleCatalogFeed, parseInlineCatalogImage } from '../src/lib/googleCatalogFeed.js';
 import { summarizeDailyOrders, upsertDailyReport } from '../src/lib/serverReporting.js';
 import type { Order, Product } from '../src/types/index.js';
@@ -21,6 +21,12 @@ assert.equal(matchImagesToDrafts([draft], [
   { filename: 'FF-TEST_02.jpeg', urlOrKey: 'b' }
 ]).assignments.test.length, 2);
 console.log('PASS: pending preview, strict server validation, missing stock and multi-image matching');
+const importedImageUrls = ['https://www.florafaten.store/catalog/batch01/FF-003_01.jpeg', '/catalog/batch01/FF-003_02.jpeg'];
+const mapped = mapRowsToBulkDrafts([{ Images: importedImageUrls.join(' | ') + ' | FF-003_extra.jpeg' }], { Images: 'images' }, { categories: [], occasions: [] }).drafts[0];
+assert.deepEqual(mapped.images, importedImageUrls);
+assert.deepEqual(mapped.imageFilenames, ['FF-003_extra.jpeg']);
+console.log('PASS: bulk import preserves HTTPS URLs, relative paths and multiple image filenames');
+
 
 const p = { id: 'prod_test', name: 'ورد & هدايا', description: 'وصف <جميل>', price: 25, stock: 20, isActive: true, image: 'https://www.florafaten.store/photo.jpg', sizes: [] } as Partial<Product>;
 const xml = makeGoogleCatalogFeed([p, { ...p, id: 'draft', isActive: false }, { ...p, id: 'bad', image: 'javascript:bad' }]);
