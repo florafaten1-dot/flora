@@ -1420,6 +1420,8 @@ export function validateBulkProductDraft(
   options?: {
     requireActiveImage?: boolean;
     validCategorySlugs?: Set<string>;
+    /** Client-only: accept a blob preview exclusively when backed by an already validated local File. Never set on the server. */
+    isPendingLocalImage?: (url: string) => boolean;
     /** Effective target publish status (`publish` overrides a draft row's own status). */
     effectiveStatus?: BulkProductStatus;
   }
@@ -1509,7 +1511,8 @@ export function validateBulkProductDraft(
   }
 
   for (const img of draft.images) {
-    if (!isSafeProductImageUrl(img)) {
+    const isRegisteredPreview = typeof img === 'string' && img.startsWith('blob:') && options?.isPendingLocalImage?.(img) === true;
+    if (!isRegisteredPreview && !isSafeProductImageUrl(img)) {
       push('images', 'أحد روابط الصور غير صالح أو يستخدم بروتوكولاً غير آمن.');
       break;
     }

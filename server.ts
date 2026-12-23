@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, connectFirestoreEmulator, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
+import { getFirestore, connectFirestoreEmulator, collection, getDocs, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
+import { reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
+import { catalogProductIsPublished, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
 import { parseDirectItemRoute, resolvePublicStoreBaseUrl } from './src/lib/shareLinks.js';
@@ -5113,6 +5115,63 @@ app.get('/sitemap.xml', async (req, res) => {
     return res.status(200).set({ 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }).end(xml);
   } catch {
     return res.status(500).end();
+  }
+});
+
+// Optional, manual administrator-triggered SQL aggregate sync. Never copies customer records.
+app.post('/api/admin/reporting/sync', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+  const config = reportingConfig();
+  if (!config || !hasServerFirestorePrivilege()) {
+    return res.status(503).json({ success: false, code: 'REPORTING_NOT_CONFIGURED', error: 'ربط SQL الآمن غير مهيأ بعد.' });
+  }
+  try {
+    const limit = 2001;
+    // The strict transaction query fails on connection errors rather than treating failure as zero sales.
+    const orders = await runFirestoreAdminTransaction(tx => tx.query<Order>('orders', {
+      limit
+    }), { ctx: { preferServiceAccount: true } });
+    if (orders.length >= limit) {
+      return res.status(409).json({ success: false, code: 'REPORT_TOO_LARGE', error: 'يلزم تقسيم قراءة الطلبات قبل المزامنة لتجنب تقرير ناقص.' });
+    }
+    const rows = summarizeDailyOrders(orders);
+    await upsertDailyReport(config, rows);
+    return res.json({ success: true, rows });
+  } catch {
+    return res.status(503).json({ success: false, code: 'REPORTING_SYNC_FAILED', error: 'تعذرت مزامنة التقرير. لم يُغيّر أي طلب في Firebase.' });
+  }
+});
+
+// Public catalog feed: only active public product data, no customer/order information.
+app.get('/api/google-shopping-feed.xml', async (_req, res) => {
+  try {
+    const snap = await getDocs(collection(getServerFirestore(), 'products'));
+    const products = snap.docs.map(d => ({ ...d.data(), id: d.id } as Product));
+    return res.status(200).type('application/xml').send(makeGoogleCatalogFeed(products));
+  } catch {
+    return res.status(503).json({ success: false, code: 'CATALOG_UNAVAILABLE' });
+  }
+});
+
+app.get('/api/catalog-image/:productId', async (req, res) => {
+  const id = String(req.params.productId);
+  if (!/^[A-Za-z0-9_-]{1,180}$/.test(id)) return res.sendStatus(404);
+  try {
+    const snap = await getDoc(doc(getServerFirestore(), 'products', id));
+    if (!snap.exists()) return res.sendStatus(404);
+    const product = { ...snap.data(), id } as Product;
+    if (!catalogProductIsPublished(product)) return res.sendStatus(404);
+    for (const raw of [product.image, ...(Array.isArray(product.images) ? product.images : [])]) {
+      const parsed = parseInlineCatalogImage(raw);
+      if (!parsed) continue;
+      const validation = validateReviewImageBuffer(parsed.buffer, parsed.mime);
+      if (!validation.valid || !validation.detectedMime) continue;
+      return res.set('X-Content-Type-Options', 'nosniff').type(validation.detectedMime).send(parsed.buffer);
+    }
+    return res.sendStatus(404);
+  } catch {
+    return res.sendStatus(503);
   }
 });
 

@@ -61,6 +61,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { SqlReportingPanel } from './SqlReportingPanel';
 import { maskIban } from '../../lib/securityUtils';
 import { 
   Product, 
@@ -3256,6 +3257,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB 8: REPORTS & EXPORT */}
       {activeTab === 'reports' && (
         <div className="space-y-6 animate-fadeIn">
+          <SqlReportingPanel />
           <div className="bg-white rounded-3xl border border-[#F8DDE6] p-6 space-y-6">
             <div className="flex items-center justify-between border-b border-pink-100 pb-4">
               <div>

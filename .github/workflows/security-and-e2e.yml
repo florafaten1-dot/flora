@@ -23,7 +23,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21 (required by Firebase Emulators)
         uses: actions/setup-java@v4
@@ -31,8 +30,11 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Bun for the committed lockfile
+        uses: oven-sh/setup-bun@v2
+
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Verify ESLint security rules & TypeScript
         run: |
@@ -44,6 +46,8 @@ jobs:
           npx tsx scripts/verify-audit.ts
           npx tsx scripts/test-security-rules.ts
           npx tsx scripts/comprehensive-tests.ts
+          npx tsx scripts/test-bulk-products.ts
+          npx tsx scripts/test-catalog-reporting.ts
 
       - name: Install Playwright Chromium browser
         run: npx playwright install --with-deps chromium
