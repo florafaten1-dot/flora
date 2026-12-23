@@ -1264,7 +1264,7 @@ app.post('/api/orders/create', async (req, res) => {
       await runFirestoreAdminTransaction(
         async (tx) => {
           let minOrderAmount = 20;
-          let freeDeliveryThreshold = 300;
+          let freeDeliveryThreshold = 120;
           let deliveryFeeDefault = 20;
           let storeCities: any[] = [];
           let productDiscountsMap: Record<string, any> = {};
@@ -1723,7 +1723,7 @@ app.post('/api/orders/create', async (req, res) => {
                 : roundCurrency((netProductsAmount * Math.min(50, commVal)) / 100);
           }
 
-          // J. Authoritative delivery fee (free if >= 300 SAR)
+          // J. Authoritative delivery fee (free if net products reach the configured threshold)
           const matchedCity = storeCities.find((c: any) => c.name === payload.deliveryCity);
           const rawDeliveryFee =
             matchedCity && typeof matchedCity.fee === 'number' ? matchedCity.fee : deliveryFeeDefault;
