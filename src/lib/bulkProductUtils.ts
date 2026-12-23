@@ -1152,7 +1152,13 @@ export function normalizeImportedRow(
     }
   }
 
-  const rawImages = splitMultiValueCell(mapped.images);
+  // Image paths are URLs, so unlike colors and occasions, "/" is not a separator.
+  // Keep the comma/semicolon within a single raster data URL intact.
+  const rawImages = Array.isArray(mapped.images)
+    ? mapped.images.map((entry) => String(entry ?? '').trim()).filter(Boolean)
+    : String(mapped.images ?? '').split(/[|،\n]+/).flatMap((part) =>
+        /^data:image\//i.test(part.trim()) ? [part.trim()] : part.split(/[,;]+/).map((entry) => entry.trim())
+      ).filter(Boolean);
   const urls: string[] = [];
   const filenames: string[] = [];
   for (const entry of rawImages) {
@@ -1420,6 +1426,8 @@ export function validateBulkProductDraft(
   options?: {
     requireActiveImage?: boolean;
     validCategorySlugs?: Set<string>;
+    /** Client-only: accept a blob preview exclusively when backed by an already validated local File. Never set on the server. */
+    isPendingLocalImage?: (url: string) => boolean;
     /** Effective target publish status (`publish` overrides a draft row's own status). */
     effectiveStatus?: BulkProductStatus;
   }
@@ -1509,7 +1517,8 @@ export function validateBulkProductDraft(
   }
 
   for (const img of draft.images) {
-    if (!isSafeProductImageUrl(img)) {
+    const isRegisteredPreview = typeof img === 'string' && img.startsWith('blob:') && options?.isPendingLocalImage?.(img) === true;
+    if (!isRegisteredPreview && !isSafeProductImageUrl(img)) {
       push('images', 'أحد روابط الصور غير صالح أو يستخدم بروتوكولاً غير آمن.');
       break;
     }

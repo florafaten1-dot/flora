@@ -928,7 +928,12 @@ assert(
   vercelJson.outputDirectory === 'dist' &&
   Array.isArray(vercelJson.rewrites) &&
   vercelJson.rewrites.some((r: any) => r.source === '/api/((?!index).*)' && r.destination === '/api/index?__path=$1') &&
-  vercelJson.rewrites.some((r: any) => r.source === '/((?!api(?:/|$)).*)' && r.destination === '/index.html'),
+  vercelJson.rewrites.some((r: any) => {
+    if (r.destination !== '/index.html') return false;
+    const matcher = new RegExp('^' + r.source + '$');
+    return matcher.test('/product/test') && matcher.test('/en') &&
+      !matcher.test('/api/admin/verify') && !matcher.test('/catalog/batch01/FF-001_01.jpeg');
+  }),
   '16.1 vercel.json routes /api/* to /api/index serverless handler and SPA paths to /index.html'
 );
 

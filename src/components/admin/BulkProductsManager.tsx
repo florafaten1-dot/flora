@@ -506,7 +506,8 @@ export const BulkProductsManager: React.FC = () => {
     drafts.forEach((d, idx) => {
       const errs = validateBulkProductDraft(d, idx, {
         requireActiveImage: d.status === 'active',
-        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined,
+          isPendingLocalImage: (url) => pendingFilesRef.current.has(url)
       });
       map.set(d.rowKey, errs);
     });
@@ -963,13 +964,15 @@ export const BulkProductsManager: React.FC = () => {
       }
 
       const { assignments, unmatched } = matchImagesToDrafts(drafts, entries);
-      let matchedCount = 0;
+      const matchedCount = drafts.reduce((total, d) => {
+      const merged = new Set([...d.images, ...(assignments[d.rowKey] || []).map(h => h.urlOrKey)]);
+      return total + Math.max(0, Math.min(MAX_IMAGES_PER_PRODUCT, merged.size) - new Set(d.images).size);
+    }, 0);
 
       setDrafts((prev) =>
         prev.map((d) => {
           const hit = assignments[d.rowKey] || [];
           if (hit.length === 0) return d;
-          matchedCount += hit.length;
           const merged = Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
             0,
             MAX_IMAGES_PER_PRODUCT
@@ -1030,13 +1033,15 @@ export const BulkProductsManager: React.FC = () => {
       file: u.file
     }));
     const { assignments, unmatched } = matchImagesToDrafts(drafts, entries);
-    let matchedCount = 0;
+    const matchedCount = drafts.reduce((total, d) => {
+      const merged = new Set([...d.images, ...(assignments[d.rowKey] || []).map(h => h.urlOrKey)]);
+      return total + Math.max(0, Math.min(MAX_IMAGES_PER_PRODUCT, merged.size) - new Set(d.images).size);
+    }, 0);
 
     setDrafts((prev) =>
       prev.map((d) => {
         const hit = assignments[d.rowKey] || [];
         if (hit.length === 0) return d;
-        matchedCount += hit.length;
         return {
           ...d,
           images: Array.from(new Set([...d.images, ...hit.map((h) => h.urlOrKey)])).slice(
@@ -1865,7 +1870,8 @@ export const BulkProductsManager: React.FC = () => {
         const errs = validateBulkProductDraft(row, idx, {
           effectiveStatus: 'draft',
           requireActiveImage: false,
-          validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+          validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined,
+          isPendingLocalImage: (url) => pendingFilesRef.current.has(url)
         }).filter((e) => e.severity === 'error');
         if (errs.length === 0) {
           completeForStore.push(row);
@@ -1908,7 +1914,8 @@ export const BulkProductsManager: React.FC = () => {
       const errs = validateBulkProductDraft(row, i, {
         effectiveStatus: isPublishingRow ? 'active' : 'draft',
         requireActiveImage: isPublishingRow,
-        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+        validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined,
+          isPendingLocalImage: (url) => pendingFilesRef.current.has(url)
       }).filter((e) => e.severity === 'error');
       if (errs.length > 0) {
         invalidSummary.push({
@@ -1970,7 +1977,8 @@ export const BulkProductsManager: React.FC = () => {
           validateBulkProductDraft(normalizeBulkDraftForSave(row, row.rowKey), i, {
             effectiveStatus: isPub ? 'active' : 'draft',
             requireActiveImage: isPub,
-            validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined
+            validCategorySlugs: validCategorySlugs.size > 0 ? validCategorySlugs : undefined,
+          isPendingLocalImage: (url) => pendingFilesRef.current.has(url)
           }).filter((e) => e.severity === 'error').length > 0
         );
       });

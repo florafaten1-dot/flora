@@ -732,13 +732,13 @@ export const EmailCenterManager: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center justify-between">
-                <span>RESEND_API_KEY</span>
+                <span>مفتاح خدمة البريد Resend</span>
                 <span className={envSummary?.hasApiKey ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
                   {envSummary?.hasApiKey ? 'مُعد ✅' : 'غير مضاف'}
                 </span>
               </div>
               <div className="p-3.5 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center justify-between">
-                <span>RESEND_WEBHOOK_SECRET</span>
+                <span>سر التحقق من إشعارات البريد</span>
                 <span className={envSummary?.hasWebhookSecret ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
                   {envSummary?.hasWebhookSecret ? 'مُعد ✅' : 'غير مضاف'}
                 </span>
