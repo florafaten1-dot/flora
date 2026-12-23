@@ -7,7 +7,7 @@ import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, collection, getDocs, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
 import { reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
-import { catalogProductIsPublished, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
+import { catalogProductIsPublished, makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
 import { parseDirectItemRoute, resolvePublicStoreBaseUrl } from './src/lib/shareLinks.js';
@@ -5140,6 +5140,17 @@ app.post('/api/admin/reporting/sync', async (req, res) => {
     return res.json({ success: true, rows });
   } catch {
     return res.status(503).json({ success: false, code: 'REPORTING_SYNC_FAILED', error: 'تعذرت مزامنة التقرير. لم يُغيّر أي طلب في Firebase.' });
+  }
+});
+
+// Dynamic root-level sitemap routed through the serverless API in production.
+app.get(['/catalog-sitemap.xml', '/api/catalog-sitemap.xml'], async (_req, res) => {
+  try {
+    const snap = await getDocs(collection(getServerFirestore(), 'products'));
+    const products = snap.docs.map(d => ({ ...d.data(), id: d.id } as Product));
+    return res.status(200).type('application/xml').send(makeCatalogSitemap(products));
+  } catch {
+    return res.status(503).type('text/plain').send('Catalog sitemap temporarily unavailable');
   }
 });
 

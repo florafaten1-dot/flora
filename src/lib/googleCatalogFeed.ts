@@ -55,3 +55,11 @@ export function makeGoogleCatalogFeed(products: Partial<Product>[], now = new Da
   }
   return '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel><title>Flora Faten</title><link>' + CATALOG_ORIGIN + '</link><description>منتجات فلورا فاتن المنشورة</description>' + items.join('\n') + '</channel></rss>';
 }
+
+/** Canonical, public product URLs. Do not expose drafts, invalid IDs or client-supplied hosts. */
+export function makeCatalogSitemap(products: Partial<Product>[]): string {
+  const ids = [...new Set(products.filter(catalogProductIsPublished).map(p => p.id!))].sort();
+  if (ids.length > 50_000) throw new Error('Catalog sitemap exceeds URL limit');
+  const urls = ids.map(id => '<url><loc>' + escapeCatalogXml(`${CATALOG_ORIGIN}/product/${encodeURIComponent(id)}`) + '</loc></url>');
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls.join('\n') + '\n</urlset>';
+}
