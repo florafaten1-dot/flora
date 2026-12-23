@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { normalizeBulkDraftForSave, validateBulkProductDraft, matchImagesToDrafts, mapRowsToBulkDrafts } from '../src/lib/bulkProductUtils.js';
-import { makeGoogleCatalogFeed, parseInlineCatalogImage } from '../src/lib/googleCatalogFeed.js';
+import { makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from '../src/lib/googleCatalogFeed.js';
 import { summarizeDailyOrders, upsertDailyReport } from '../src/lib/serverReporting.js';
 import type { Order, Product } from '../src/types/index.js';
 
@@ -41,6 +41,15 @@ assert.equal(parseInlineCatalogImage('data:image/svg+xml;base64,AAAA'), null);
 assert.ok(parseInlineCatalogImage('data:image/jpeg;base64,/9j/'));
 assert.match(makeGoogleCatalogFeed([{ ...p, image: 'data:image/jpeg;base64,/9j/' }]), /\/api\/catalog-image\/prod_test/);
 console.log('PASS: XML escaping, published products only, price, stock, default size and image URL');
+
+const sitemap = makeCatalogSitemap([p, p, { ...p, id: 'unavailable', stock: 0 }, { ...p, id: 'draft', isActive: false }, { ...p, id: 'not-explicitly-published', isActive: undefined }, { ...p, id: '../private' }]);
+assert.match(sitemap, /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
+assert.match(sitemap, /<loc>https:\/\/www\.florafaten\.store\/product\/prod_test<\/loc>/);
+assert.match(sitemap, /<loc>https:\/\/www\.florafaten\.store\/product\/unavailable<\/loc>/);
+assert.equal((sitemap.match(/<loc>/g) || []).length, 2);
+assert.doesNotMatch(sitemap, /draft|private|not-explicitly-published/);
+assert.equal((makeCatalogSitemap([]).match(/<loc>/g) || []).length, 0);
+console.log('PASS: catalog sitemap uses unique published canonical URLs, retains out-of-stock products and excludes drafts and invalid IDs');
 
 const mk = (id: string, createdAt: string, status: Order['status'], paymentStatus: Order['paymentStatus'], total: number) =>
   ({ id, createdAt, status, paymentStatus, total, customerPhone: 'not-copied' });
