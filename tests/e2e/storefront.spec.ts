@@ -10,6 +10,8 @@ import {
 } from '../../src/lib/serverFirestoreAdmin';
 
 const OWNER_CTX = { preferServiceAccount: true };
+// The API integration suite runs first against the same isolated Auth emulator.
+const OWNER_EMULATOR_PASSWORD = 'TestPassword123!';
 
 async function createEmuAccount(email: string, password: string, displayName: string) {
   const authHost = getAuthEmulatorHost();
@@ -36,6 +38,9 @@ async function createEmuAccount(email: string, password: string, displayName: st
         }
       );
       const signInJson = (await signInRes.json()) as any;
+      if (!signInRes.ok || !signInJson.localId || !signInJson.idToken) {
+        throw new Error(`Auth emulator existing-account sign-in failed: ${signInJson?.error?.message || signInRes.status}`);
+      }
       return { uid: signInJson.localId as string, email, idToken: signInJson.idToken as string };
     }
     throw new Error(`Auth emulator signup failed for ${email}: ${JSON.stringify(data)}`);
@@ -60,7 +65,7 @@ async function seedEmulatorForE2E() {
 
   const nowIso = new Date().toISOString();
   const [ownerAcc, adminAcc, empAcc, custAcc, affAcc] = await Promise.all([
-    createEmuAccount(SUPER_ADMIN_EMAIL, 'E2ePass123!', 'المالك الرسمي'),
+    createEmuAccount(SUPER_ADMIN_EMAIL, OWNER_EMULATOR_PASSWORD, 'المالك الرسمي'),
     createEmuAccount('admin-e2e@florafaten.store', 'E2ePass123!', 'مدير التجربة'),
     createEmuAccount('emp-e2e@florafaten.store', 'E2ePass123!', 'موظف التجربة'),
     createEmuAccount('cust-e2e@example.com', 'E2ePass123!', 'عميلة مكة'),
@@ -566,7 +571,7 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     // Owner sign-in & full Admin Dashboard access
     await page.goto('/');
     await waitForStoreReady(page);
-    await signInViaAccountView(page, seeded.ownerAcc.email, 'E2ePass123!', true);
+    await signInViaAccountView(page, seeded.ownerAcc.email, OWNER_EMULATOR_PASSWORD, true);
     await page.goto('/?tab=admin');
     await waitForStoreReady(page);
     await expect(page.getByRole('button', { name: /المسوقون وصناع المحتوى/ })).toBeVisible({ timeout: 20_000 });
