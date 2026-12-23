@@ -61,7 +61,7 @@
       "destination": "/api/index?__path=$1"
     },
     {
-      "source": "/((?!api(?:/|$)).*)",
+      "source": "/((?!(?:api|catalog)(?:/|$)).*)",
       "destination": "/index.html"
     }
   ]
