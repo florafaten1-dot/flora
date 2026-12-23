@@ -1152,7 +1152,13 @@ export function normalizeImportedRow(
     }
   }
 
-  const rawImages = splitMultiValueCell(mapped.images);
+  // Image paths are URLs, so unlike colors and occasions, "/" is not a separator.
+  // Keep the comma/semicolon within a single raster data URL intact.
+  const rawImages = Array.isArray(mapped.images)
+    ? mapped.images.map((entry) => String(entry ?? '').trim()).filter(Boolean)
+    : String(mapped.images ?? '').split(/[|،\n]+/).flatMap((part) =>
+        /^data:image\//i.test(part.trim()) ? [part.trim()] : part.split(/[,;]+/).map((entry) => entry.trim())
+      ).filter(Boolean);
   const urls: string[] = [];
   const filenames: string[] = [];
   for (const entry of rawImages) {
