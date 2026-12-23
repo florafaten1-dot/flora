@@ -35,7 +35,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 {isEn ? 'Delivery in 2–5 Days' : 'توصيل واستلام خلال 2 - 5 أيام'}
               </h4>
               <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
-                {isEn ? 'Careful hand-delivery across Makkah' : 'تجهيز فاخر ودقيق داخل مكة وضواحيها'}
+                {isEn ? 'Careful hand-delivery across Makkah' : 'تجهيز فاخر ودقيق داخل مدينة مكة المكرمة فقط'}
               </p>
             </div>
           </div>

@@ -3,7 +3,7 @@
  * Tests:
  * 1. Makkah, Jeddah, Riyadh, and sneaked addresses
  * 2. Minimum order amount (20 SAR threshold)
- * 3. Free delivery threshold (300 SAR threshold)
+ * 3. Free delivery threshold (120 SAR threshold)
  * 4. Price snapshot immutability
  * 5. Package expansion, color-variant stock, & shared atomic inventory depletion
  * 6. Idempotency & duplicate order prevention
@@ -94,19 +94,21 @@ assert(validateMinOrder(19.99) === false, '2.1 Subtotal 19.99 SAR (< 20) is reje
 assert(validateMinOrder(20) === true, '2.2 Subtotal 20 SAR (== 20) is accepted');
 assert(validateMinOrder(180) === true, '2.3 Subtotal 180 SAR (> 20) is accepted');
 
-// --- 3. Free Delivery Threshold (300 SAR) ---
-console.log('\n--- 3. Free Delivery Threshold Validation (300 SAR) ---');
-const freeDeliveryThreshold = INITIAL_SETTINGS.freeDeliveryThreshold ?? 300;
+// --- 3. Free Delivery Threshold (120 SAR) ---
+console.log('\n--- 3. Free Delivery Threshold Validation (120 SAR) ---');
+const freeDeliveryThreshold = INITIAL_SETTINGS.freeDeliveryThreshold ?? 120;
 const defaultDeliveryFee = INITIAL_SETTINGS.deliveryFeeDefault ?? 20;
 
 function calculateDeliveryFee(subtotal: number, rawFee: number = defaultDeliveryFee): number {
   return subtotal >= freeDeliveryThreshold ? 0 : rawFee;
 }
 
-assert(calculateDeliveryFee(150) === 20, '3.1 Subtotal 150 SAR pays standard delivery fee (20 SAR)');
-assert(calculateDeliveryFee(299) === 20, '3.2 Subtotal 299 SAR pays standard delivery fee (20 SAR)');
-assert(calculateDeliveryFee(300) === 0, '3.3 Subtotal 300 SAR receives free delivery (0 SAR)');
+assert(calculateDeliveryFee(20) === 20, '3.1 Subtotal 20 SAR pays standard delivery fee (20 SAR)');
+assert(calculateDeliveryFee(119.99) === 20, '3.2 Subtotal 119.99 SAR pays standard delivery fee (20 SAR)');
+assert(calculateDeliveryFee(120) === 0, '3.3 Subtotal 120 SAR receives free delivery (0 SAR)');
 assert(calculateDeliveryFee(450) === 0, '3.4 Subtotal 450 SAR receives free delivery (0 SAR)');
+assert(INITIAL_SETTINGS.cities.every(c => c.fee === 20), '3.5 All default Makkah delivery zones use 20 SAR');
+assert(INITIAL_SETTINGS.cities.some(c => c.active && c.name === 'مكة المكرمة - جميع الأحياء الأخرى'), '3.6 All other Makkah districts have an active delivery option');
 
 // --- 4. Price Snapshot Immutability ---
 console.log('\n--- 4. Price Snapshot Immutability ---');
