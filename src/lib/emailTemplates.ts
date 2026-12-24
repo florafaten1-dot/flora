@@ -77,18 +77,18 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<EmailTemplateKey, EmailTemplateReco
     descriptionAr: 'تُرسل تلقائياً عند إنشاء حساب جديد في متجر Flora Faten.',
     senderAlias: 'welcome',
     enabled: true,
-    subjectAr: 'أهلاً بكِ في عائلة Flora Faten 🌸',
+    subjectAr: 'أهلاً بك في عائلة Flora Faten 🌸',
     subjectEn: 'Welcome to Flora Faten Boutique 🌸',
-    headlineAr: 'يسعدنا انضمامك إلى عالم Flora Faten للزهور والهدايا',
-    headlineEn: 'Welcome to the Flora Faten Luxury Floral World',
+    headlineAr: 'يسعدنا انضمامك إلى متجر Flora Faten للزهور والهدايا',
+    headlineEn: 'Welcome to Flora Faten Luxury Flowers & Gifts',
     bodyAr:
-      'مرحباً {{customerName}}، تم إنشاء حسابك بنجاح في متجر Flora Faten. يمكنك الآن تتبع طلباتك داخل مكة المكرمة بسهولة، حفظ مفضلتك، والاستمتاع بأرقى تنسيقات الزهور والهدايا الفاخرة.',
+      'مرحباً {{customerName}}، تم إنشاء حسابك بنجاح في متجر Flora Faten. يمكنك الآن حفظ عناوين التوصيل داخل مكة المكرمة لإتمام طلباتك بسرعة، تتبع طلباتك لحظة بلحظة، حفظ مفضلتك، والاستمتاع بأرقى تنسيقات الزهور والهدايا الفاخرة.',
     bodyEn:
-      'Hello {{customerName}}, your Flora Faten account has been created. You can now track orders across Makkah, save your favorites, and explore curated luxury bouquets.',
+      'Hello {{customerName}}, your Flora Faten account is ready. You can now save your Makkah delivery addresses for faster checkout, track your orders, keep your favorites, and explore our curated luxury bouquets.',
     ctaLabelAr: 'تصفح المتجر الآن',
     ctaLabelEn: 'Explore Store',
     placeholders: ['customerName', 'storeUrl'],
-    updatedAt: '2026-12-14T00:00:00.000Z'
+    updatedAt: '2026-12-23T00:00:00.000Z'
   },
   order_confirmation: {
     id: 'order_confirmation',

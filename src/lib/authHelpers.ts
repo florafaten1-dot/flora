@@ -1,4 +1,4 @@
-import type { AppLanguage, UserProfile } from '../types/index.js';
+import type { AppLanguage, CustomerAddress, UserProfile } from '../types/index.js';
 
 export interface AuthValidationResult {
   valid: boolean;
@@ -258,8 +258,8 @@ export function mapFirebaseAuthError(err: unknown, language: AppLanguage = 'ar')
     code.includes('admin_only_operation')
   ) {
     return isEn
-      ? 'Registration or email sign-in is temporarily unavailable. Please use Google sign-in or try again later.'
-      : 'خدمة التسجيل غير متاحة مؤقتًا، يرجى استخدام تسجيل الدخول عبر Google أو المحاولة لاحقًا.';
+      ? 'Email & password sign-in is currently disabled in the store authentication settings. Please contact store management to activate it.'
+      : 'تسجيل الدخول وإنشاء الحساب عبر البريد الإلكتروني وكلمة المرور غير مفعّل حاليًا في إعدادات المصادقة، يرجى التواصل مع إدارة المتجر لتفعيل الخدمة.';
   }
   if (code.includes('email-already-in-use') || code.includes('email_exists')) {
     return isEn
@@ -307,8 +307,23 @@ export function mapFirebaseAuthError(err: unknown, language: AppLanguage = 'ar')
   }
   if (code.includes('account-exists-with-different-credential')) {
     return isEn
-      ? 'An account already exists with this email using another sign-in method (such as Google).'
-      : 'هذا البريد الإلكتروني مرتبط بطريقة دخول أخرى (مثل Google)، يرجى الدخول بنفس الطريقة.';
+      ? 'An account already exists with this email using a different sign-in method. Sign in with that method and link Email/Password from your account settings.'
+      : 'هذا البريد الإلكتروني مسجل مسبقًا بطريقة دخول أخرى. يرجى الدخول بها ثم ربط البريد وكلمة المرور من إعدادات الحساب.';
+  }
+  if (code.includes('provider-already-linked')) {
+    return isEn
+      ? 'This sign-in method is already linked to your account.'
+      : 'طريقة تسجيل الدخول هذه مرتبطة بحسابك بالفعل.';
+  }
+  if (code.includes('credential-already-in-use')) {
+    return isEn
+      ? 'This email credential is already associated with another account.'
+      : 'بيانات الدخول هذه مرتبطة بحساب آخر بالفعل.';
+  }
+  if (code.includes('email-change-needs-verification')) {
+    return isEn
+      ? 'Please verify your new email address via the confirmation link we sent.'
+      : 'يرجى تأكيد البريد الإلكتروني الجديد عبر رابط التحقق المرسل إليك.';
   }
   if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
     return isEn
@@ -398,10 +413,150 @@ export function sanitizeProfileUpdatePayload(data: Partial<UserProfile>): Record
     ).slice(0, 200);
   }
   if (Array.isArray(data.addresses)) {
-    out.addresses = data.addresses.slice(0, 30);
+    out.addresses = sanitizeCustomerAddresses(data.addresses);
   }
 
   return out;
+}
+
+export const FORBIDDEN_OUTSIDE_MAKKAH_KEYWORDS = [
+  'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
+  'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
+  'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
+];
+
+export function isValidOptionalMapsUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isMakkahDeliveryLocation(city: string, district: string, details = ''): boolean {
+  const c = String(city ?? '').toLowerCase();
+  const combined = `${c} ${String(district ?? '').toLowerCase()} ${String(details ?? '').toLowerCase()}`;
+  if (!c.includes('مكة') && !c.includes('makkah') && !c.includes('mecca')) return false;
+  return !FORBIDDEN_OUTSIDE_MAKKAH_KEYWORDS.some((kw) => combined.includes(kw));
+}
+
+export function formatCustomerAddressLine(addr: Partial<CustomerAddress>): string {
+  const parts: string[] = [];
+  if (addr.street?.trim()) parts.push(`شارع ${addr.street.trim()}`);
+  if (addr.buildingNumber?.trim()) parts.push(`مبنى ${addr.buildingNumber.trim()}`);
+  if (addr.unitNumber?.trim()) parts.push(`وحدة ${addr.unitNumber.trim()}`);
+  if (addr.shortAddress?.trim()) parts.push(`العنوان الوطني: ${addr.shortAddress.trim().toUpperCase()}`);
+  if (addr.notes?.trim()) parts.push(addr.notes.trim());
+  if (addr.mapsUrl?.trim()) parts.push(addr.mapsUrl.trim());
+  return parts.join(' - ').slice(0, 500);
+}
+
+export function validateCustomerAddress(
+  addr: Partial<CustomerAddress>,
+  language: AppLanguage = 'ar'
+): AuthValidationResult {
+  const isEn = language === 'en';
+  const label = String(addr.label ?? '').trim();
+  const city = String(addr.city ?? '').trim();
+  const district = String(addr.district ?? '').trim();
+  const street = String(addr.street ?? '').trim();
+  const buildingNumber = String(addr.buildingNumber ?? '').trim();
+  const shortAddress = String(addr.shortAddress ?? '').trim();
+  const mapsUrl = String(addr.mapsUrl ?? '').trim();
+
+  if (!label) {
+    return {
+      valid: false,
+      error: isEn ? 'Please enter an address label (e.g., Home, Work).' : 'يرجى إدخال اسم للعنوان (مثل: المنزل أو العمل).'
+    };
+  }
+  if (!city || !isMakkahDeliveryLocation(city, district, `${street} ${addr.notes ?? ''}`)) {
+    return {
+      valid: false,
+      error: isEn
+        ? 'Delivery is available exclusively inside Makkah Al-Mukarramah.'
+        : 'عذرًا، التوصيل متاح داخل أحياء مكة المكرمة فقط.'
+    };
+  }
+  if (!district || district.length < 2) {
+    return {
+      valid: false,
+      error: isEn ? 'Please enter the district inside Makkah.' : 'يرجى إدخال الحي داخل مكة المكرمة.'
+    };
+  }
+  if (!street || street.length < 2) {
+    return {
+      valid: false,
+      error: isEn ? 'Please enter the street name.' : 'يرجى إدخال اسم الشارع.'
+    };
+  }
+  if (!buildingNumber) {
+    return {
+      valid: false,
+      error: isEn ? 'Please enter the building number.' : 'يرجى إدخال رقم المبنى.'
+    };
+  }
+  if (shortAddress && !/^[A-Za-z]{4}\d{4}$/.test(shortAddress.replace(/\s+/g, ''))) {
+    return {
+      valid: false,
+      error: isEn
+        ? 'Short national address must match 4 letters followed by 4 digits (e.g., MKAA1234).'
+        : 'العنوان الوطني المختصر يجب أن يتكون من 4 أحرف إنجليزية متبوعة بـ 4 أرقام (مثال: MKAA1234).'
+    };
+  }
+  if (mapsUrl && !isValidOptionalMapsUrl(mapsUrl)) {
+    return {
+      valid: false,
+      error: isEn
+        ? 'Please enter a valid http/https location link.'
+        : 'رابط الموقع الجغرافي غير صالح، يرجى إدخال رابط يبدأ بـ https://'
+    };
+  }
+  return { valid: true };
+}
+
+export function sanitizeCustomerAddresses(rawList: unknown[]): CustomerAddress[] {
+  const cleaned: CustomerAddress[] = [];
+  let hasDefault = false;
+
+  for (const item of rawList.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<CustomerAddress>;
+    const id = typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim().slice(0, 80)
+      : `addr_${cleaned.length + 1}`;
+    const mapsUrl = typeof raw.mapsUrl === 'string' && isValidOptionalMapsUrl(raw.mapsUrl)
+      ? raw.mapsUrl.trim().slice(0, 500)
+      : '';
+    const isDefault = Boolean(raw.isDefault) && !hasDefault;
+    if (isDefault) hasDefault = true;
+
+    cleaned.push({
+      id,
+      label: String(raw.label ?? '').trim().slice(0, 60) || 'المنزل',
+      city: String(raw.city ?? '').trim().slice(0, 150) || 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)',
+      district: String(raw.district ?? '').trim().slice(0, 150),
+      street: String(raw.street ?? '').trim().slice(0, 150),
+      buildingNumber: normalizeAuthDigits(String(raw.buildingNumber ?? '')).trim().slice(0, 40),
+      ...(raw.unitNumber?.trim() ? { unitNumber: normalizeAuthDigits(raw.unitNumber).trim().slice(0, 40) } : {}),
+      ...(raw.shortAddress?.trim() ? { shortAddress: raw.shortAddress.trim().toUpperCase().slice(0, 20) } : {}),
+      ...(raw.notes?.trim() ? { notes: raw.notes.trim().slice(0, 300) } : {}),
+      ...(mapsUrl ? { mapsUrl } : {}),
+      isDefault,
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  if (cleaned.length > 0 && !hasDefault) {
+    cleaned[0].isDefault = true;
+  }
+
+  return cleaned;
 }
 
 // Lightweight in-memory anti-spam cooldown tracker (never stores credentials or PII)

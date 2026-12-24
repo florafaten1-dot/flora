@@ -892,7 +892,7 @@ export async function triggerWelcomeEmail(params: {
     settings: params.settings,
     siteOrigin: baseUrl,
     variables: {
-      customerName: params.displayName || (params.language === 'en' ? 'Dear Guest' : 'عميلتنا العزيزة'),
+      customerName: params.displayName || (params.language === 'en' ? 'Dear Guest' : 'عميلنا العزيز'),
       storeUrl: baseUrl
     }
   });

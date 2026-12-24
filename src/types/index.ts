@@ -380,9 +380,11 @@ export interface Order {
   isGift: boolean;
   recipientName?: string;
   recipientPhone?: string;
+  recipientAddress?: string;
   deliveryCity: string;
   deliveryDistrict: string;
   deliveryAddress: string;
+  deliveryAddressSnapshot?: Partial<CustomerAddress>;
   deliveryDate: string;
   deliveryTimeSlot: string;
   giftCardMessage?: string;
@@ -613,6 +615,22 @@ export interface Coupon {
 
 export type UserRole = 'owner' | 'admin' | 'employee' | 'customer' | 'affiliate';
 
+export interface CustomerAddress {
+  id: string;
+  label: string;
+  city: string;
+  district: string;
+  street: string;
+  buildingNumber: string;
+  unitNumber?: string;
+  shortAddress?: string;
+  notes?: string;
+  mapsUrl?: string;
+  isDefault?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -623,7 +641,7 @@ export interface UserProfile {
   emailVerified?: boolean;
   affiliateId?: string;
   wishlist?: string[];
-  addresses?: any[];
+  addresses?: CustomerAddress[];
   defaultAddress?: string;
   district?: string;
   photoURL?: string;

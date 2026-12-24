@@ -17,11 +17,17 @@ import {
   Save,
   Share2,
   Check,
-  UserPlus
+  UserPlus,
+  MapPin,
+  Heart,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { AffiliatePortalView } from '../affiliate/AffiliatePortalView';
-import { formatCurrencyLabel } from '../../lib/i18nHelpers';
+import { CustomerAddressesSection } from './CustomerAddressesSection';
+import { AccountSecuritySection } from './AccountSecuritySection';
+import { formatCurrencyLabel, getLocalizedProductName } from '../../lib/i18nHelpers';
 import { getOrderStatusLabel } from '../../lib/deliveryEstimate';
 import {
   checkAuthAttemptCooldown,
@@ -55,6 +61,9 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     reloadCurrentUser,
     logout,
     orders,
+    wishlist,
+    visibleProducts,
+    toggleWishlist,
     updateUserProfile,
     currentAffiliateProfile,
     language
@@ -88,9 +97,15 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
   const [editName, setEditName] = useState(userProfile?.displayName || '');
   const [editPhone, setEditPhone] = useState(userProfile?.phone || '');
   const [editMarketingOptIn, setEditMarketingOptIn] = useState(Boolean((userProfile as any)?.marketingOptIn));
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const [activeSubTab, setActiveSubTab] = useState<'orders' | 'affiliate' | 'profile'>('orders');
+  const [activeSubTab, setActiveSubTab] = useState<'orders' | 'addresses' | 'wishlist' | 'profile' | 'security' | 'affiliate'>('orders');
+
+  const wishlistProducts = visibleProducts.filter((p) => wishlist.includes(p.id));
+  const defaultSavedAddress = Array.isArray(userProfile?.addresses)
+    ? userProfile.addresses.find((a) => a.isDefault) || userProfile.addresses[0]
+    : undefined;
 
   const mapAuthError = (err: unknown): string => mapFirebaseAuthError(err, language);
   const passwordStrength = evaluatePasswordStrength(regPassword);
@@ -186,11 +201,23 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
       const result = await registerWithEmail(regEmail, regPassword, regFullName, regPhone);
       setRegPassword('');
       setRegConfirmPassword('');
-      if (result.verificationSent) {
+      if (result.verificationSent && result.welcomeEmailSent) {
+        setAuthSuccess(
+          isEn
+            ? 'Account created! We sent a welcome email and a verification link to your inbox.'
+            : 'تم إنشاء حسابك بنجاح! أرسلنا إليك رسالة ترحيب ورابط تأكيد البريد الإلكتروني.'
+        );
+      } else if (result.verificationSent) {
         setAuthSuccess(
           isEn
             ? 'Account created! We sent a verification link to your email.'
             : 'تم إنشاء حسابك بنجاح! أرسلنا رابط تأكيد البريد الإلكتروني إلى بريدك.'
+        );
+      } else if (result.welcomeEmailSent) {
+        setAuthSuccess(
+          isEn
+            ? 'Account created! We sent a welcome email to your inbox. Click "Verify Email" below to send the confirmation link.'
+            : 'تم إنشاء حسابك بنجاح! أرسلنا إليك رسالة ترحيب، ويمكنك الضغط على «تأكيد البريد» لإرسال رابط التحقق.'
         );
       } else {
         setAuthSuccess(
@@ -329,6 +356,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
           }).catch(() => {});
         }
       }
+      setIsEditingProfile(false);
       setAuthSuccess(
         isEn
           ? 'Profile and email preferences saved successfully!'
@@ -499,25 +527,32 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
             <div className="flex items-center gap-2 border-b border-[#F8DDE6] pb-3 text-xs font-bold overflow-x-auto no-scrollbar">
               <button
                 onClick={() => setActiveSubTab('orders')}
-                className={`py-2 px-4 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
                   activeSubTab === 'orders' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
                 }`}
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>{isEn ? `My Orders (${userOrders.length})` : `طلباتي السابقة (${userOrders.length})`}</span>
+                <span>{isEn ? `Orders (${userOrders.length})` : `طلباتي (${userOrders.length})`}</span>
               </button>
 
               <button
-                onClick={() => setActiveSubTab('affiliate')}
-                className={`py-2 px-4 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                  activeSubTab === 'affiliate' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
+                onClick={() => setActiveSubTab('addresses')}
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  activeSubTab === 'addresses' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
                 }`}
               >
-                <Share2 className="w-4 h-4 text-[#C9A46A]" />
-                <span>{isEn ? 'Affiliate Program' : 'التسويق بالعمولة وصنّاع المحتوى'}</span>
-                {currentAffiliateProfile?.status === 'approved' && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                )}
+                <MapPin className="w-4 h-4" />
+                <span>{isEn ? 'My Addresses' : 'عناويني'}</span>
+              </button>
+
+              <button
+                onClick={() => setActiveSubTab('wishlist')}
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  activeSubTab === 'wishlist' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
+                }`}
+              >
+                <Heart className="w-4 h-4" />
+                <span>{isEn ? `Favorites (${wishlistProducts.length})` : `المفضلة (${wishlistProducts.length})`}</span>
               </button>
 
               <button
@@ -526,13 +561,37 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   setEditName(userProfile?.displayName || currentUser.displayName || '');
                   setEditPhone(userProfile?.phone || '');
                   setEditMarketingOptIn(Boolean((userProfile as any)?.marketingOptIn));
+                  setIsEditingProfile(false);
                 }}
-                className={`py-2 px-4 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
                   activeSubTab === 'profile' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
                 }`}
               >
                 <UserIcon className="w-4 h-4" />
-                <span>{isEn ? 'Profile Details' : 'البيانات الشخصية'}</span>
+                <span>{isEn ? 'Profile Details' : 'بياناتي'}</span>
+              </button>
+
+              <button
+                onClick={() => setActiveSubTab('security')}
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  activeSubTab === 'security' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{isEn ? 'Password & Security' : 'الأمان وكلمة المرور'}</span>
+              </button>
+
+              <button
+                onClick={() => setActiveSubTab('affiliate')}
+                className={`py-2 px-3.5 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  activeSubTab === 'affiliate' ? 'bg-[#AD647D] text-white shadow-xs' : 'text-gray-600 hover:bg-pink-50'
+                }`}
+              >
+                <Share2 className="w-4 h-4 text-[#C9A46A]" />
+                <span>{isEn ? 'Affiliate' : 'شركاء التسويق'}</span>
+                {currentAffiliateProfile?.status === 'approved' && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                )}
               </button>
             </div>
 
@@ -604,13 +663,98 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
               </div>
             )}
 
+            {activeSubTab === 'addresses' && <CustomerAddressesSection />}
+
+            {activeSubTab === 'wishlist' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#2D141E]">
+                    {isEn ? 'Saved Favorite Products' : 'المنتجات المفضلة'}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('wishlist')}
+                    className="text-xs text-[#AD647D] font-bold hover:underline cursor-pointer"
+                  >
+                    {isEn ? 'Open full wishlist' : 'عرض صفحة المفضلة'}
+                  </button>
+                </div>
+
+                {wishlistProducts.length === 0 ? (
+                  <div className="p-8 bg-[#FFF9FA] rounded-2xl border border-dashed border-[#F8DDE6] text-center text-xs text-gray-500 space-y-2">
+                    <Heart className="w-8 h-8 text-[#E7A0B4] mx-auto" />
+                    <p>{isEn ? 'You have no favorite products yet.' : 'لا توجد منتجات في قائمة المفضلة حاليًا.'}</p>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('products')}
+                      className="mt-1 py-2 px-5 bg-[#AD647D] text-white rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      {isEn ? 'Explore Products' : 'تصفح المنتجات'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {wishlistProducts.map((product) => (
+                      <div
+                        key={product.id}
+                        className="flex items-center gap-3 p-3 rounded-2xl border border-[#F8DDE6] bg-[#FFFDFD]"
+                      >
+                        {product.image && (
+                          <img
+                            src={product.image}
+                            alt={getLocalizedProductName(product, language)}
+                            className="w-16 h-16 rounded-xl object-cover border border-pink-100 shrink-0"
+                          />
+                        )}
+                        <div className="flex-1 min-w-0 text-xs">
+                          <p className="font-bold text-[#2D141E] truncate">
+                            {getLocalizedProductName(product, language)}
+                          </p>
+                          <p className="text-[#AD647D] font-black mt-0.5">
+                            {currency(product.salePrice && product.discountEnabled ? product.salePrice : product.price)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleWishlist(product.id)}
+                          aria-label={isEn ? 'Remove from favorites' : 'إزالة من المفضلة'}
+                          className="p-2 text-gray-400 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeSubTab === 'security' && <AccountSecuritySection />}
+
             {activeSubTab === 'affiliate' && <AffiliatePortalView onNavigate={onNavigate} />}
 
             {activeSubTab === 'profile' && (
-              <div className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-6 space-y-4 max-w-lg">
-                <h4 className="font-bold text-sm text-[#2D141E]">
-                  {isEn ? 'Edit Personal Details' : 'تعديل البيانات الشخصية'}
-                </h4>
+              <div className="bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl p-5 sm:p-6 space-y-4 max-w-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-bold text-sm text-[#2D141E]">
+                    {isEn ? 'Account Information' : 'المعلومات الشخصية'}
+                  </h4>
+                  {!isEditingProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditName(userProfile?.displayName || currentUser.displayName || '');
+                        setEditPhone(userProfile?.phone || '');
+                        setEditMarketingOptIn(Boolean((userProfile as any)?.marketingOptIn));
+                        setIsEditingProfile(true);
+                      }}
+                      className="py-1.5 px-3.5 bg-white border border-[#AD647D] text-[#AD647D] hover:bg-[#FFF0F4] rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Edit Information' : 'تعديل المعلومات'}</span>
+                    </button>
+                  )}
+                </div>
 
                 <div className="space-y-3 text-xs">
                   <div>
@@ -619,9 +763,14 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                     </label>
                     <input
                       type="text"
-                      value={editName}
+                      disabled={!isEditingProfile}
+                      value={isEditingProfile ? editName : userProfile?.displayName || currentUser.displayName || ''}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="w-full bg-white border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
+                      className={`w-full border rounded-xl py-2 px-3 text-xs focus:outline-hidden ${
+                        isEditingProfile
+                          ? 'bg-white border-[#AD647D]'
+                          : 'bg-gray-50 border-[#F8DDE6] text-gray-700'
+                      }`}
                     />
                   </div>
 
@@ -629,12 +778,22 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                     <label className="block font-bold text-gray-700 mb-1">
                       {isEn ? 'Email Address' : 'البريد الإلكتروني'}
                     </label>
-                    <input
-                      type="text"
-                      disabled
-                      value={currentUser.email || ''}
-                      className="w-full bg-gray-100 border border-gray-200 rounded-xl py-2 px-3 text-xs text-gray-500 cursor-not-allowed"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        disabled
+                        dir="ltr"
+                        value={currentUser.email || ''}
+                        className="flex-1 bg-gray-100 border border-gray-200 rounded-xl py-2 px-3 text-xs text-gray-600 cursor-not-allowed"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('security')}
+                        className="text-[11px] text-[#AD647D] font-bold hover:underline shrink-0 cursor-pointer"
+                      >
+                        {isEn ? 'Change' : 'تغيير البريد'}
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -643,17 +802,56 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                     </label>
                     <input
                       type="tel"
-                      value={editPhone}
+                      dir="ltr"
+                      disabled={!isEditingProfile}
+                      value={isEditingProfile ? editPhone : userProfile?.phone || ''}
                       onChange={(e) => setEditPhone(e.target.value)}
                       placeholder="05XXXXXXXX"
-                      className="w-full bg-white border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
+                      className={`w-full border rounded-xl py-2 px-3 text-xs focus:outline-hidden ${
+                        isEditingProfile
+                          ? 'bg-white border-[#AD647D]'
+                          : 'bg-gray-50 border-[#F8DDE6] text-gray-700'
+                      }`}
                     />
                   </div>
 
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white border border-[#F8DDE6] cursor-pointer select-none">
+                  {/* Read-only summary of default delivery address with quick link to Addresses tab */}
+                  <div className="p-3 bg-white border border-[#F8DDE6] rounded-xl space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#4A2030] flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#AD647D]" />
+                        {isEn ? 'Default Delivery Address' : 'عنوان التوصيل الافتراضي'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('addresses')}
+                        className="text-[11px] text-[#AD647D] font-bold hover:underline cursor-pointer"
+                      >
+                        {isEn ? 'Manage Addresses' : 'إدارة العناوين'}
+                      </button>
+                    </div>
+                    {defaultSavedAddress ? (
+                      <p className="text-[11px] text-gray-600 leading-relaxed">
+                        <strong>{defaultSavedAddress.label}:</strong> {defaultSavedAddress.city} — {defaultSavedAddress.district}، شارع {defaultSavedAddress.street}، مبنى {defaultSavedAddress.buildingNumber}
+                        {defaultSavedAddress.unitNumber ? `، وحدة ${defaultSavedAddress.unitNumber}` : ''}
+                      </p>
+                    ) : userProfile?.defaultAddress ? (
+                      <p className="text-[11px] text-gray-600">
+                        {userProfile.district ? `${userProfile.district} — ` : ''}
+                        {userProfile.defaultAddress}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-gray-400">
+                        {isEn ? 'No default address saved yet.' : 'لم تتم إضافة عنوان افتراضي بعد.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <label className={`flex items-center gap-2.5 p-3 rounded-xl bg-white border border-[#F8DDE6] select-none ${isEditingProfile ? 'cursor-pointer' : 'opacity-80'}`}>
                     <input
                       type="checkbox"
-                      checked={editMarketingOptIn}
+                      disabled={!isEditingProfile}
+                      checked={isEditingProfile ? editMarketingOptIn : Boolean((userProfile as any)?.marketingOptIn)}
                       onChange={(e) => setEditMarketingOptIn(e.target.checked)}
                       className="rounded text-[#AD647D]"
                     />
@@ -664,18 +862,28 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                     </span>
                   </label>
 
-                  <div className="pt-2">
-                    <button
-                      onClick={handleSaveProfile}
-                      disabled={savingProfile}
-                      className="py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>
-                        {savingProfile ? (isEn ? 'Saving...' : 'جاري الحفظ...') : isEn ? 'Save Changes' : 'حفظ التعديلات'}
-                      </span>
-                    </button>
-                  </div>
+                  {isEditingProfile && (
+                    <div className="pt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveProfile}
+                        disabled={savingProfile}
+                        className="py-2.5 px-6 bg-[#AD647D] hover:bg-[#8C465F] text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>
+                          {savingProfile ? (isEn ? 'Saving...' : 'جاري الحفظ...') : isEn ? 'Save Changes' : 'حفظ التغييرات'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingProfile(false)}
+                        className="py-2.5 px-4 bg-white border border-[#F8DDE6] text-gray-600 rounded-xl text-xs font-bold hover:bg-pink-50 cursor-pointer"
+                      >
+                        {isEn ? 'Cancel' : 'إلغاء'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

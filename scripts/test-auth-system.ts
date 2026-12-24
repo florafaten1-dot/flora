@@ -11,6 +11,10 @@ import {
   validateResetEmailInput,
   mapFirebaseAuthError,
   sanitizeProfileUpdatePayload,
+  validateCustomerAddress,
+  sanitizeCustomerAddresses,
+  formatCustomerAddressLine,
+  isMakkahDeliveryLocation,
   checkAuthAttemptCooldown,
   recordAuthAttempt,
   resetAuthAttemptCooldown
@@ -104,8 +108,11 @@ test('validateResetEmailInput validates email properly', () => {
 // 4. Error mapping (strictly zero raw technical Firebase error strings)
 test('mapFirebaseAuthError maps every required error code to clear Arabic messages without leaking internals', () => {
   const cases: Array<[unknown, string]> = [
-    [{ code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' }, 'غير متاحة مؤقتًا'],
-    [{ message: 'PASSWORD_LOGIN_DISABLED' }, 'غير متاحة مؤقتًا'],
+    [{ code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' }, 'غير مفعّل حاليًا'],
+    [{ message: 'PASSWORD_LOGIN_DISABLED' }, 'غير مفعّل حاليًا'],
+    [{ code: 'auth/provider-already-linked' }, 'مرتبطة بحسابك بالفعل'],
+    [{ code: 'auth/credential-already-in-use' }, 'مرتبطة بحساب آخر'],
+    [{ code: 'auth/email-change-needs-verification' }, 'تأكيد البريد الإلكتروني الجديد'],
     [{ code: 'auth/email-already-in-use' }, 'مستخدم مسبقًا'],
     [{ message: 'EMAIL_EXISTS' }, 'مستخدم مسبقًا'],
     [{ code: 'auth/invalid-email' }, 'غير صالح'],
@@ -134,6 +141,59 @@ test('mapFirebaseAuthError maps every required error code to clear Arabic messag
     assert.ok(!/firebase:\s*error|auth\//i.test(ar), `Raw error leaked in AR: ${ar}`);
     assert.ok(!/firebase:\s*error|auth\//i.test(en), `Raw error leaked in EN: ${en}`);
   }
+  const opNotAllowedAr = mapFirebaseAuthError({ code: 'auth/operation-not-allowed' }, 'ar');
+  assert.ok(!/google/i.test(opNotAllowedAr), 'operation-not-allowed must not tell customers to fall back to Google');
+});
+
+// 4b. Customer addresses validation & sanitization (Makkah only)
+test('validateCustomerAddress and sanitizeCustomerAddresses enforce Makkah delivery and safe URLs', () => {
+  const validAddr = {
+    label: 'المنزل',
+    city: 'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)',
+    district: 'حي الحمراء',
+    street: 'شارع أم القرى',
+    buildingNumber: '١٢٣٤',
+    unitNumber: '٥',
+    shortAddress: 'MKAA1234',
+    mapsUrl: 'https://maps.google.com/?q=21.4225,39.8262',
+    isDefault: true
+  };
+  assert.equal(validateCustomerAddress(validAddr, 'ar').valid, true);
+  assert.equal(validateCustomerAddress({ ...validAddr, city: 'جدة', district: 'الحمراء' }, 'ar').valid, false);
+  assert.equal(validateCustomerAddress({ ...validAddr, district: 'الرياض' }, 'ar').valid, false);
+  assert.equal(validateCustomerAddress({ ...validAddr, shortAddress: 'BAD' }, 'ar').valid, false);
+  assert.equal(validateCustomerAddress({ ...validAddr, mapsUrl: 'javascript:alert(1)' }, 'ar').valid, false);
+  assert.equal(isMakkahDeliveryLocation('مكة المكرمة', 'العوالي'), true);
+  assert.equal(isMakkahDeliveryLocation('الطائف', 'الهدا'), false);
+
+  const sanitized = sanitizeCustomerAddresses([
+    { ...validAddr, id: 'a1', isDefault: false, mapsUrl: 'javascript:alert(1)' },
+    { ...validAddr, id: 'a2', label: 'العمل', isDefault: false }
+  ]);
+  assert.equal(sanitized.length, 2);
+  assert.equal(sanitized[0].isDefault, true);
+  assert.equal(sanitized[0].buildingNumber, '1234');
+  assert.equal(sanitized[0].unitNumber, '5');
+  assert.equal(sanitized[0].mapsUrl, undefined);
+  assert.ok(formatCustomerAddressLine(sanitized[0]).includes('MKAA1234'));
+});
+
+// 4c. Checkout gift default OFF, timeout & non-blocking email verification
+test('CheckoutModal defaults isGift to false, prevents double submit, and StoreContext/server bound timeouts', () => {
+  const checkoutSrc = fs.readFileSync(path.resolve('src/components/checkout/CheckoutModal.tsx'), 'utf8');
+  assert.ok(checkoutSrc.includes('const [isGift, setIsGift] = useState(false);'), 'isGift must default to false');
+  assert.ok(checkoutSrc.includes('inFlightSubmitRef'), 'Checkout must guard against double submissions');
+  assert.ok(checkoutSrc.includes('deliveryAddressSnapshot'), 'Order must carry immutable address snapshot');
+  assert.ok(checkoutSrc.includes('saveAddressToAccount'), 'Checkout must offer saving new address');
+
+  const storeSrc = fs.readFileSync(path.resolve('src/context/StoreContext.tsx'), 'utf8');
+  assert.ok(storeSrc.includes('new AbortController()'), 'createOrder must bound fetch timeout with AbortController');
+  assert.ok(storeSrc.includes('const changePassword ='), 'StoreContext must implement changePassword');
+  assert.ok(storeSrc.includes('const changeAccountEmail ='), 'StoreContext must implement changeAccountEmail');
+  assert.ok(storeSrc.includes('const linkEmailPasswordAccount ='), 'StoreContext must implement linkEmailPasswordAccount');
+
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('Promise.race(['), 'server.ts must bound email dispatch so orders never stall');
 });
 
 // 5. Profile payload sanitization
@@ -222,6 +282,37 @@ test('Auth modules never persist passwords or credentials in localStorage/sessio
   assert.ok(
     !/setDoc\([^;]*password/i.test(storeContent),
     'StoreContext must never write password into Firestore setDoc'
+  );
+});
+
+test('Email registration triggers welcome email with displayName, rate limits, bounded timeouts, and UI confirmation', () => {
+  const serverContent = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  const storeContent = fs.readFileSync(path.resolve('src/context/StoreContext.tsx'), 'utf8');
+  const accountContent = fs.readFileSync(path.resolve('src/components/account/UserAccountView.tsx'), 'utf8');
+  const emailTplContent = fs.readFileSync(path.resolve('src/lib/emailTemplates.ts'), 'utf8');
+
+  assert.ok(
+    serverContent.includes('userDoc?.displayName') &&
+      serverContent.includes('welcome:uid:${decoded.uid}') &&
+      serverContent.includes('welcomeEmailSent: Boolean(result.sent)') &&
+      serverContent.includes('existingSub.userId || decoded.uid'),
+    'server.ts must read displayName, enforce per-UID rate limit, safely link existing subscribers, and return welcomeEmailSent'
+  );
+  assert.ok(
+    storeContent.includes('WELCOME_TOKEN_TIMEOUT') &&
+      storeContent.includes('welcomeEmailSent') &&
+      storeContent.includes('marketingOptIn: false'),
+    'StoreContext registerWithEmail must bound welcome email dispatch and return honest delivery status'
+  );
+  assert.ok(
+    accountContent.includes('result.welcomeEmailSent') &&
+      accountContent.includes('رسالة ترحيب'),
+    'UserAccountView must confirm to the user when the welcome email is sent'
+  );
+  assert.ok(
+    emailTplContent.includes('حفظ عناوين التوصيل') &&
+      emailTplContent.includes('{{customerName}}'),
+    'Welcome email template must preserve customerName placeholder and welcome new accounts'
   );
 });
 

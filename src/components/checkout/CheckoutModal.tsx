@@ -13,13 +13,15 @@ import {
   Printer,
   Phone,
   Eye,
-  AlertCircle
+  AlertCircle,
+  MapPin
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { GoogleCustomerReviews } from './GoogleCustomerReviews';
-import { AppLanguage, PaymentMethod, Order } from '../../types';
+import { AppLanguage, CustomerAddress, PaymentMethod, Order } from '../../types';
 import { roundCurrency } from '../../lib/discountUtils';
 import { getMakkahDeliveryRange, validateAndFormatSaudiPhone } from '../../lib/dateUtils';
+import { formatCustomerAddressLine, sanitizeCustomerAddresses } from '../../lib/authHelpers';
 import { formatCurrencyLabel, getLocalizedPackageName, getLocalizedProductName } from '../../lib/i18nHelpers';
 
 interface CheckoutModalProps {
@@ -74,6 +76,8 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
     settings,
     appliedCoupon,
     currentUser,
+    userProfile,
+    updateUserProfile,
     visibleProducts,
     visiblePackages,
     createOrder,
@@ -82,23 +86,33 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
   const isEn = language === 'en';
   const currency = (val: number) => formatCurrencyLabel(val, language);
 
+  const savedAddresses: CustomerAddress[] = Array.isArray(userProfile?.addresses)
+    ? userProfile.addresses
+    : [];
+  const defaultSavedAddress = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
+
   // Checkout Form State
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const inFlightSubmitRef = React.useRef(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Customer info
-  const [customerName, setCustomerName] = useState(currentUser?.displayName || '');
-  const [customerPhone, setCustomerPhone] = useState('05');
-  const [customerEmail, setCustomerEmail] = useState(currentUser?.email || '');
-  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  // Customer info (auto-filled from saved profile when signed in)
+  const [customerName, setCustomerName] = useState(userProfile?.displayName || currentUser?.displayName || '');
+  const [customerPhone, setCustomerPhone] = useState(userProfile?.phone || '');
+  const [customerEmail, setCustomerEmail] = useState(currentUser?.email || userProfile?.email || '');
+  const [marketingOptIn, setMarketingOptIn] = useState(Boolean(userProfile?.marketingOptIn));
 
-  // Delivery & Gift
-  const [isGift, setIsGift] = useState(true);
+  // Delivery & Gift (OFF by default on every new order)
+  const [isGift, setIsGift] = useState(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
+  const [recipientAddress, setRecipientAddress] = useState('');
   const [surpriseRecipient, setSurpriseRecipient] = useState(false);
+  const [selectedAddressId, setSelectedAddressId] = useState<string>(defaultSavedAddress?.id || '');
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(false);
+  const [newAddressLabel, setNewAddressLabel] = useState('');
   const checkoutSessionIdRef = React.useRef<string>(
     `order_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`
   );
@@ -126,12 +140,50 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       : makkahFallbackCities;
 
   const defaultCityChoice =
-    activeCities.find((c) => c.name.includes('الحمراء'))?.name ||
-    activeCities[0]?.name ||
-    'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)';
+    defaultSavedAddress?.city && defaultSavedAddress.city.includes('مكة')
+      ? defaultSavedAddress.city
+      : activeCities.find((c) => c.name.includes('الحمراء'))?.name ||
+        activeCities[0]?.name ||
+        'مكة المكرمة - حي الحمراء (المنطقة الرئيسية)';
   const [deliveryCity, setDeliveryCity] = useState(defaultCityChoice);
-  const [deliveryDistrict, setDeliveryDistrict] = useState('حي الحمراء');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [deliveryDistrict, setDeliveryDistrict] = useState(
+    defaultSavedAddress?.district || userProfile?.district || 'حي الحمراء'
+  );
+  const [deliveryAddress, setDeliveryAddress] = useState(
+    defaultSavedAddress ? formatCustomerAddressLine(defaultSavedAddress) : userProfile?.defaultAddress || ''
+  );
+
+  // Auto-fill missing fields if userProfile finishes loading after checkout opens
+  React.useEffect(() => {
+    if (!userProfile && !currentUser) return;
+    if (!customerName && (userProfile?.displayName || currentUser?.displayName)) {
+      setCustomerName(userProfile?.displayName || currentUser?.displayName || '');
+    }
+    if (!customerPhone && userProfile?.phone) {
+      setCustomerPhone(userProfile.phone);
+    }
+    if (!customerEmail && (currentUser?.email || userProfile?.email)) {
+      setCustomerEmail(currentUser?.email || userProfile?.email || '');
+    }
+    if (!selectedAddressId && defaultSavedAddress) {
+      setSelectedAddressId(defaultSavedAddress.id);
+      if (defaultSavedAddress.city.includes('مكة')) setDeliveryCity(defaultSavedAddress.city);
+      if (defaultSavedAddress.district) setDeliveryDistrict(defaultSavedAddress.district);
+      if (!deliveryAddress) setDeliveryAddress(formatCustomerAddressLine(defaultSavedAddress));
+    } else if (!deliveryAddress && userProfile?.defaultAddress) {
+      if (userProfile.district) setDeliveryDistrict(userProfile.district);
+      setDeliveryAddress(userProfile.defaultAddress);
+    }
+  }, [userProfile, currentUser]);
+
+  const handleApplySavedAddress = (addr: CustomerAddress) => {
+    setSelectedAddressId(addr.id);
+    if (addr.city.includes('مكة')) setDeliveryCity(addr.city);
+    setDeliveryDistrict(addr.district);
+    setDeliveryAddress(formatCustomerAddressLine(addr));
+    setSaveAddressToAccount(false);
+    setErrorMessage(null);
+  };
 
   // Date & Time (Delivery & Receipt within 2 to 5 days in Makkah timezone Asia/Riyadh)
   const makkahRange = React.useMemo(() => getMakkahDeliveryRange(), []);
@@ -202,7 +254,27 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       setCustomerPhone(phoneCheck.formatted);
       setStep(2);
     } else if (step === 2) {
-      if (!deliveryDistrict.trim() || !deliveryAddress.trim()) {
+      if (isGift) {
+        if (!recipientName.trim() || recipientName.trim().length < 2) {
+          setErrorMessage(
+            isEn ? 'Please enter the gift recipient name.' : 'يرجى إدخال اسم مستلم الهدية.'
+          );
+          return;
+        }
+        const recPhoneCheck = validateAndFormatSaudiPhone(recipientPhone);
+        if (!recPhoneCheck.isValid) {
+          setErrorMessage(
+            isEn
+              ? 'Please enter a valid Saudi mobile number for the recipient.'
+              : recPhoneCheck.error || 'يرجى إدخال رقم جوال سعودي صحيح للمستلم يبدأ بـ 05.'
+          );
+          return;
+        }
+        setRecipientPhone(recPhoneCheck.formatted);
+      }
+
+      const effectiveAddressForCheck = isGift && recipientAddress.trim() ? recipientAddress : deliveryAddress;
+      if (!deliveryDistrict.trim() || !effectiveAddressForCheck.trim()) {
         setErrorMessage(
           isEn
             ? 'Please enter your district and detailed address inside Makkah Al-Mukarramah.'
@@ -215,7 +287,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
         'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
         'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
       ];
-      const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
+      const textToCheck = `${deliveryCity} ${deliveryDistrict} ${effectiveAddressForCheck}`.toLowerCase();
       if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
         setErrorMessage(
           isEn
@@ -229,7 +301,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
   };
 
   const handleSubmitOrder = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || inFlightSubmitRef.current) return;
     setErrorMessage(null);
 
     if (cart.length === 0) {
@@ -292,12 +364,14 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       return;
     }
 
+    const effectiveDeliveryAddress =
+      isGift && recipientAddress.trim() ? recipientAddress.trim() : deliveryAddress.trim();
     const forbiddenCities = [
       'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
       'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
       'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
     ];
-    const textToCheck = `${deliveryCity} ${deliveryDistrict} ${deliveryAddress}`.toLowerCase();
+    const textToCheck = `${deliveryCity} ${deliveryDistrict} ${effectiveDeliveryAddress}`.toLowerCase();
     if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
       setErrorMessage(
         isEn
@@ -307,6 +381,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       return;
     }
 
+    inFlightSubmitRef.current = true;
     setIsSubmitting(true);
     try {
       const orderItems = cart.map((item) => ({
@@ -328,6 +403,17 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
       // Canonical Arabic deliveryCity is always guaranteed to include "مكة"
       const canonicalDeliveryCity = deliveryCity.includes('مكة') ? deliveryCity : 'مكة المكرمة';
+      const chosenSavedAddr =
+        !isGift && selectedAddressId
+          ? savedAddresses.find((a) => a.id === selectedAddressId)
+          : undefined;
+      const addressSnapshot: Partial<CustomerAddress> = chosenSavedAddr
+        ? { ...chosenSavedAddr, city: canonicalDeliveryCity, district: deliveryDistrict }
+        : {
+            city: canonicalDeliveryCity,
+            district: deliveryDistrict,
+            street: effectiveDeliveryAddress
+          };
 
       const newOrder = await createOrder(
         {
@@ -336,16 +422,18 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
           customerPhone,
           customerEmail,
           isGift,
-          recipientName: isGift ? recipientName : customerName,
-          recipientPhone: isGift ? recipientPhone : customerPhone,
-          surpriseRecipient,
+          recipientName: isGift ? recipientName.trim() : customerName.trim(),
+          recipientPhone: isGift ? recipientPhone.trim() : customerPhone.trim(),
+          ...(isGift && recipientAddress.trim() ? { recipientAddress: recipientAddress.trim() } : {}),
+          surpriseRecipient: isGift ? surpriseRecipient : false,
           deliveryCity: canonicalDeliveryCity,
           deliveryDistrict,
-          deliveryAddress,
+          deliveryAddress: effectiveDeliveryAddress,
+          deliveryAddressSnapshot: addressSnapshot,
           deliveryDate,
           deliveryTimeSlot,
           giftCardMessage: giftCardMessage.trim() || undefined,
-          giftSenderName: giftSenderName.trim() || undefined,
+          giftSenderName: isGift && !surpriseRecipient ? giftSenderName.trim() || undefined : undefined,
           items: orderItems,
           subtotal: cartSubtotal,
           deliveryFee,
@@ -356,15 +444,38 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
           status: paymentMethod === 'cod' ? 'new' : 'paid',
           paymentMethod,
           paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
-          notes: surpriseRecipient
-            ? 'ملاحظة للإدارة والمندوب: مفاجأة - لا تتصل بالمرسل إلا للضرورة'
-            : undefined
+          notes:
+            isGift && surpriseRecipient
+              ? 'ملاحظة للإدارة والمندوب: مفاجأة - عدم إظهار اسم المرسل للمستلم'
+              : undefined
         },
         checkoutSessionIdRef.current
       );
 
       setCompletedOrder(newOrder);
       onOrderCompleted(newOrder);
+
+      // Optional non-blocking save of a new address to the customer's account (never for gift recipients)
+      if (currentUser && !isGift && saveAddressToAccount && deliveryAddress.trim()) {
+        const newEntry: CustomerAddress = {
+          id: `addr_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
+          label: newAddressLabel.trim() || (isEn ? 'Saved Address' : 'عنوان جديد'),
+          city: canonicalDeliveryCity,
+          district: deliveryDistrict.trim(),
+          street: deliveryAddress.trim(),
+          buildingNumber: '-',
+          isDefault: savedAddresses.length === 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        const updatedList = sanitizeCustomerAddresses([...savedAddresses, newEntry]);
+        void updateUserProfile({
+          addresses: updatedList,
+          ...(savedAddresses.length === 0
+            ? { district: newEntry.district, defaultAddress: deliveryAddress.trim() }
+            : {})
+        }).catch(() => {});
+      }
 
       if (marketingOptIn && currentUser && customerEmail.trim()) {
         currentUser
@@ -399,6 +510,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
             : 'حدث خطأ أثناء حفظ الطلب. يرجى المحاولة مرة أخرى.')
       );
     } finally {
+      inFlightSubmitRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -692,25 +804,37 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                   {isGift && (
                     <div className="p-3 bg-[#FFF0F4]/60 rounded-2xl border border-pink-200 space-y-3">
                       <div className="text-xs font-bold text-[#AD647D]">
-                        {isEn ? 'Recipient Details:' : 'بيانات المستلم:'}
+                        {isEn ? 'Gift Recipient Details:' : 'بيانات مستلم الهدية:'}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <input
                           type="text"
-                          placeholder={isEn ? 'Recipient Name' : 'اسم المستلم'}
+                          placeholder={isEn ? 'Recipient Name *' : 'اسم المستلم *'}
                           value={recipientName}
                           onChange={(e) => setRecipientName(e.target.value)}
                           className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
                         />
                         <input
                           type="tel"
-                          placeholder={isEn ? 'Recipient Mobile (for coordination)' : 'رقم جوال المستلم (للتنسيق معه)'}
+                          placeholder={isEn ? 'Recipient Mobile *' : 'رقم جوال المستلم (05XXXXXXXX) *'}
                           dir="ltr"
                           value={recipientPhone}
                           onChange={(e) => setRecipientPhone(e.target.value)}
                           className={`w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs ${isEn ? 'text-left' : 'text-right'}`}
                         />
                       </div>
+
+                      <input
+                        type="text"
+                        placeholder={
+                          isEn
+                            ? 'Recipient address details inside Makkah (optional if entered below)'
+                            : 'عنوان المستلم وتفاصيل التوصيل الخاصة به داخل مكة (اختياري إن كُتب أدناه)'
+                        }
+                        value={recipientAddress}
+                        onChange={(e) => setRecipientAddress(e.target.value)}
+                        className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
+                      />
 
                       <label className="flex items-center gap-2 text-xs text-[#5D2B3D] cursor-pointer pt-1">
                         <input
@@ -721,10 +845,52 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         />
                         <span>
                           {isEn
-                            ? 'Surprise delivery: do not reveal sender identity before arrival 🤫'
-                            : 'مفاجأة: لا تخبر المستلم بهوية الراسل أو محتوى الهدية حتى لحظة التسليم 🤫'}
+                            ? 'Hide sender name (surprise gift)'
+                            : 'إخفاء اسم المرسل (مفاجأة للمستلم) 🤫'}
                         </span>
                       </label>
+
+                      {!surpriseRecipient && (
+                        <input
+                          type="text"
+                          placeholder={isEn ? 'Sender name on card (optional)' : 'اسم المرسل على الكرت (اختياري)'}
+                          value={giftSenderName}
+                          onChange={(e) => setGiftSenderName(e.target.value)}
+                          className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {/* Saved Addresses Picker for Signed-in Customers */}
+                  {currentUser && !isGift && savedAddresses.length > 0 && (
+                    <div className="p-3 bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl space-y-2">
+                      <div className="text-[11px] font-bold text-[#4A2030] flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#AD647D]" />
+                        <span>{isEn ? 'Choose a saved address:' : 'اختيار من عناوينك المحفوظة:'}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {savedAddresses.map((addr) => {
+                          const active = selectedAddressId === addr.id;
+                          return (
+                            <button
+                              key={addr.id}
+                              type="button"
+                              onClick={() => handleApplySavedAddress(addr)}
+                              className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                                active
+                                  ? 'bg-[#AD647D] text-white border-[#AD647D]'
+                                  : 'bg-white text-[#4A2030] border-[#F8DDE6] hover:bg-pink-50'
+                              }`}
+                            >
+                              <span>{addr.label}</span>
+                              <span className={`text-[10px] font-normal ${active ? 'text-white/80' : 'text-gray-500'}`}>
+                                ({addr.district})
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -835,9 +1001,38 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                             : 'الشارع، رقم العمارة أو الفيلا، أو رابط الموقع'
                         }
                         value={deliveryAddress}
-                        onChange={(e) => setDeliveryAddress(e.target.value)}
+                        onChange={(e) => {
+                          setDeliveryAddress(e.target.value);
+                          if (selectedAddressId) setSelectedAddressId('');
+                        }}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
                       />
+                      {currentUser && !isGift && !selectedAddressId && (
+                        <div className="mt-2 space-y-2">
+                          <label className="flex items-center gap-2 text-[11px] font-semibold text-[#4A2030] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={saveAddressToAccount}
+                              onChange={(e) => setSaveAddressToAccount(e.target.checked)}
+                              className="rounded text-[#AD647D]"
+                            />
+                            <span>
+                              {isEn
+                                ? 'Save this new address in my account for future orders'
+                                : 'حفظ هذا العنوان الجديد في حسابي للطلبات القادمة'}
+                            </span>
+                          </label>
+                          {saveAddressToAccount && (
+                            <input
+                              type="text"
+                              value={newAddressLabel}
+                              onChange={(e) => setNewAddressLabel(e.target.value)}
+                              placeholder={isEn ? 'Address label (e.g., Home, Work)' : 'تسمية العنوان (مثال: المنزل، العمل)'}
+                              className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Date & Time Slot (2 to 5 business days delivery) */}

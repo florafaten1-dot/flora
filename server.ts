@@ -1761,6 +1761,44 @@ app.post('/api/orders/create', async (req, res) => {
             new Set([...Array.from(directProductIds), ...Array.from(uniquePackageIds)])
           ).slice(0, 200);
 
+          const isGiftOrder = Boolean(payload.isGift);
+          const rawRecipientName =
+            isGiftOrder && typeof payload.recipientName === 'string'
+              ? payload.recipientName.trim().slice(0, 150)
+              : cleanCustomerName;
+          const rawRecipientPhone =
+            isGiftOrder && typeof payload.recipientPhone === 'string' && payload.recipientPhone.trim()
+              ? payload.recipientPhone.trim().slice(0, 30)
+              : formattedCustomerPhone;
+          const rawRecipientAddress =
+            isGiftOrder && typeof payload.recipientAddress === 'string' && payload.recipientAddress.trim()
+              ? payload.recipientAddress.trim().slice(0, 500)
+              : '';
+
+          const rawSnap = payload.deliveryAddressSnapshot;
+          const safeAddressSnapshot =
+            rawSnap && typeof rawSnap === 'object' && !Array.isArray(rawSnap)
+              ? {
+                  label: typeof rawSnap.label === 'string' ? rawSnap.label.trim().slice(0, 60) : '',
+                  city: cleanDeliveryCity,
+                  district: cleanDeliveryDistrict,
+                  street: typeof rawSnap.street === 'string' ? rawSnap.street.trim().slice(0, 150) : '',
+                  buildingNumber: typeof rawSnap.buildingNumber === 'string' ? rawSnap.buildingNumber.trim().slice(0, 40) : '',
+                  ...(typeof rawSnap.unitNumber === 'string' && rawSnap.unitNumber.trim()
+                    ? { unitNumber: rawSnap.unitNumber.trim().slice(0, 40) }
+                    : {}),
+                  ...(typeof rawSnap.shortAddress === 'string' && rawSnap.shortAddress.trim()
+                    ? { shortAddress: rawSnap.shortAddress.trim().toUpperCase().slice(0, 20) }
+                    : {}),
+                  ...(typeof rawSnap.notes === 'string' && rawSnap.notes.trim()
+                    ? { notes: rawSnap.notes.trim().slice(0, 300) }
+                    : {}),
+                  ...(typeof rawSnap.mapsUrl === 'string' && /^https?:\/\//i.test(rawSnap.mapsUrl.trim())
+                    ? { mapsUrl: rawSnap.mapsUrl.trim().slice(0, 500) }
+                    : {})
+                }
+              : undefined;
+
           const finalOrder: Record<string, any> = {
             id: orderId,
             orderNumber,
@@ -1768,17 +1806,26 @@ app.post('/api/orders/create', async (req, res) => {
             customerName: cleanCustomerName,
             customerPhone: formattedCustomerPhone,
             customerEmail: cleanCustomerEmail,
-            isGift: Boolean(payload.isGift),
-            recipientName: typeof payload.recipientName === 'string' ? payload.recipientName.trim().slice(0, 150) : '',
-            recipientPhone: typeof payload.recipientPhone === 'string' ? payload.recipientPhone.trim().slice(0, 30) : '',
+            isGift: isGiftOrder,
+            recipientName: rawRecipientName,
+            recipientPhone: rawRecipientPhone,
+            ...(rawRecipientAddress ? { recipientAddress: rawRecipientAddress } : {}),
             deliveryCity: cleanDeliveryCity,
             deliveryDistrict: cleanDeliveryDistrict,
             deliveryAddress: cleanDeliveryAddress,
+            ...(safeAddressSnapshot ? { deliveryAddressSnapshot: safeAddressSnapshot } : {}),
             deliveryDate: payload.deliveryDate,
             deliveryTimeSlot: typeof payload.deliveryTimeSlot === 'string' ? payload.deliveryTimeSlot.trim().slice(0, 100) : '',
-            giftCardMessage: typeof payload.giftCardMessage === 'string' ? payload.giftCardMessage.trim().slice(0, 1000) : '',
-            giftSenderName: typeof payload.giftSenderName === 'string' ? payload.giftSenderName.trim().slice(0, 150) : '',
-            surpriseRecipient: Boolean(payload.surpriseRecipient),
+            giftCardMessage: isGiftOrder && typeof payload.giftCardMessage === 'string'
+              ? payload.giftCardMessage.trim().slice(0, 1000)
+              : (typeof payload.giftCardMessage === 'string' ? payload.giftCardMessage.trim().slice(0, 1000) : ''),
+            giftSenderName: isGiftOrder && typeof payload.giftSenderName === 'string'
+              ? payload.giftSenderName.trim().slice(0, 150)
+              : '',
+            surpriseRecipient: isGiftOrder ? Boolean(payload.surpriseRecipient) : false,
+            ...(typeof payload.notes === 'string' && payload.notes.trim()
+              ? { notes: payload.notes.trim().slice(0, 500) }
+              : {}),
             items: verifiedItems,
             itemProductIds,
             subtotal: verifiedSubtotal,
@@ -1826,19 +1873,22 @@ app.post('/api/orders/create', async (req, res) => {
     }
 
     // Non-blocking order confirmation + admin alert via Flora Faten Email Center
+    // Bounded to 2500ms so slow/unavailable SMTP never hangs or delays order confirmation
     if (createdOrder && !createdOrder.isDuplicate) {
-      try {
-        const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
-        const authCtx: ServerAuthContext | undefined = token ? { userIdToken: token } : undefined;
-        await triggerOrderCreatedEmails({
-          order: createdOrder as Order,
-          settings: storeSettingsObj,
-          siteOrigin,
-          authCtx
-        });
-      } catch (emailErr: any) {
+      const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
+      const authCtx: ServerAuthContext | undefined = token ? { userIdToken: token } : undefined;
+      const emailPromise = triggerOrderCreatedEmails({
+        order: createdOrder as Order,
+        settings: storeSettingsObj,
+        siteOrigin,
+        authCtx
+      }).catch((emailErr: any) => {
         console.warn('[POST /api/orders/create] Non-blocking email dispatch warning:', emailErr?.message || emailErr);
-      }
+      });
+      await Promise.race([
+        emailPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 2500))
+      ]);
     }
 
     return res.status(200).json({
@@ -3605,7 +3655,10 @@ app.post('/api/email/events/welcome', async (req, res) => {
     if (!token) return res.status(401).json({ success: false, error: 'Missing token' });
 
     const decoded = await verifyFirebaseIdToken(token);
-    const userDoc = await getFirestoreDocServer<{ email?: string; name?: string }>(
+    const uidRate = checkEmailRateLimit(`welcome:uid:${decoded.uid}`, 5, 60_000);
+    if (!uidRate.allowed) return res.status(429).json({ success: false, error: 'Rate limit exceeded' });
+
+    const userDoc = await getFirestoreDocServer<{ email?: string; displayName?: string; name?: string }>(
       'users',
       decoded.uid,
       { userIdToken: token }
@@ -3616,12 +3669,16 @@ app.post('/api/email/events/welcome', async (req, res) => {
       return res.status(400).json({ success: false, error: 'No verified user email available.' });
     }
 
-    const displayName =
+    const rawDisplayName =
+      userDoc?.displayName ||
       userDoc?.name ||
-      (typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : undefined);
+      (typeof req.body?.displayName === 'string' ? req.body.displayName : '');
+    const displayName = rawDisplayName
+      ? rawDisplayName.replace(/[\r\n\0\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 120) || undefined
+      : undefined;
     const language = req.body?.language === 'en' ? 'en' : 'ar';
 
-    // Register subscriber baseline (opt-in defaults to false unless explicitly chosen at signup)
+    // Register or safely link subscriber baseline (never overwrites existing opt-in or unsubscribe choices)
     const subId = buildSubscriberDocId(cleanEmail);
     const nowIso = new Date().toISOString();
     const existingSub = await getFirestoreDocServer<EmailSubscriberRecord>('emailSubscribers', subId).catch(() => null);
@@ -3639,10 +3696,17 @@ app.post('/api/email/events/welcome', async (req, res) => {
         createdAt: nowIso,
         updatedAt: nowIso
       }).catch(() => false);
+    } else if (!existingSub.userId || (!existingSub.name && displayName)) {
+      await setFirestoreDocServer('emailSubscribers', subId, {
+        ...existingSub,
+        userId: existingSub.userId || decoded.uid,
+        name: existingSub.name || displayName,
+        updatedAt: nowIso
+      }).catch(() => false);
     }
 
     const settings = await loadPublicStoreSettingsFast();
-    const result = await triggerWelcomeEmail({
+    const welcomePromise = triggerWelcomeEmail({
       uid: decoded.uid,
       email: cleanEmail,
       displayName,
@@ -3651,8 +3715,41 @@ app.post('/api/email/events/welcome', async (req, res) => {
       siteOrigin: process.env.APP_URL || extractSafeRequestOrigin(req),
       authCtx: { userIdToken: token }
     });
+    const result = await Promise.race([
+      welcomePromise,
+      new Promise<{
+        sent: false;
+        queued: true;
+        deduplicated: false;
+        suppressed: false;
+        provider: 'none';
+        status: 'queued';
+        logId: string;
+        error: string;
+      }>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              sent: false,
+              queued: true,
+              deduplicated: false,
+              suppressed: false,
+              provider: 'none',
+              status: 'queued',
+              logId: `welcome_timeout_${decoded.uid}`,
+              error: 'Welcome email dispatch exceeded timeout and continued asynchronously.'
+            }),
+          6000
+        )
+      )
+    ]);
 
-    return res.status(200).json({ success: true, result });
+    return res.status(200).json({
+      success: true,
+      result,
+      welcomeEmailSent: Boolean(result.sent),
+      welcomeEmailQueued: Boolean(result.queued)
+    });
   } catch (error: any) {
     if (error instanceof TokenVerificationError) {
       return res.status(401).json({ success: false, error: error.message });

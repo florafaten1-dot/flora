@@ -8,7 +8,12 @@ import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   sendEmailVerification,
-  updateProfile
+  updateProfile,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+  verifyBeforeUpdateEmail,
+  linkWithCredential
 } from 'firebase/auth';
 import { 
   collection, 
@@ -213,10 +218,18 @@ interface StoreContextType {
   authLoading: boolean;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, pass: string, rememberMe?: boolean) => Promise<void>;
-  registerWithEmail: (email: string, pass: string, fullName: string, phone?: string) => Promise<{ verificationSent: boolean }>;
+  registerWithEmail: (
+    email: string,
+    pass: string,
+    fullName: string,
+    phone?: string
+  ) => Promise<{ verificationSent: boolean; welcomeEmailSent: boolean; welcomeEmailQueued: boolean }>;
   sendPasswordReset: (email: string) => Promise<void>;
   sendEmailVerificationLink: () => Promise<void>;
   reloadCurrentUser: () => Promise<boolean>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  changeAccountEmail: (currentPassword: string, newEmail: string) => Promise<void>;
+  linkEmailPasswordAccount: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   updateUserProfile: (data: Partial<UserProfile>) => Promise<void>;
 
@@ -1863,7 +1876,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     pass: string,
     fullName: string,
     phone = ''
-  ): Promise<{ verificationSent: boolean }> => {
+  ): Promise<{ verificationSent: boolean; welcomeEmailSent: boolean; welcomeEmailQueued: boolean }> => {
     try {
       auth.languageCode = language === 'en' ? 'en' : 'ar';
       await authPersistenceReady;
@@ -1914,19 +1927,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         console.warn('Verification email sending error:', e);
       }
 
-      // Non-blocking Welcome email via Flora Faten Email Center
-      user
-        .getIdToken()
-        .then((idToken) =>
-          fetch('/api/email/events/welcome', {
+      // Bounded Welcome email dispatch via Flora Faten Email Center (never hangs registration)
+      let welcomeEmailSent = false;
+      let welcomeEmailQueued = false;
+      try {
+        const idToken = await withTimeout(user.getIdToken(), 4000, 'WELCOME_TOKEN_TIMEOUT');
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        try {
+          const resp = await fetch('/api/email/events/welcome', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-            body: JSON.stringify({ displayName: cleanName, language })
-          })
-        )
-        .catch(() => {});
+            body: JSON.stringify({ displayName: cleanName, language, marketingOptIn: false }),
+            signal: controller.signal
+          });
+          if (resp.ok) {
+            const payload = await resp.json().catch(() => null);
+            welcomeEmailSent = Boolean(payload?.welcomeEmailSent ?? payload?.result?.sent);
+            welcomeEmailQueued = Boolean(payload?.welcomeEmailQueued ?? payload?.result?.queued);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (welcomeErr) {
+        console.warn('Welcome email dispatch warning:', welcomeErr);
+      }
 
-      return { verificationSent };
+      return { verificationSent, welcomeEmailSent, welcomeEmailQueued };
     } catch (error: any) {
       console.error('Register error:', error);
       throw error;
@@ -1963,16 +1990,72 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!auth.currentUser) return false;
     await auth.currentUser.reload();
     const verified = Boolean(auth.currentUser.emailVerified);
+    const refreshedEmail = auth.currentUser.email || undefined;
     setCurrentUser(auth.currentUser);
-    if (verified && userProfile && !userProfile.emailVerified) {
-      const updatedAt = new Date().toISOString();
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-        emailVerified: true,
-        updatedAt
-      }).catch(console.warn);
-      setUserProfile((prev) => (prev ? { ...prev, emailVerified: true, updatedAt } : prev));
+    if (userProfile) {
+      const updates: Record<string, unknown> = {};
+      if (verified && !userProfile.emailVerified) {
+        updates.emailVerified = true;
+      }
+      if (Object.keys(updates).length > 0) {
+        const updatedAt = new Date().toISOString();
+        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+          ...updates,
+          updatedAt
+        }).catch(console.warn);
+        setUserProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(verified ? { emailVerified: true } : {}),
+                ...(refreshedEmail ? { email: refreshedEmail } : {}),
+                updatedAt
+              }
+            : prev
+        );
+      }
     }
     return verified;
+  };
+
+  // Change password (requires recent re-authentication with current password)
+  const changePassword = async (currentPassword: string, newPassword: string): Promise<void> => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('NO_AUTHENTICATED_USER');
+    }
+    auth.languageCode = language === 'en' ? 'en' : 'ar';
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+  };
+
+  // Change email address safely (re-authenticates user and sends verification link to new email)
+  const changeAccountEmail = async (currentPassword: string, newEmail: string): Promise<void> => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      throw new Error('NO_AUTHENTICATED_USER');
+    }
+    auth.languageCode = language === 'en' ? 'en' : 'ar';
+    const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+    if (hasPasswordProvider) {
+      const credential = EmailAuthProvider.credential(user.email, currentPassword);
+      await reauthenticateWithCredential(user, credential);
+    }
+    await verifyBeforeUpdateEmail(user, newEmail.trim());
+  };
+
+  // Link Email/Password credentials to an existing Google-signed-in account safely
+  const linkEmailPasswordAccount = async (email: string, password: string): Promise<void> => {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('NO_AUTHENTICATED_USER');
+    }
+    auth.languageCode = language === 'en' ? 'en' : 'ar';
+    const credential = EmailAuthProvider.credential(email.trim(), password);
+    await linkWithCredential(user, credential);
+    await user.reload().catch(() => {});
+    setCurrentUser(auth.currentUser);
   };
 
   const logout = async () => {
@@ -2786,25 +2869,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (currentUser) {
       try {
-        const idToken = await currentUser.getIdToken();
+        const idToken = await withTimeout(currentUser.getIdToken(), 5000, 'AUTH_TOKEN_TIMEOUT');
         headers.Authorization = `Bearer ${idToken}`;
       } catch {
-        // Proceed without token only if unauthenticated
+        throw new Error('تعذر التحقق من جلسة الدخول في الوقت المحدد. يرجى تحديث الصفحة أو إعادة تسجيل الدخول ثم المحاولة مجدداً.');
       }
     }
 
-    const apiRes = await fetch('/api/orders/create', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        ...orderPayload,
-        affiliateCode:
-          orderPayload.affiliateCode || appliedAffiliate?.referralCode || activeReferralCode || undefined,
-        userId: currentUser?.uid || null,
-        items: preparedItems,
-        customOrderId
-      })
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25_000);
+    let apiRes: Response;
+    try {
+      apiRes = await fetch('/api/orders/create', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...orderPayload,
+          affiliateCode:
+            orderPayload.affiliateCode || appliedAffiliate?.referralCode || activeReferralCode || undefined,
+          userId: currentUser?.uid || null,
+          items: preparedItems,
+          customOrderId
+        })
+      });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') {
+        throw new Error('استغرقت معالجة الطلب وقتاً أطول من المعتاد. يرجى التحقق من اتصال الإنترنت ثم المحاولة مجدداً (لن يتم تكرار طلبك).');
+      }
+      throw new Error('تعذر الاتصال بخادم المتجر لإتمام الطلب. يرجى التحقق من الإنترنت والمحاولة مرة أخرى.');
+    } finally {
+      clearTimeout(timeoutId);
+    }
 
     const data = await apiRes.json().catch(() => ({}));
     if (!apiRes.ok || !data.success || !data.order) {
@@ -4310,6 +4406,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sendPasswordReset,
       sendEmailVerificationLink,
       reloadCurrentUser,
+      changePassword,
+      changeAccountEmail,
+      linkEmailPasswordAccount,
       logout,
       updateUserProfile,
       allUsers,
