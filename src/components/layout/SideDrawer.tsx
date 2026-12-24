@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   X,
   Home,
-  ShoppingBag,
   Gift,
   LayoutGrid,
   Sparkles,
@@ -228,19 +227,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           >
             <span className="flex items-center gap-2.5">
               <Home className="w-4 h-4 shrink-0" />
-              <span>{isEn ? 'Home' : 'الرئيسية'}</span>
-            </span>
-            <ChevronForward className="w-3.5 h-3.5 opacity-60" />
-          </button>
-
-          {/* 2. All Products */}
-          <button
-            type="button"
-            onClick={() => handleNav('products')}
-            className={navButtonClass(currentTab === 'products')}
-          >
-            <span className="flex items-center gap-2.5">
-              <ShoppingBag className="w-4 h-4 shrink-0" />
               <span>{isEn ? 'All Products' : 'جميع المنتجات'}</span>
             </span>
             <ChevronForward className="w-3.5 h-3.5 opacity-60" />
@@ -296,7 +282,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => handleNav('products')}
+                    onClick={() => handleNav('home')}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-lg text-[11px] font-semibold text-[#AD647D] text-start hover:bg-white cursor-pointer"
                   >
                     {isEn ? 'View All Products' : 'عرض كافة المنتجات'}

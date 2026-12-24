@@ -235,7 +235,7 @@ async function waitForStoreReady(page: Page) {
 }
 
 async function signInViaAccountView(page: Page, email: string, password: string, expectsOwnerRedirect = false) {
-  await page.getByTestId('header-account-button').click();
+  await page.getByTestId('bottom-nav-account').click();
   await expect(page.getByPlaceholder('name@example.com')).toBeVisible();
   await page.getByPlaceholder('name@example.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(password);
@@ -250,7 +250,7 @@ async function signInViaAccountView(page: Page, email: string, password: string,
 }
 
 async function signOutFromAccount(page: Page) {
-  await page.getByTestId('header-account-button').click();
+  await page.getByTestId('bottom-nav-account').click();
   const signOutBtn = page.getByRole('button', { name: /تسجيل الخروج/ });
   await expect(signOutBtn).toBeVisible({ timeout: 10_000 });
   await signOutBtn.click();
@@ -281,12 +281,12 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await expect(page.getByText('باقة الجوري الوردي الملكي').first()).toBeVisible();
 
     // Language switch AR -> EN -> AR
-    await page.getByTestId('header-language-button').click();
-    await page.getByTestId('lang-option-en').click();
-    await expect(page.getByTestId('header-language-code')).toHaveText('EN');
-    await page.getByTestId('header-language-button').click();
-    await page.getByTestId('lang-option-ar').click();
-    await expect(page.getByTestId('header-language-code')).toHaveText('AR');
+    await page.getByTestId('header-menu-button').click();
+    await page.getByTestId('drawer-language-button').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await page.getByTestId('drawer-language-button').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar');
+    await page.getByRole('button', { name: 'إغلاق القائمة' }).click();
 
     // No horizontal overflow & no secret leaks in DOM
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
@@ -543,8 +543,9 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await page.goto('/');
     await waitForStoreReady(page);
 
-    // Home banner visible
-    await expect(page.getByText('أجمل باقات الورد المكية').first()).toBeVisible();
+    // The simple shop starts immediately with products instead of a promotional banner.
+    await expect(page.getByTestId('simple-storefront')).toBeVisible();
+    await expect(page.getByText('أجمل باقات الورد المكية')).toHaveCount(0);
 
     // Home must display both featured and non-featured active products.
     await expect(page.getByRole('heading', { name: 'جميع المنتجات', exact: true })).toBeVisible();
@@ -552,6 +553,14 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await expect(bouquetCard).toBeVisible();
     await expect(page.getByTestId('home-product-prod_e2e_single')).toBeVisible();
     await expect(page.locator('#packages-section')).toBeVisible();
+    const getSectionOrder = () => page.getByTestId('simple-storefront').locator(':scope > section').evaluateAll(nodes => nodes.map(node => node.id));
+    expect(await getSectionOrder()).toEqual(['products-section', 'packages-section']);
+    await page.getByTestId('bottom-nav-packages').click();
+    await expect(page.getByRole('heading', { level: 1, name: 'جميع البكجات' })).toBeVisible();
+    expect(await getSectionOrder()).toEqual(['packages-section', 'products-section']);
+    await expect(page.getByTestId('home-package-pkg_e2e_1')).toBeVisible();
+    await page.getByTestId('bottom-nav-home').click();
+    expect(await getSectionOrder()).toEqual(['products-section', 'packages-section']);
     await expect(page.getByText('منتجات مميزة مختارة من إدارة البوتيك', { exact: false })).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId('home-all-products')).toBeVisible();
@@ -560,7 +569,9 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
 
     // Wishlist & Compare on the same product card, independent of catalog order.
     await bouquetCard.locator('button[aria-label="المفضلة"]').click();
-    await bouquetCard.locator('button[aria-label="مقارنة المنتج"]').click();
+    await expect(bouquetCard.locator('button[aria-label="مقارنة المنتج"]')).toHaveCount(0);
+    await bouquetCard.getByRole('button', { name: /عرض وتخصيص/ }).click();
+    await page.getByRole('button', { name: 'مقارنة الباقة', exact: true }).click();
     await page.getByTestId('bottom-nav-wishlist').click();
     await expect(page.getByText('باقة الجوري الوردي الملكي').first()).toBeVisible();
 

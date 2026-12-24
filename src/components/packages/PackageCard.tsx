@@ -9,9 +9,10 @@ import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 interface PackageCardProps {
   pkg: GiftPackage;
   onOpenDetails: (pkg: GiftPackage) => void;
+  compact?: boolean;
 }
 
-export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) => {
+export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails, compact = false }) => {
   const { addPackageToCart, visibleProducts, occasions, language } = useStore();
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
 
@@ -95,6 +96,39 @@ export const PackageCard: React.FC<PackageCardProps> = ({ pkg, onOpenDetails }) 
     const defaultSize = pkg.sizes && pkg.sizes.length > 0 ? pkg.sizes[0] : undefined;
     addPackageToCart(pkg, 1, undefined, defaultSize, []);
   };
+
+  if (compact) {
+    const isEn = language === 'en';
+    const currencyLabel = isEn ? 'SAR' : 'ر.س';
+    return (
+      <article data-testid="compact-package-card" className="bg-white border border-[#F8DDE6] rounded-2xl overflow-hidden flex flex-col h-full">
+        <div className="relative aspect-4/5 bg-[#FFF5F7]">
+          <button type="button" onClick={() => onOpenDetails(pkg)} aria-label={displayName} className="block w-full h-full cursor-pointer">
+            {pkg.image ? <img src={pkg.image} alt={displayName} loading="lazy" className="w-full h-full object-cover" /> : (
+              <span className="flex w-full h-full items-center justify-center text-sm text-[#AD647D]">{isEn ? 'Image coming soon' : 'الصورة قريباً'}</span>
+            )}
+          </button>
+          {hasDiscount && (
+            <span className="absolute top-2 start-2 bg-[#A63A50] text-white text-[10px] font-bold px-2 py-1 rounded-md">
+              {isEn ? `-${discountPercent}%` : `خصم ${discountPercent}%`}
+            </span>
+          )}
+        </div>
+        <div className="p-2.5 sm:p-4 flex flex-col gap-2 flex-1">
+          <h3 className="font-bold text-sm sm:text-base text-[#2D141E] leading-snug">
+            <button type="button" onClick={() => onOpenDetails(pkg)} className="text-start cursor-pointer">{displayName}</button>
+          </h3>
+          <div className="flex flex-wrap items-baseline gap-1 tabular-nums">
+            <span className="font-bold text-base sm:text-lg text-[#AD647D]">{displayPrice} {currencyLabel}</span>
+            {hasDiscount && displayOrigPrice !== null && <span className="line-through text-xs text-gray-500">{displayOrigPrice} {currencyLabel}</span>}
+          </div>
+          <button type="button" onClick={() => onOpenDetails(pkg)} aria-label={`${isEn ? 'View package' : 'عرض البكج'} ${displayName}`} className="mt-auto w-full min-h-10 rounded-lg px-2 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs sm:text-sm font-bold cursor-pointer">
+            {stockAnalysis.isAvailable ? (isEn ? 'View package' : 'عرض البكج') : (isEn ? 'Unavailable' : 'غير متوفر')}
+          </button>
+        </div>
+      </article>
+    );
+  }
 
   return (
     <div

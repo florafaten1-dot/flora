@@ -101,8 +101,9 @@ test.describe('Bilingual AR/EN Storefront E2E', () => {
       (window as any).__noReloadMarker = 'alive-before-switch';
     });
 
-    await page.getByTestId('header-language-button').click();
-    await page.getByTestId('lang-option-en').click();
+    await page.getByTestId('header-menu-button').click();
+    await page.getByTestId('drawer-language-button').click();
+    await page.getByRole('button', { name: 'Close menu' }).click();
 
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');

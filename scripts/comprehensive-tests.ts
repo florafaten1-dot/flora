@@ -407,17 +407,18 @@ assert(customFlowerFiltered.length === 1 && customFlowerFiltered[0].id === 'p2',
 
 // Homepage section order & BottomNavSection placement verification
 const homeViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/home/HomeView.tsx'), 'utf-8');
-const idxHero = homeViewSrc.indexOf('<HeroBannerSlider');
 const idxProducts = homeViewSrc.indexOf('id="products-section"');
 const idxPackages = homeViewSrc.indexOf('id="packages-section"');
 assert(
-  idxHero !== -1 && idxProducts > idxHero && idxPackages > idxProducts &&
+  idxProducts !== -1 && idxPackages !== -1 &&
+  homeViewSrc.includes('packagesFirst ? [packagesSection, productsSection] : [productsSection, packagesSection]') &&
+  !homeViewSrc.includes('<HeroBannerSlider') &&
   homeViewSrc.includes('visibleProducts.map((product)') &&
-  homeViewSrc.includes('visiblePackages.length > 0 &&') &&
+  homeViewSrc.includes('packagesFirst || visiblePackages.length > 0') &&
   homeViewSrc.includes('visiblePackages.map((pkg)') &&
   !homeViewSrc.includes('getBestSellerProducts') && !homeViewSrc.includes('.slice(') &&
   !homeViewSrc.includes('<OccasionsSection'),
-  '10.16 Home shows all visible products directly after the banner, only available packages, and no duplicate promotional sections'
+  '10.16 Home shows every visible item and switches section order without featured filtering or duplicate promotional sections'
 );
 
 const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf-8');
@@ -426,8 +427,8 @@ const idxBottomNav = appSrc.indexOf('<BottomNavSection');
 const idxFooter = appSrc.indexOf('<Footer');
 assert(
   idxMainEnd !== -1 && idxBottomNav > idxMainEnd && idxFooter > idxBottomNav &&
-  appSrc.includes("currentTab !== 'admin' && currentTab !== 'home' && (\n        <BottomNavSection"),
-  '10.17 App keeps the directory before the footer on other pages but removes the duplicate directory from the homepage'
+  appSrc.includes("currentTab !== 'admin' && currentTab !== 'home' && currentTab !== 'packages' && (\n        <BottomNavSection"),
+  '10.17 App keeps the directory before the footer on other pages but omits it in both simple storefront views'
 );
 
 // --- 11. Customer Service AI Support, Business-Day ETA & Email Notification Integrity ---
@@ -857,7 +858,7 @@ assert(
 
 assert(
   fixedBottomNavTsxContent.includes('bottom-nav-home') &&
-  fixedBottomNavTsxContent.includes('bottom-nav-categories') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-packages') &&
   fixedBottomNavTsxContent.includes('bottom-nav-wishlist') &&
   fixedBottomNavTsxContent.includes('bottom-nav-account') &&
   !fixedBottomNavTsxContent.includes('bottom-nav-search') &&
@@ -865,12 +866,11 @@ assert(
   !fixedBottomNavTsxContent.includes('bottom-nav-language') &&
   fixedBottomNavTsxContent.includes('grid-cols-4') &&
   fixedBottomNavTsxContent.includes('env(safe-area-inset-bottom)'),
-  '15.4 FixedBottomNav strictly renders ONLY 4 items (Home, Categories, Wishlist, Account) with Safe Area inset padding'
+  '15.4 FixedBottomNav strictly renders ONLY 4 items (Products, Packages, Wishlist, Account) with Safe Area inset padding'
 );
 
 assert(
   sideDrawerTsxContent.includes("'home'") &&
-  sideDrawerTsxContent.includes("'products'") &&
   sideDrawerTsxContent.includes("'packages'") &&
   sideDrawerTsxContent.includes('visibleCategories') &&
   sideDrawerTsxContent.includes('activeOccasions') &&
@@ -2904,8 +2904,8 @@ assert(
   latestAppTsxContent.includes('testId="admin-flora-loading-screen"') &&
   catalogViewContent.includes('<FloraLoadingScreen') &&
   catalogViewContent.includes('testId="catalog-loading-screen"') &&
-  homeViewContent.includes('visiblePackages.length > 0 &&'),
-  '26.5 StoreContext, App and ProductsCatalogView wire loading/recovery; HomeView does not show an empty package section'
+  homeViewContent.includes('packagesFirst || visiblePackages.length > 0'),
+  '26.5 StoreContext, App and ProductsCatalogView wire loading/recovery; HomeView only shows empty packages when explicitly selected'
 );
 
 // --- SECTION 27: Flora Faten Email Center (Resend SDK, Templates, Security, Webhooks & Campaigns) ---

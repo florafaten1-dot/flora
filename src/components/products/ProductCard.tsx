@@ -9,9 +9,10 @@ import { ShareItemModal, ShareItemTarget } from '../common/ShareItemModal';
 interface ProductCardProps {
   product: Product;
   onOpenDetails: (product: Product) => void;
+  compact?: boolean;
 }
 
-export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails }) => {
+export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails, compact = false }) => {
   const { reviews, isInWishlist, toggleWishlist, isInCompare, addToCompare, removeFromCompare, language } = useStore();
   const isEn = language === 'en';
   const [shareTarget, setShareTarget] = useState<ShareItemTarget | null>(null);
@@ -41,6 +42,43 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onOpenDetails
   const displayDesc = isEn && product.descriptionEn ? product.descriptionEn : product.description;
   const displayCategoryName = isEn && product.categoryNameEn ? product.categoryNameEn : (product.categoryName || 'Flora Faten');
   const currencyLabel = isEn ? 'SAR' : 'ر.س';
+
+  if (compact) {
+    return (
+      <article data-testid="compact-product-card" className="bg-white border border-[#F8DDE6] rounded-2xl overflow-hidden flex flex-col h-full">
+        <div className="relative aspect-4/5 bg-[#FFF5F7]">
+          <button type="button" onClick={() => onOpenDetails(product)} aria-label={displayName} className="block w-full h-full cursor-pointer">
+            {product.image ? (
+              <img src={product.image} alt={displayName} loading="lazy" className="w-full h-full object-cover" />
+            ) : (
+              <span className="flex w-full h-full items-center justify-center text-sm text-[#AD647D]">{isEn ? 'Image coming soon' : 'الصورة قريباً'}</span>
+            )}
+          </button>
+          {hasDiscount && (
+            <span className="absolute top-2 start-2 bg-[#A63A50] text-white text-[10px] font-bold px-2 py-1 rounded-md">
+              {isEn ? `-${discountPercent}%` : `خصم ${discountPercent}%`}
+            </span>
+          )}
+          <button type="button" onClick={() => toggleWishlist(product.id)} aria-label={isEn ? 'Wishlist' : 'المفضلة'} aria-pressed={inWishlist} className="absolute top-2 end-2 bg-white/95 rounded-full w-9 h-9 shadow-sm flex items-center justify-center text-[#AD647D] cursor-pointer">
+            <Heart className={`w-4 h-4 ${inWishlist ? 'fill-current' : ''}`} />
+          </button>
+        </div>
+        <div className="p-2.5 sm:p-4 flex flex-col gap-2 flex-1">
+          <h3 className="font-bold text-sm sm:text-base text-[#2D141E] leading-snug">
+            <button type="button" onClick={() => onOpenDetails(product)} className="text-start cursor-pointer">{displayName}</button>
+          </h3>
+          <div className="flex flex-wrap items-baseline gap-1 tabular-nums">
+            <span className="font-bold text-base sm:text-lg text-[#AD647D]">{currentPrice} {currencyLabel}</span>
+            {hasDiscount && originalPrice !== null && <span className="line-through text-xs text-gray-500">{originalPrice} {currencyLabel}</span>}
+          </div>
+          {displayCount > 0 && <span className="flex items-center gap-1 text-xs text-[#5D2B3D]"><Star className="w-3 h-3 fill-[#C9A46A] text-[#C9A46A]" />{displayRating.toFixed(1)} ({displayCount})</span>}
+          <button type="button" onClick={() => onOpenDetails(product)} aria-label={`${isEn ? 'View & customize' : 'عرض وتخصيص'} ${displayName}`} className="mt-auto w-full rounded-lg min-h-10 px-2 bg-[#AD647D] hover:bg-[#8C465F] text-white text-xs sm:text-sm font-bold cursor-pointer">
+            {product.stock <= 0 ? (isEn ? 'Unavailable' : 'غير متوفر') : (isEn ? 'View product' : 'عرض المنتج')}
+          </button>
+        </div>
+      </article>
+    );
+  }
 
   return (
     <div 

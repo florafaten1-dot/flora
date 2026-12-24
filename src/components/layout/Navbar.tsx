@@ -32,6 +32,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langDropdownRef = useRef<HTMLDivElement>(null);
   const isEn = language === 'en';
+  const simpleStorefront = currentTab === 'home' || currentTab === 'packages';
 
   useEffect(() => {
     if (!langMenuOpen) return;
@@ -64,7 +65,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#F8DDE6] shadow-xs w-full max-w-full"
       >
         {/* Top Promotional Announcement Bar */}
-        <AnnouncementBar onNavigate={setCurrentTab} onSelectProduct={onSelectProduct} />
+        {!simpleStorefront && <AnnouncementBar onNavigate={setCurrentTab} onSelectProduct={onSelectProduct} />}
 
         {/* Main Header Row: Menu | Brand Logo | Language Dropdown + Account + Cart */}
         <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 w-full">
@@ -97,8 +98,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* 3. Language Dropdown + Account Icon + Cart */}
             <div className="flex items-center gap-1 sm:gap-2 shrink-0 whitespace-nowrap">
-              {/* Language Switcher Dropdown */}
-              <div ref={langDropdownRef} className="relative">
+              {/* Storefront secondary controls stay in the drawer and bottom navigation. */}
+              {!simpleStorefront && <div ref={langDropdownRef} className="relative">
                 <button
                   type="button"
                   data-testid="header-language-button"
@@ -155,10 +156,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Account Icon Button */}
-              <button
+              {!simpleStorefront && <button
                 type="button"
                 data-testid="header-account-button"
                 onClick={() => setCurrentTab('account')}
@@ -177,7 +178,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     aria-hidden="true"
                   />
                 )}
-              </button>
+              </button>}
 
               {/* Shopping Cart Button */}
               <button

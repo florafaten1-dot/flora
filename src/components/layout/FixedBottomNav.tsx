@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, LayoutGrid, Heart, User as UserIcon } from 'lucide-react';
+import { Home, Gift, Heart, User as UserIcon } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 
 interface FixedBottomNavProps {
@@ -19,7 +19,7 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
   if (hidden) return null;
 
   const isHomeActive = currentTab === 'home';
-  const isCategoriesActive = currentTab === 'categories' || currentTab.startsWith('cat_');
+  const isPackagesActive = currentTab === 'packages';
   const isWishlistActive = currentTab === 'wishlist';
   const isAccountActive = currentTab === 'account';
 
@@ -48,24 +48,24 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
         >
           <Home className="w-[18px] h-[18px] shrink-0" />
           <span className="text-[11px] font-bold leading-tight whitespace-nowrap truncate max-w-full">
-            {isEn ? 'Home' : 'الرئيسية'}
+            {isEn ? 'Products' : 'المنتجات'}
           </span>
           {isHomeActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
         </button>
 
-        {/* 2. الأقسام (Categories) */}
+        {/* 2. البكجات (Packages) */}
         <button
           type="button"
-          data-testid="bottom-nav-categories"
-          onClick={() => onNavigate('categories')}
-          className={itemClass(isCategoriesActive)}
-          aria-current={isCategoriesActive ? 'page' : undefined}
+          data-testid="bottom-nav-packages"
+          onClick={() => onNavigate('packages')}
+          className={itemClass(isPackagesActive)}
+          aria-current={isPackagesActive ? 'page' : undefined}
         >
-          <LayoutGrid className="w-[18px] h-[18px] shrink-0" />
+          <Gift className="w-[18px] h-[18px] shrink-0" />
           <span className="text-[11px] font-bold leading-tight whitespace-nowrap truncate max-w-full">
-            {isEn ? 'Categories' : 'الأقسام'}
+            {isEn ? 'Packages' : 'البكجات'}
           </span>
-          {isCategoriesActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
+          {isPackagesActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
         </button>
 
         {/* 3. المفضلة (Wishlist) */}

@@ -181,6 +181,7 @@ const MainAppContent: React.FC = () => {
         window.history.pushState({ tab }, '', buildUrlPreservingReferral('/'));
       }
     } catch {}
+    if (tab === 'home' || tab === 'packages') setSearchQuery('');
     setCurrentTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -635,13 +636,12 @@ const MainAppContent: React.FC = () => {
       );
     }
 
-    if (currentTab === 'home') {
+    if (currentTab === 'home' || currentTab === 'packages') {
       return (
         <HomeView
-          onNavigate={handleNavigate}
+          packagesFirst={currentTab === 'packages'}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
-          onSelectProduct={handleSelectProduct}
         />
       );
     }
@@ -663,18 +663,6 @@ const MainAppContent: React.FC = () => {
         <ProductsCatalogView
           initialViewMode="all"
           showCategoriesShowcase={true}
-          externalSearchQuery={searchQuery}
-          onExternalSearchChange={setSearchQuery}
-          onOpenProductDetails={handleOpenProduct}
-          onOpenPackageDetails={handleOpenPackage}
-        />
-      );
-    }
-
-    if (currentTab === 'packages') {
-      return (
-        <ProductsCatalogView
-          initialViewMode="packages"
           externalSearchQuery={searchQuery}
           onExternalSearchChange={setSearchQuery}
           onOpenProductDetails={handleOpenProduct}
@@ -898,10 +886,8 @@ const MainAppContent: React.FC = () => {
 
     return (
       <HomeView
-        onNavigate={handleNavigate}
         onOpenProductDetails={handleOpenProduct}
         onOpenPackageDetails={handleOpenPackage}
-        onSelectProduct={handleSelectProduct}
       />
     );
   };
@@ -981,7 +967,7 @@ const MainAppContent: React.FC = () => {
       </main>
 
       {/* Bottom Navigation Links Section (Directly before Footer) */}
-      {!loadingData && currentTab !== 'admin' && currentTab !== 'home' && (
+      {!loadingData && currentTab !== 'admin' && currentTab !== 'home' && currentTab !== 'packages' && (
         <BottomNavSection
           onNavigate={handleNavigate}
           onSelectProduct={handleSelectProduct}
@@ -1011,7 +997,7 @@ const MainAppContent: React.FC = () => {
         }}
         onContinueShopping={() => {
           setIsCartOpen(false);
-          setCurrentTab('products');
+          handleNavigate('home');
         }}
       />
 
@@ -1030,7 +1016,7 @@ const MainAppContent: React.FC = () => {
         onOpenCart={() => setIsCartOpen(true)}
       />
 
-      {/* Fixed Bottom Navigation Bar (Strictly 4 items: Home, Categories, Wishlist, Account) */}
+      {/* Fixed Bottom Navigation Bar (Products, Packages, Wishlist, Account) */}
       <FixedBottomNav
         currentTab={currentTab}
         onNavigate={handleNavigate}
@@ -1038,7 +1024,7 @@ const MainAppContent: React.FC = () => {
       />
 
       {/* Floating Compare Button positioned cleanly above Fixed Bottom Nav on mobile/tablet */}
-      {compareList.length > 0 && (
+      {compareList.length > 0 && (selectedProduct || (currentTab !== 'home' && currentTab !== 'packages')) && (
         <button
           type="button"
           onClick={() => setIsCompareOpen(true)}
