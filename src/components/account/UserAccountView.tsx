@@ -23,6 +23,16 @@ import { useStore } from '../../context/StoreContext';
 import { AffiliatePortalView } from '../affiliate/AffiliatePortalView';
 import { formatCurrencyLabel } from '../../lib/i18nHelpers';
 import { getOrderStatusLabel } from '../../lib/deliveryEstimate';
+import {
+  checkAuthAttemptCooldown,
+  evaluatePasswordStrength,
+  mapFirebaseAuthError,
+  normalizeOptionalSaudiPhone,
+  recordAuthAttempt,
+  validateLoginInput,
+  validateRegistrationInput,
+  validateResetEmailInput
+} from '../../lib/authHelpers';
 
 interface UserAccountViewProps {
   onNavigate: (tab: string) => void;
@@ -42,6 +52,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
     registerWithEmail,
     sendPasswordReset,
     sendEmailVerificationLink,
+    reloadCurrentUser,
     logout,
     orders,
     updateUserProfile,
@@ -57,6 +68,8 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
   const [loginPassword, setLoginPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
 
   const [regFullName, setRegFullName] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -68,6 +81,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
   const [forgotEmail, setForgotEmail] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
@@ -78,50 +92,27 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
 
   const [activeSubTab, setActiveSubTab] = useState<'orders' | 'affiliate' | 'profile'>('orders');
 
-  const mapAuthError = (err: any): string => {
-    const code = err.code || err.message || '';
-    if (code.includes('invalid-email'))
-      return isEn ? 'Please enter a valid email address.' : 'صيغة البريد الإلكتروني المدخل غير صحيحة.';
-    if (code.includes('user-not-found'))
-      return isEn ? 'No account found with this email address.' : 'لا يوجد حساب مسجل بهذا البريد الإلكتروني.';
-    if (code.includes('wrong-password') || code.includes('invalid-credential')) {
-      return isEn
-        ? 'Invalid credentials. Please check your email and password.'
-        : 'بيانات تسجيل الدخول غير صحيحة، يرجى التأكد من البريد وكلمة المرور.';
-    }
-    if (code.includes('email-already-in-use'))
-      return isEn ? 'This email is already registered.' : 'البريد الإلكتروني مسجل بالفعل بحساب آخر.';
-    if (code.includes('weak-password'))
-      return isEn
-        ? 'Password is too weak. Use at least 6 characters.'
-        : 'كلمة المرور ضعيفة، يجب أن تتكون من 6 خانات على الأقل.';
-    if (code.includes('popup-closed-by-user'))
-      return isEn
-        ? 'Google sign-in was cancelled before completion.'
-        : 'تم إلغاء تسجيل الدخول عبر Google قبل إكماله.';
-    if (code.includes('popup-blocked'))
-      return isEn
-        ? 'Popup was blocked by your browser. Please allow popups or sign in with email.'
-        : 'تم حظر النافذة المنبثقة من قبل المتصفح، يرجى السماح بها أو الدخول بالبريد.';
-    if (code.includes('unauthorized-domain')) {
-      return isEn
-        ? 'This domain is not authorized in Firebase Authentication settings.'
-        : 'النطاق الحالي غير مضاف في قائمة النطاقات المعتمدة داخل Firebase Authentication (Authorized Domains).';
-    }
-    if (code.includes('network-request-failed'))
-      return isEn
-        ? 'Network error. Please check your internet connection.'
-        : 'تعذر الاتصال بالشبكة، يرجى التحقق من اتصالك بالإنترنت.';
-    return err.message || (isEn ? 'Authentication error. Please try again.' : 'حدث خطأ أثناء المصادقة، يرجى المحاولة لاحقاً.');
-  };
+  const mapAuthError = (err: unknown): string => mapFirebaseAuthError(err, language);
+  const passwordStrength = evaluatePasswordStrength(regPassword);
 
   const handleGoogleLogin = async () => {
+    const cooldown = checkAuthAttemptCooldown('google_login', { maxAttempts: 6, windowMs: 60_000 });
+    if (!cooldown.allowed) {
+      setAuthError(
+        isEn
+          ? `Too many attempts. Please wait ${cooldown.waitSeconds} seconds.`
+          : `محاولات متكررة، يرجى الانتظار ${cooldown.waitSeconds} ثانية ثم المحاولة مجددًا.`
+      );
+      return;
+    }
+    recordAuthAttempt('google_login');
     setLoading(true);
     setAuthError(null);
+    setAuthSuccess(null);
     try {
       await loginWithGoogle();
       setAuthSuccess(isEn ? 'Signed in successfully with Google!' : 'تم تسجيل الدخول بنجاح عبر حساب Google!');
-    } catch (e: any) {
+    } catch (e: unknown) {
       setAuthError(mapAuthError(e));
     } finally {
       setLoading(false);
@@ -130,18 +121,31 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
 
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginEmail.trim() || !loginPassword.trim()) {
-      setAuthError(isEn ? 'Please enter your email and password.' : 'يرجى إدخال البريد الإلكتروني وكلمة المرور');
+    const validation = validateLoginInput({ email: loginEmail, password: loginPassword }, language);
+    if (!validation.valid) {
+      setAuthError(validation.error || null);
       return;
     }
+    const cooldown = checkAuthAttemptCooldown('email_login', { maxAttempts: 6, windowMs: 60_000 });
+    if (!cooldown.allowed) {
+      setAuthError(
+        isEn
+          ? `Too many login attempts. Please wait ${cooldown.waitSeconds} seconds.`
+          : `تم إيقاف المحاولات مؤقتًا بسبب كثرة المحاولات، يرجى الانتظار ${cooldown.waitSeconds} ثانية.`
+      );
+      return;
+    }
+    recordAuthAttempt('email_login');
     setLoading(true);
     setAuthError(null);
+    setAuthSuccess(null);
     try {
       await loginWithEmail(loginEmail, loginPassword, rememberMe);
+      setLoginPassword('');
       setAuthSuccess(
         isEn ? 'Signed in successfully! Welcome to Flora Faten.' : 'تم تسجيل الدخول بنجاح! مرحباً بك في Flora Faten'
       );
-    } catch (e: any) {
+    } catch (e: unknown) {
       setAuthError(mapAuthError(e));
     } finally {
       setLoading(false);
@@ -150,39 +154,52 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regFullName.trim() || !regEmail.trim() || !regPassword.trim()) {
-      setAuthError(isEn ? 'Please fill in all required fields.' : 'يرجى ملء جميع الحقول المطلوبة');
+    const validation = validateRegistrationInput(
+      {
+        fullName: regFullName,
+        email: regEmail,
+        phone: regPhone,
+        password: regPassword,
+        confirmPassword: regConfirmPassword,
+        agreeTerms
+      },
+      language
+    );
+    if (!validation.valid) {
+      setAuthError(validation.error || null);
       return;
     }
-    if (regPassword !== regConfirmPassword) {
-      setAuthError(isEn ? 'Passwords do not match.' : 'كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة الكتابة');
-      return;
-    }
-    if (regPassword.length < 6) {
+    const cooldown = checkAuthAttemptCooldown('email_register', { maxAttempts: 4, windowMs: 60_000 });
+    if (!cooldown.allowed) {
       setAuthError(
         isEn
-          ? 'Password must be at least 6 characters long.'
-          : 'يجب أن تحتوي كلمة المرور على 6 أحرف أو أرقام على الأقل'
+          ? `Too many registration attempts. Please wait ${cooldown.waitSeconds} seconds.`
+          : `تم إيقاف المحاولات مؤقتًا، يرجى الانتظار ${cooldown.waitSeconds} ثانية ثم المحاولة مجددًا.`
       );
       return;
     }
-    if (!agreeTerms) {
-      setAuthError(
-        isEn
-          ? 'Please agree to the Terms and Privacy Policy.'
-          : 'يرجى الموافقة على الشروط وسياسة الخصوصية للمتابعة'
-      );
-      return;
-    }
-
+    recordAuthAttempt('email_register');
     setLoading(true);
     setAuthError(null);
+    setAuthSuccess(null);
     try {
-      await registerWithEmail(regEmail, regPassword, regFullName, regPhone);
-      setAuthSuccess(
-        isEn ? 'Account created successfully! Welcome to Flora Faten.' : 'تم إنشاء حسابك بنجاح! مرحباً بك كعضو في Flora Faten'
-      );
-    } catch (e: any) {
+      const result = await registerWithEmail(regEmail, regPassword, regFullName, regPhone);
+      setRegPassword('');
+      setRegConfirmPassword('');
+      if (result.verificationSent) {
+        setAuthSuccess(
+          isEn
+            ? 'Account created! We sent a verification link to your email.'
+            : 'تم إنشاء حسابك بنجاح! أرسلنا رابط تأكيد البريد الإلكتروني إلى بريدك.'
+        );
+      } else {
+        setAuthSuccess(
+          isEn
+            ? 'Account created successfully! Click "Verify Email" below to resend the confirmation link.'
+            : 'تم إنشاء حسابك بنجاح! يمكنك الضغط على «تأكيد البريد» لإرسال رابط التحقق.'
+        );
+      }
+    } catch (e: unknown) {
       setAuthError(mapAuthError(e));
     } finally {
       setLoading(false);
@@ -191,33 +208,111 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!forgotEmail.trim()) {
-      setAuthError(isEn ? 'Please enter your email address.' : 'يرجى كتابة البريد الإلكتروني لاستعادة كلمة المرور');
+    const validation = validateResetEmailInput(forgotEmail, language);
+    if (!validation.valid) {
+      setAuthError(validation.error || null);
       return;
     }
+    const cooldown = checkAuthAttemptCooldown('password_reset', { maxAttempts: 3, windowMs: 60_000 });
+    if (!cooldown.allowed) {
+      setAuthError(
+        isEn
+          ? `Please wait ${cooldown.waitSeconds} seconds before requesting another reset link.`
+          : `يرجى الانتظار ${cooldown.waitSeconds} ثانية قبل طلب رابط استعادة آخر.`
+      );
+      return;
+    }
+    recordAuthAttempt('password_reset');
     setLoading(true);
     setAuthError(null);
+    setAuthSuccess(null);
     try {
       await sendPasswordReset(forgotEmail);
       setAuthSuccess(
         isEn
-          ? 'A password reset link has been sent to your email.'
-          : 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني بنجاح!'
+          ? 'If this email is registered, a password reset link has been sent to your inbox.'
+          : 'إذا كان هذا البريد الإلكتروني مسجلًا لدينا، فقد أرسلنا إليه رابط إعادة تعيين كلمة المرور.'
       );
-      setTimeout(() => setAuthMode('login'), 4000);
-    } catch (e: any) {
+      setTimeout(() => setAuthMode('login'), 5000);
+    } catch (e: unknown) {
       setAuthError(mapAuthError(e));
     } finally {
       setLoading(false);
     }
   };
 
+  const handleSendVerification = async () => {
+    const cooldown = checkAuthAttemptCooldown('email_verify', { maxAttempts: 1, windowMs: 60_000 });
+    if (!cooldown.allowed) {
+      setAuthError(
+        isEn
+          ? `Please wait ${cooldown.waitSeconds} seconds before resending.`
+          : `يرجى الانتظار ${cooldown.waitSeconds} ثانية قبل إعادة إرسال رابط التأكيد.`
+      );
+      return;
+    }
+    setVerificationBusy(true);
+    setAuthError(null);
+    setAuthSuccess(null);
+    try {
+      await sendEmailVerificationLink();
+      recordAuthAttempt('email_verify');
+      setAuthSuccess(
+        isEn
+          ? 'Verification link sent! Please check your inbox and spam folder.'
+          : 'تم إرسال رابط تأكيد البريد الإلكتروني! يرجى فحص البريد الوارد أو الرسائل غير المرغوب فيها.'
+      );
+    } catch (e: unknown) {
+      setAuthError(mapAuthError(e));
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setVerificationBusy(true);
+    setAuthError(null);
+    setAuthSuccess(null);
+    try {
+      const verified = await reloadCurrentUser();
+      if (verified) {
+        setAuthSuccess(isEn ? 'Your email is now verified!' : 'تم تأكيد بريدك الإلكتروني بنجاح!');
+      } else {
+        setAuthError(
+          isEn
+            ? 'Email is not verified yet. Click the link sent to your inbox and try again.'
+            : 'لم يتم تأكيد البريد الإلكتروني بعد، يرجى فتح الرابط المرسل لبريدك ثم المحاولة مجددًا.'
+        );
+      }
+    } catch (e: unknown) {
+      setAuthError(mapAuthError(e));
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
   const handleSaveProfile = async () => {
+    const trimmedName = editName.trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      setAuthError(isEn ? 'Full name must be at least 2 characters.' : 'يرجى إدخال اسم كامل لا يقل عن حرفين.');
+      return;
+    }
+    const phoneCheck = normalizeOptionalSaudiPhone(editPhone);
+    if (!phoneCheck.valid) {
+      setAuthError(
+        isEn
+          ? 'Please enter a valid mobile number (e.g., 05XXXXXXXX).'
+          : 'رقم الجوال غير صالح، يرجى إدخال رقم صحيح مثل 05XXXXXXXX.'
+      );
+      return;
+    }
     setSavingProfile(true);
+    setAuthError(null);
+    setAuthSuccess(null);
     try {
       await updateUserProfile({
-        displayName: editName.trim(),
-        phone: editPhone.trim(),
+        displayName: trimmedName,
+        phone: phoneCheck.value,
         marketingOptIn: editMarketingOptIn
       } as any);
       if (currentUser) {
@@ -239,8 +334,8 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
           ? 'Profile and email preferences saved successfully!'
           : 'تم حفظ تعديلات الملف الشخصي وتفضيلات البريد بنجاح!'
       );
-    } catch {
-      setAuthError(isEn ? 'Could not save profile changes.' : 'حدث خطأ أثناء حفظ الملف الشخصي');
+    } catch (e: unknown) {
+      setAuthError(mapAuthError(e));
     } finally {
       setSavingProfile(false);
     }
@@ -282,6 +377,20 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
       <div className="bg-white rounded-3xl border border-[#F8DDE6] p-6 sm:p-8 shadow-xs">
         {currentUser ? (
           <div className="space-y-6">
+            {authError && (
+              <div role="alert" className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-2xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {authSuccess && (
+              <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-2xl text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{authSuccess}</span>
+              </div>
+            )}
+
             {/* Top User Bar */}
             <div className={`flex flex-col sm:flex-row items-center justify-between pb-6 border-b border-[#F8DDE6] gap-4 text-center ${isEn ? 'sm:text-left' : 'sm:text-right'}`}>
               <div className="flex items-center gap-4">
@@ -323,13 +432,31 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                         <Check className="w-3 h-3" /> {isEn ? 'Verified' : 'موثق'}
                       </span>
                     ) : (
-                      <button
-                        onClick={sendEmailVerificationLink}
-                        className="text-[10px] text-[#AD647D] underline hover:text-[#8C465F] cursor-pointer"
-                        title={isEn ? 'Send verification link' : 'إرسال رابط التحقق'}
-                      >
-                        {isEn ? '(Verify Email)' : '(تأكيد البريد)'}
-                      </button>
+                      <span className="inline-flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={handleSendVerification}
+                          disabled={verificationBusy}
+                          className="text-[10px] text-[#AD647D] underline hover:text-[#8C465F] disabled:opacity-50 cursor-pointer"
+                          title={isEn ? 'Send verification link' : 'إرسال رابط التحقق'}
+                        >
+                          {verificationBusy
+                            ? isEn
+                              ? 'Sending...'
+                              : 'جاري الإرسال...'
+                            : isEn
+                            ? '(Verify Email)'
+                            : '(تأكيد البريد)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRefreshVerification}
+                          disabled={verificationBusy}
+                          className="text-[10px] text-gray-500 underline hover:text-[#AD647D] disabled:opacity-50 cursor-pointer"
+                        >
+                          {isEn ? 'Refresh status' : 'تحديث الحالة'}
+                        </button>
+                      </span>
                     )}
                   </div>
 
@@ -575,23 +702,24 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
             </div>
 
             {authError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-2xl text-xs flex items-center gap-2">
+              <div role="alert" className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-2xl text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{authError}</span>
               </div>
             )}
 
             {authSuccess && (
-              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-2xl text-xs flex items-center gap-2">
+              <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-2xl text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                 <span>{authSuccess}</span>
               </div>
             )}
 
             <button
+              type="button"
               onClick={handleGoogleLogin}
               disabled={loading}
-              className="w-full py-3 px-6 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold text-xs rounded-2xl shadow-xs transition flex items-center justify-center gap-3 cursor-pointer"
+              className="w-full py-3 px-6 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold text-xs rounded-2xl shadow-xs transition flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60"
             >
               <svg className="w-5 h-5" viewBox="0 0 24 24">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -606,7 +734,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                     : 'جاري الاتصال...'
                   : isEn
                   ? 'Continue with Google'
-                  : 'الدخول السريع عبر Google OAuth'}
+                  : 'الدخول السريع عبر Google'}
               </span>
             </button>
 
@@ -618,16 +746,22 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
             </div>
 
             {authMode === 'login' && (
-              <form onSubmit={handleEmailLogin} className="space-y-4 text-xs">
+              <form onSubmit={handleEmailLogin} noValidate className="space-y-4 text-xs">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">
                     {isEn ? 'Email Address' : 'البريد الإلكتروني'}
                   </label>
                   <input
                     type="email"
+                    name="email"
+                    autoComplete="email"
+                    dir="ltr"
                     required
                     value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
+                    onChange={(e) => {
+                      setLoginEmail(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
                     placeholder="name@example.com"
                     className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
@@ -640,15 +774,22 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}
+                      name="password"
+                      autoComplete="current-password"
+                      dir="ltr"
                       required
                       value={loginPassword}
-                      onChange={(e) => setLoginPassword(e.target.value)}
+                      onChange={(e) => {
+                        setLoginPassword(e.target.value);
+                        if (authError) setAuthError(null);
+                      }}
                       placeholder="••••••••"
                       className={`w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 ${isEn ? 'pl-3 pr-9' : 'pr-3 pl-9'} text-xs focus:outline-hidden focus:border-[#AD647D]`}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
+                      aria-label={isEn ? 'Toggle password visibility' : 'إظهار أو إخفاء كلمة المرور'}
                       className={`absolute ${isEn ? 'right-3' : 'left-3'} top-2.5 text-gray-400 hover:text-gray-600 cursor-pointer`}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -688,18 +829,23 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
             )}
 
             {authMode === 'register' && (
-              <form onSubmit={handleRegister} className="space-y-3.5 text-xs">
+              <form onSubmit={handleRegister} noValidate className="space-y-3.5 text-xs">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">
                     {isEn ? 'Full Name *' : 'الاسم الكامل *'}
                   </label>
                   <input
                     type="text"
+                    name="name"
+                    autoComplete="name"
                     required
                     value={regFullName}
-                    onChange={(e) => setRegFullName(e.target.value)}
+                    onChange={(e) => {
+                      setRegFullName(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
                     placeholder={isEn ? 'Your full name' : 'اسمك الكامل'}
-                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
                 </div>
 
@@ -709,11 +855,17 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   </label>
                   <input
                     type="email"
+                    name="email"
+                    autoComplete="email"
+                    dir="ltr"
                     required
                     value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
+                    onChange={(e) => {
+                      setRegEmail(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
                     placeholder="name@example.com"
-                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
                 </div>
 
@@ -723,56 +875,165 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   </label>
                   <input
                     type="tel"
+                    name="tel"
+                    autoComplete="tel"
+                    dir="ltr"
                     value={regPhone}
-                    onChange={(e) => setRegPhone(e.target.value)}
+                    onChange={(e) => {
+                      setRegPhone(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
                     placeholder="05XXXXXXXX"
-                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block font-bold text-gray-700 mb-1">
                       {isEn ? 'Password *' : 'كلمة المرور *'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder={isEn ? 'Min 6 chars' : '6 أحرف على الأقل'}
-                      className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showRegPassword ? 'text' : 'password'}
+                        name="new-password"
+                        autoComplete="new-password"
+                        dir="ltr"
+                        required
+                        value={regPassword}
+                        onChange={(e) => {
+                          setRegPassword(e.target.value);
+                          if (authError) setAuthError(null);
+                        }}
+                        placeholder={isEn ? 'Min 6 chars' : '6 أحرف على الأقل'}
+                        className={`w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 ${isEn ? 'pl-3 pr-9' : 'pr-3 pl-9'} text-xs focus:outline-hidden focus:border-[#AD647D]`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegPassword((v) => !v)}
+                        aria-label={isEn ? 'Toggle password visibility' : 'إظهار أو إخفاء كلمة المرور'}
+                        className={`absolute ${isEn ? 'right-2.5' : 'left-2.5'} top-2 text-gray-400 hover:text-gray-600 cursor-pointer`}
+                      >
+                        {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
                   </div>
 
                   <div>
                     <label className="block font-bold text-gray-700 mb-1">
                       {isEn ? 'Confirm *' : 'تأكيد كلمة المرور *'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      value={regConfirmPassword}
-                      onChange={(e) => setRegConfirmPassword(e.target.value)}
-                      placeholder={isEn ? 'Re-enter' : 'أعد كتابتها'}
-                      className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 px-3 text-xs focus:outline-hidden"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showRegConfirmPassword ? 'text' : 'password'}
+                        name="confirm-password"
+                        autoComplete="new-password"
+                        dir="ltr"
+                        required
+                        value={regConfirmPassword}
+                        onChange={(e) => {
+                          setRegConfirmPassword(e.target.value);
+                          if (authError) setAuthError(null);
+                        }}
+                        placeholder={isEn ? 'Re-enter' : 'أعد كتابتها'}
+                        className={`w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2 ${isEn ? 'pl-3 pr-9' : 'pr-3 pl-9'} text-xs focus:outline-hidden focus:border-[#AD647D]`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegConfirmPassword((v) => !v)}
+                        aria-label={isEn ? 'Toggle confirm password visibility' : 'إظهار أو إخفاء تأكيد كلمة المرور'}
+                        className={`absolute ${isEn ? 'right-2.5' : 'left-2.5'} top-2 text-gray-400 hover:text-gray-600 cursor-pointer`}
+                      >
+                        {showRegConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
                   </div>
                 </div>
+
+                {regPassword.length > 0 && (
+                  <div className="flex items-center justify-between text-[10px] px-1">
+                    <span
+                      className={
+                        passwordStrength.level === 'strong'
+                          ? 'text-emerald-600 font-bold'
+                          : passwordStrength.level === 'medium'
+                          ? 'text-amber-600 font-bold'
+                          : 'text-rose-600 font-bold'
+                      }
+                    >
+                      {isEn ? passwordStrength.labelEn : passwordStrength.labelAr}
+                    </span>
+                    <div className="flex gap-1">
+                      {[1, 2, 3].map((step) => (
+                        <span
+                          key={step}
+                          className={`h-1 w-6 rounded-full ${
+                            passwordStrength.score >= step
+                              ? passwordStrength.level === 'strong'
+                                ? 'bg-emerald-500'
+                                : passwordStrength.level === 'medium'
+                                ? 'bg-amber-400'
+                                : 'bg-rose-400'
+                              : 'bg-gray-200'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-start gap-2 pt-1 text-[11px] text-gray-600">
                   <input
                     type="checkbox"
                     id="regTerms"
                     checked={agreeTerms}
-                    onChange={(e) => setAgreeTerms(e.target.checked)}
+                    onChange={(e) => {
+                      setAgreeTerms(e.target.checked);
+                      if (authError) setAuthError(null);
+                    }}
                     className="mt-0.5 rounded text-[#AD647D]"
                   />
                   <label htmlFor="regTerms" className="cursor-pointer select-none leading-relaxed">
                     {isEn ? (
-                      <>I agree to the <span className="text-[#AD647D] underline">Terms & Conditions</span> and <span className="text-[#AD647D] underline">Privacy Policy</span> of Flora Faten.</>
+                      <>
+                        I agree to the{' '}
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('terms')}
+                          className="text-[#AD647D] underline hover:text-[#8C465F] cursor-pointer"
+                        >
+                          Terms &amp; Conditions
+                        </button>{' '}
+                        and{' '}
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('privacy')}
+                          className="text-[#AD647D] underline hover:text-[#8C465F] cursor-pointer"
+                        >
+                          Privacy Policy
+                        </button>{' '}
+                        of Flora Faten.
+                      </>
                     ) : (
-                      <>أوافق على <span className="text-[#AD647D] underline">الشروط والأحكام</span> و<span className="text-[#AD647D] underline">سياسة الخصوصية</span> لمتجر Flora Faten.</>
+                      <>
+                        أوافق على{' '}
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('terms')}
+                          className="text-[#AD647D] underline hover:text-[#8C465F] cursor-pointer"
+                        >
+                          الشروط والأحكام
+                        </button>{' '}
+                        و
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('privacy')}
+                          className="text-[#AD647D] underline hover:text-[#8C465F] cursor-pointer"
+                        >
+                          سياسة الخصوصية
+                        </button>{' '}
+                        لمتجر Flora Faten.
+                      </>
                     )}
                   </label>
                 </div>
@@ -780,7 +1041,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-3 bg-[#AD647D] hover:bg-[#8C465F] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-3 bg-[#AD647D] hover:bg-[#8C465F] text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <UserPlus className="w-4 h-4" />
                   <span>{loading ? (isEn ? 'Creating account...' : 'جاري إنشاء الحساب...') : isEn ? 'Create Account' : 'إنشاء حساب جديد'}</span>
@@ -789,7 +1050,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
             )}
 
             {authMode === 'forgot' && (
-              <form onSubmit={handleForgotPassword} className="space-y-4 text-xs">
+              <form onSubmit={handleForgotPassword} noValidate className="space-y-4 text-xs">
                 <div className="text-center space-y-1">
                   <KeyRound className="w-8 h-8 text-[#AD647D] mx-auto" />
                   <h4 className="font-bold text-sm text-[#2D141E]">
@@ -808,11 +1069,17 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
                   </label>
                   <input
                     type="email"
+                    name="email"
+                    autoComplete="email"
+                    dir="ltr"
                     required
                     value={forgotEmail}
-                    onChange={(e) => setForgotEmail(e.target.value)}
+                    onChange={(e) => {
+                      setForgotEmail(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
                     placeholder="name@example.com"
-                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 px-3 text-xs focus:outline-hidden"
+                    className="w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]"
                   />
                 </div>
 

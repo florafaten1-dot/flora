@@ -43,6 +43,7 @@ import {
   OperationType 
 } from '../lib/firebase';
 import type { FloraLoadingPhase } from '../components/common/FloraLoadingScreen';
+import { normalizeOptionalSaudiPhone, sanitizeProfileUpdatePayload } from '../lib/authHelpers';
 import i18n from '../i18n';
 import { buildLocalizedPathname, extractLanguageFromPath } from '../lib/i18nHelpers';
 import type { TranslationEntityType } from '../types';
@@ -212,9 +213,10 @@ interface StoreContextType {
   authLoading: boolean;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, pass: string, rememberMe?: boolean) => Promise<void>;
-  registerWithEmail: (email: string, pass: string, fullName: string, phone?: string) => Promise<void>;
+  registerWithEmail: (email: string, pass: string, fullName: string, phone?: string) => Promise<{ verificationSent: boolean }>;
   sendPasswordReset: (email: string) => Promise<void>;
   sendEmailVerificationLink: () => Promise<void>;
+  reloadCurrentUser: () => Promise<boolean>;
   logout: () => Promise<void>;
   updateUserProfile: (data: Partial<UserProfile>) => Promise<void>;
 
@@ -796,7 +798,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         profileSyncInFlightRef.current = null;
       }
     }
-  }, []);
+  }, [language]);
 
   // Bounded promise timeout helper to prevent indefinite UI hang
   const withTimeout = useCallback(<T,>(promise: Promise<T>, timeoutMs: number, code: string): Promise<T> => {
@@ -1808,6 +1810,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Google Login (Strictly customer for regular users; verified SuperAdmin/existing staff preserved)
   const loginWithGoogle = async () => {
     try {
+      auth.languageCode = language === 'en' ? 'en' : 'ar';
       // Trigger signInWithPopup synchronously on user click so Safari/mobile browsers do not block the popup;
       // browserLocalPersistence is already initialized eagerly at startup via authPersistenceReady.
       const res = await signInWithPopup(auth, googleProvider);
@@ -1831,6 +1834,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Email and Password Login
   const loginWithEmail = async (email: string, pass: string, rememberMe = true) => {
     try {
+      auth.languageCode = language === 'en' ? 'en' : 'ar';
       await authPersistenceReady;
       await setPersistence(
         auth,
@@ -1853,37 +1857,59 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Register with Email and Password
-  const registerWithEmail = async (email: string, pass: string, fullName: string, phone = '') => {
+  // Register with Email and Password (strictly customer role by default; never stores passwords)
+  const registerWithEmail = async (
+    email: string,
+    pass: string,
+    fullName: string,
+    phone = ''
+  ): Promise<{ verificationSent: boolean }> => {
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
-      const user = cred.user;
-      
-      // Update display name in Firebase Auth
-      await updateProfile(user, { displayName: fullName });
+      auth.languageCode = language === 'en' ? 'en' : 'ar';
+      await authPersistenceReady;
+      await setPersistence(auth, browserLocalPersistence);
 
-      // Create profile document (only grant owner if email is already verified AND matches SUPER_ADMIN_EMAIL)
+      const cleanEmail = email.trim();
+      const cleanName = fullName.trim().slice(0, 150);
+      const phoneCheck = normalizeOptionalSaudiPhone(phone);
+      const cleanPhone = phoneCheck.valid ? phoneCheck.value.slice(0, 30) : '';
+
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+      const user = cred.user;
+      setInteractiveAuthSeq((prev) => prev + 1);
+
+      // Update display name in Firebase Auth (non-fatal if transient delay)
+      try {
+        await updateProfile(user, { displayName: cleanName });
+      } catch (profileErr) {
+        console.warn('Auth displayName update warning:', profileErr);
+      }
+
+      // Create profile document linked to Firebase UID (always 'customer' for unverified signups)
       const isSuper = Boolean(
         user.emailVerified &&
-        email.trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+        cleanEmail.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
       );
       const newProf: UserProfile = {
         uid: user.uid,
-        email: user.email || email.trim(),
-        displayName: fullName,
-        phone,
+        email: user.email || cleanEmail,
+        displayName: cleanName,
+        phone: cleanPhone,
         role: isSuper ? 'owner' : 'customer',
         status: 'active',
         emailVerified: user.emailVerified,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
       };
 
       await setDoc(doc(db, 'users', user.uid), newProf);
       setUserProfile(newProf);
 
-      // Send verification email
+      // Send verification email and honestly report status
+      let verificationSent = false;
       try {
         await sendEmailVerification(user);
+        verificationSent = true;
       } catch (e) {
         console.warn('Verification email sending error:', e);
       }
@@ -1895,10 +1921,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           fetch('/api/email/events/welcome', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-            body: JSON.stringify({ displayName: fullName, language })
+            body: JSON.stringify({ displayName: cleanName, language })
           })
         )
         .catch(() => {});
+
+      return { verificationSent };
     } catch (error: any) {
       console.error('Register error:', error);
       throw error;
@@ -1908,6 +1936,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Password Reset
   const sendPasswordReset = async (email: string) => {
     try {
+      auth.languageCode = language === 'en' ? 'en' : 'ar';
       await sendPasswordResetEmail(auth, email.trim());
     } catch (error: any) {
       console.error('Password reset error:', error);
@@ -1917,14 +1946,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Send Email Verification
   const sendEmailVerificationLink = async () => {
-    if (auth.currentUser) {
-      try {
-        await sendEmailVerification(auth.currentUser);
-      } catch (error: any) {
-        console.error('Send email verification error:', error);
-        throw error;
-      }
+    if (!auth.currentUser) {
+      throw new Error('NO_AUTHENTICATED_USER');
     }
+    try {
+      auth.languageCode = language === 'en' ? 'en' : 'ar';
+      await sendEmailVerification(auth.currentUser);
+    } catch (error: any) {
+      console.error('Send email verification error:', error);
+      throw error;
+    }
+  };
+
+  // Reload Firebase Auth user state to reflect newly verified email immediately
+  const reloadCurrentUser = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    const verified = Boolean(auth.currentUser.emailVerified);
+    setCurrentUser(auth.currentUser);
+    if (verified && userProfile && !userProfile.emailVerified) {
+      const updatedAt = new Date().toISOString();
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        emailVerified: true,
+        updatedAt
+      }).catch(console.warn);
+      setUserProfile((prev) => (prev ? { ...prev, emailVerified: true, updatedAt } : prev));
+    }
+    return verified;
   };
 
   const logout = async () => {
@@ -1949,12 +1997,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateUserProfile = async (data: Partial<UserProfile>) => {
     if (!currentUser) return;
     try {
+      const safeData = sanitizeProfileUpdatePayload(data);
+      const updatedAt = new Date().toISOString();
       const ref = doc(db, 'users', currentUser.uid);
       await updateDoc(ref, {
-        ...data,
-        updatedAt: new Date().toISOString()
+        ...safeData,
+        updatedAt
       });
-      setUserProfile(prev => prev ? { ...prev, ...data } : null);
+      setUserProfile((prev) =>
+        prev ? { ...prev, ...(safeData as Partial<UserProfile>), updatedAt } : null
+      );
     } catch (err) {
       console.error('Update profile error:', err);
       throw err;
@@ -4257,6 +4309,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       registerWithEmail,
       sendPasswordReset,
       sendEmailVerificationLink,
+      reloadCurrentUser,
       logout,
       updateUserProfile,
       allUsers,

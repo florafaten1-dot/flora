@@ -45,7 +45,12 @@ import {
   resolveCurrentProductPrice,
   truncateDescription
 } from './lib/shareLinks';
-import { applyBilingualSeoTags, getDefaultStoreSeo } from './lib/seoMeta';
+import {
+  applyBilingualSeoTags,
+  applyStructuredDataJsonLd,
+  buildProductJsonLd,
+  getDefaultStoreSeo
+} from './lib/seoMeta';
 import {
   buildLocalizedPathname,
   formatCurrencyLabel,
@@ -207,13 +212,13 @@ const MainAppContent: React.FC = () => {
           window.location.hash
         )
       );
-      if (
-        isOwner &&
+      const shouldAutoRedirectToAdmin =
         !ownerPausedAutoAdminRef.current &&
         !hasDirectItemUrl &&
         !selectedProduct &&
-        !selectedPackageForModal
-      ) {
+        !selectedPackageForModal &&
+        (isOwner || (isStaff && currentTab === 'account'));
+      if (shouldAutoRedirectToAdmin) {
         if (currentTab !== 'admin') {
           setCurrentTab('admin');
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -242,6 +247,7 @@ const MainAppContent: React.FC = () => {
     authLoading,
     currentUser,
     isOwner,
+    isStaff,
     currentTab,
     selectedProduct,
     selectedPackageForModal
@@ -431,6 +437,28 @@ const MainAppContent: React.FC = () => {
         enUrl,
         configuredPublicSiteUrl: settings.publicSiteUrl
       });
+      const productImages = [
+        selectedProduct.image,
+        ...(Array.isArray(selectedProduct.images) ? selectedProduct.images : [])
+      ].filter((img): img is string => typeof img === 'string' && img.trim().length > 0);
+      applyStructuredDataJsonLd(
+        'flora-product-jsonld',
+        buildProductJsonLd({
+          id: selectedProduct.id,
+          sku: (selectedProduct as Product & { sku?: string }).sku,
+          name: localizedName,
+          description: localizedDesc,
+          url: canonicalUrl,
+          images: productImages,
+          price: currentPrice,
+          inStock: selectedProduct.stock > 0,
+          rating: selectedProduct.rating,
+          reviewsCount: selectedProduct.reviewsCount,
+          category: language === 'en' && selectedProduct.categoryNameEn
+            ? selectedProduct.categoryNameEn
+            : selectedProduct.categoryName || selectedProduct.category
+        })
+      );
       return;
     }
 
@@ -453,8 +481,26 @@ const MainAppContent: React.FC = () => {
         enUrl,
         configuredPublicSiteUrl: settings.publicSiteUrl
       });
+      const packageImages = [
+        selectedPackageForModal.image,
+        ...(Array.isArray(selectedPackageForModal.images) ? selectedPackageForModal.images : [])
+      ].filter((img): img is string => typeof img === 'string' && img.trim().length > 0);
+      applyStructuredDataJsonLd(
+        'flora-product-jsonld',
+        buildProductJsonLd({
+          id: selectedPackageForModal.id,
+          name: localizedName,
+          description: localizedDesc,
+          url: canonicalUrl,
+          images: packageImages,
+          price: currentPrice,
+          inStock: true
+        })
+      );
       return;
     }
+
+    applyStructuredDataJsonLd('flora-product-jsonld', null);
 
     if (unavailableDirectItem) {
       const title =

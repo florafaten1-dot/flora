@@ -920,14 +920,15 @@ assert(
 );
 
 assert(
-  appTsxContent.includes('isOwner &&') &&
+  (appTsxContent.includes('isOwner &&') ||
+    appTsxContent.includes("(isOwner || (isStaff && currentTab === 'account'))")) &&
   appTsxContent.includes('ownerPausedAutoAdminRef') &&
   appTsxContent.includes('buildAdminUrlPreservingParams') &&
   appTsxContent.includes('else if (wasAuthenticatedRef.current)') &&
   appTsxContent.includes("setCurrentTab('home')") &&
   adminDashboardContent.includes('data-testid="admin-logout-button"') &&
   adminDashboardContent.includes('data-testid="admin-view-store-button"'),
-  '15.9 Auto-redirects verified Owner to Admin Dashboard on login & reload, exposes Admin logout/storefront actions, and returns to Storefront on logout'
+  '15.9 Auto-redirects verified Owner to Admin Dashboard on login & reload (and Staff on account sign-in), exposes Admin logout/storefront actions, and returns to Storefront on logout'
 );
 
 // --- 16. Production Hosting (Vercel) /api/* Routing & Express Serverless Adapter ---

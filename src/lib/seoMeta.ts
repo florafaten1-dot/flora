@@ -92,3 +92,93 @@ export function getDefaultStoreSeo(
     enUrl
   };
 }
+
+export function applyStructuredDataJsonLd(
+  elementId: string,
+  payload: Record<string, unknown> | null
+): void {
+  if (typeof document === 'undefined') return;
+  const existing = document.getElementById(elementId);
+  if (!payload) {
+    existing?.remove();
+    return;
+  }
+  const script = (existing as HTMLScriptElement | null) ?? document.createElement('script');
+  script.id = elementId;
+  script.type = 'application/ld+json';
+  // Prevent accidental closing script tags in JSON text
+  script.textContent = JSON.stringify(payload).replace(/</g, '\\u003c');
+  if (!existing) {
+    document.head.appendChild(script);
+  }
+}
+
+export function buildProductJsonLd(params: {
+  id: string;
+  sku?: string;
+  name: string;
+  description: string;
+  url: string;
+  images: string[];
+  price: number;
+  inStock: boolean;
+  rating?: number;
+  reviewsCount?: number;
+  category?: string;
+}): Record<string, unknown> {
+  const safeImages = params.images
+    .map((u) => String(u ?? '').trim())
+    .filter((u) => /^https:\/\//i.test(u))
+    .slice(0, 10);
+
+  const schema: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: params.name.trim().slice(0, 150),
+    description: params.description.trim().slice(0, 1000),
+    sku: (params.sku?.trim() || params.id).slice(0, 70),
+    brand: {
+      '@type': 'Brand',
+      name: 'Flora Faten'
+    },
+    url: params.url,
+    offers: {
+      '@type': 'Offer',
+      url: params.url,
+      priceCurrency: 'SAR',
+      price: Number(params.price).toFixed(2),
+      availability: params.inStock
+        ? 'https://schema.org/InStock'
+        : 'https://schema.org/OutOfStock',
+      itemCondition: 'https://schema.org/NewCondition',
+      seller: {
+        '@type': 'Organization',
+        name: 'Flora Faten'
+      }
+    }
+  };
+
+  if (safeImages.length > 0) {
+    schema.image = safeImages;
+  }
+  if (params.category?.trim()) {
+    schema.category = params.category.trim().slice(0, 120);
+  }
+  // Only include aggregateRating when genuine customer reviews exist
+  if (
+    typeof params.reviewsCount === 'number' &&
+    params.reviewsCount > 0 &&
+    typeof params.rating === 'number' &&
+    params.rating > 0 &&
+    params.rating <= 5
+  ) {
+    schema.aggregateRating = {
+      '@type': 'AggregateRating',
+      ratingValue: Number(params.rating.toFixed(1)),
+      reviewCount: Math.floor(params.reviewsCount)
+    };
+  }
+
+  return schema;
+}
+

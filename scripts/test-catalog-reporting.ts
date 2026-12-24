@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { normalizeBulkDraftForSave, validateBulkProductDraft, matchImagesToDrafts, mapRowsToBulkDrafts } from '../src/lib/bulkProductUtils.js';
 import { makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from '../src/lib/googleCatalogFeed.js';
 import { summarizeDailyOrders, upsertDailyReport } from '../src/lib/serverReporting.js';
+import { buildProductJsonLd } from '../src/lib/seoMeta.js';
 import type { Order, Product } from '../src/types/index.js';
 
 const preview = 'blob:https://www.florafaten.store/temporary-test';
@@ -28,19 +29,81 @@ assert.deepEqual(mapped.imageFilenames, ['FF-003_extra.jpeg']);
 console.log('PASS: bulk import preserves HTTPS URLs, relative paths and multiple image filenames');
 
 
-const p = { id: 'prod_test', name: 'ورد & هدايا', description: 'وصف <جميل>', price: 25, stock: 20, isActive: true, image: 'https://www.florafaten.store/photo.jpg', sizes: [] } as Partial<Product>;
-const xml = makeGoogleCatalogFeed([p, { ...p, id: 'draft', isActive: false }, { ...p, id: 'bad', image: 'javascript:bad' }]);
+const p = {
+  id: 'prod_test',
+  sku: 'FF-001',
+  name: 'ورد & هدايا',
+  description: 'وصف <جميل>',
+  price: 25,
+  salePrice: 20,
+  discountEnabled: true,
+  stock: 20,
+  isActive: true,
+  flowerType: 'artificial',
+  category: 'bouquets',
+  categoryName: 'بوكيهات ورد ساتان',
+  image: 'https://www.florafaten.store/photo.jpg',
+  images: [
+    'https://www.florafaten.store/photo.jpg',
+    'https://www.florafaten.store/photo-2.jpg',
+    'data:image/jpeg;base64,/9j/'
+  ],
+  colors: [{ id: 'c1', name: 'وردي', hex: '#E7A0B4', isActive: true, stock: 10 }],
+  sizes: []
+} as Partial<Product> & { sku?: string };
+const xml = makeGoogleCatalogFeed([
+  p,
+  { ...p, id: 'draft', isActive: false },
+  { ...p, id: 'bad', image: 'javascript:bad', images: [] }
+]);
 assert.match(xml, /<g:title>ورد &amp; هدايا<\/g:title>/);
 assert.match(xml, /<g:description>وصف &lt;جميل&gt;<\/g:description>/);
+assert.match(xml, /<g:mpn>FF-001<\/g:mpn>/);
+assert.match(xml, /<g:identifier_exists>no<\/g:identifier_exists>/);
+assert.match(xml, /<g:google_product_category>Home &amp; Garden &gt; Decor &gt; Artificial Flora<\/g:google_product_category>/);
+assert.match(xml, /<g:product_type>بوكيهات ورد ساتان<\/g:product_type>/);
+assert.match(xml, /<g:color>وردي<\/g:color>/);
+assert.match(xml, /<g:additional_image_link>https:\/\/www\.florafaten\.store\/photo-2\.jpg<\/g:additional_image_link>/);
+assert.match(xml, /<g:additional_image_link>https:\/\/www\.florafaten\.store\/api\/catalog-image\/prod_test\?index=3<\/g:additional_image_link>/);
 assert.match(xml, /<g:price>25\.00 SAR<\/g:price>/);
+assert.match(xml, /<g:sale_price>20\.00 SAR<\/g:sale_price>/);
 assert.match(xml, /<g:availability>in_stock<\/g:availability>/);
 assert.equal((xml.match(/<item>/g) || []).length, 1);
 assert.match(makeGoogleCatalogFeed([{ ...p, stock: 0 }]), /out_of_stock/);
-assert.match(makeGoogleCatalogFeed([{ ...p, sizes: [{id: 'std', name: 'قياسي', price: 30, priceDelta: 0}, {id: 'other', name: 'آخر', price: 20, priceDelta: 0}] }]), /30\.00 SAR/);
+const sizedXml = makeGoogleCatalogFeed([{ ...p, discountEnabled: false, sizes: [{id: 'std', name: 'قياسي', price: 30, priceDelta: 0}, {id: 'other', name: 'آخر', price: 20, priceDelta: 0}] }]);
+assert.match(sizedXml, /30\.00 SAR/);
+assert.match(sizedXml, /<g:size>قياسي<\/g:size>/);
+assert.match(makeGoogleCatalogFeed([{ ...p, flowerType: 'natural' }]), /Floral Arrangements/);
 assert.equal(parseInlineCatalogImage('data:image/svg+xml;base64,AAAA'), null);
 assert.ok(parseInlineCatalogImage('data:image/jpeg;base64,/9j/'));
-assert.match(makeGoogleCatalogFeed([{ ...p, image: 'data:image/jpeg;base64,/9j/' }]), /\/api\/catalog-image\/prod_test/);
-console.log('PASS: XML escaping, published products only, price, stock, default size and image URL');
+assert.match(makeGoogleCatalogFeed([{ ...p, image: 'data:image/jpeg;base64,/9j/', images: [] }]), /\/api\/catalog-image\/prod_test</);
+const jsonLdNoRating = buildProductJsonLd({
+  id: 'prod_test',
+  sku: 'FF-001',
+  name: 'ورد ساتان',
+  description: 'باقة فاخرة',
+  url: 'https://www.florafaten.store/product/prod_test',
+  images: ['https://www.florafaten.store/photo.jpg', 'javascript:alert(1)'],
+  price: 20,
+  inStock: true,
+  rating: 5,
+  reviewsCount: 0
+});
+assert.equal('aggregateRating' in jsonLdNoRating, false);
+assert.deepEqual(jsonLdNoRating.image, ['https://www.florafaten.store/photo.jpg']);
+const jsonLdRated = buildProductJsonLd({
+  id: 'prod_test',
+  name: 'ورد ساتان',
+  description: 'باقة فاخرة',
+  url: 'https://www.florafaten.store/product/prod_test',
+  images: ['https://www.florafaten.store/photo.jpg'],
+  price: 20,
+  inStock: false,
+  rating: 4.8,
+  reviewsCount: 12
+});
+assert.deepEqual(jsonLdRated.aggregateRating, { '@type': 'AggregateRating', ratingValue: 4.8, reviewCount: 12 });
+console.log('PASS: XML escaping, published products only, Merchant Center attributes, additional images, default size, and Product JSON-LD');
 
 const sitemap = makeCatalogSitemap([p, p, { ...p, id: 'unavailable', stock: 0 }, { ...p, id: 'draft', isActive: false }, { ...p, id: 'not-explicitly-published', isActive: undefined }, { ...p, id: '../private' }]);
 assert.match(sitemap, /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);

@@ -5168,13 +5168,22 @@ app.get('/api/google-shopping-feed.xml', async (_req, res) => {
 app.get('/api/catalog-image/:productId', async (req, res) => {
   const id = String(req.params.productId);
   if (!/^[A-Za-z0-9_-]{1,180}$/.test(id)) return res.sendStatus(404);
+  const rawIndex = req.query.index;
+  const hasIndex = rawIndex !== undefined && rawIndex !== '';
+  const requestedIndex = hasIndex ? Number(rawIndex) : null;
+  if (hasIndex && (!Number.isInteger(requestedIndex) || requestedIndex! < 0 || requestedIndex! > 20)) {
+    return res.sendStatus(404);
+  }
   try {
     const snap = await getDoc(doc(getServerFirestore(), 'products', id));
     if (!snap.exists()) return res.sendStatus(404);
     const product = { ...snap.data(), id } as Product;
     if (!catalogProductIsPublished(product)) return res.sendStatus(404);
-    for (const raw of [product.image, ...(Array.isArray(product.images) ? product.images : [])]) {
-      const parsed = parseInlineCatalogImage(raw);
+    const candidates = [product.image, ...(Array.isArray(product.images) ? product.images : [])];
+    const startIdx = requestedIndex !== null ? requestedIndex : 0;
+    const endIdx = requestedIndex !== null ? requestedIndex + 1 : candidates.length;
+    for (let i = startIdx; i < endIdx && i < candidates.length; i++) {
+      const parsed = parseInlineCatalogImage(candidates[i]);
       if (!parsed) continue;
       const validation = validateReviewImageBuffer(parsed.buffer, parsed.mime);
       if (!validation.valid || !validation.detectedMime) continue;
