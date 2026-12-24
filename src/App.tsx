@@ -1020,7 +1020,7 @@ const MainAppContent: React.FC = () => {
         onOpenCart={() => setIsCartOpen(true)}
       />
 
-      {/* Fixed Bottom Navigation Bar (Products, Packages, Wishlist, Account) */}
+      {/* Fixed Bottom Navigation Bar (Home, Categories, Packages, Wishlist, Account) */}
       <FixedBottomNav
         currentTab={currentTab}
         onNavigate={handleNavigate}

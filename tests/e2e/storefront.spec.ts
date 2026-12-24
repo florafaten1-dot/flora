@@ -546,6 +546,11 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     // The active banner is restored on the homepage with a taller, responsive image.
     await expect(page.getByTestId('simple-storefront')).toBeVisible();
     await expect(page.getByTestId('hero-banner-slider')).toBeVisible();
+    await expect(page.getByTestId('header-language-button')).toBeVisible();
+    await expect(page.getByTestId('header-account-button')).toBeVisible();
+    await expect(page.getByTestId('header-cart-button')).toBeVisible();
+    await expect(page.getByTestId('bottom-nav-categories')).toBeVisible();
+    await expect(page.getByTestId('bottom-nav-packages')).toBeVisible();
     await expect(page.getByText('أجمل باقات الورد المكية').first()).toBeVisible();
     const heroVisual = page.getByTestId('hero-banner-visual').first();
     const desktopBanner = await heroVisual.boundingBox();

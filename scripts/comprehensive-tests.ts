@@ -846,6 +846,8 @@ assert(
 );
 
 assert(
+  navbarTsxContent.includes('<AnnouncementBar') &&
+  !navbarTsxContent.includes('!simpleStorefront') &&
   navbarTsxContent.includes('header-menu-button') &&
   navbarTsxContent.includes('header-logo-button') &&
   navbarTsxContent.includes('header-language-button') &&
@@ -860,15 +862,16 @@ assert(
 
 assert(
   fixedBottomNavTsxContent.includes('bottom-nav-home') &&
+  fixedBottomNavTsxContent.includes('bottom-nav-categories') &&
   fixedBottomNavTsxContent.includes('bottom-nav-packages') &&
   fixedBottomNavTsxContent.includes('bottom-nav-wishlist') &&
   fixedBottomNavTsxContent.includes('bottom-nav-account') &&
   !fixedBottomNavTsxContent.includes('bottom-nav-search') &&
   !fixedBottomNavTsxContent.includes('bottom-nav-contact') &&
   !fixedBottomNavTsxContent.includes('bottom-nav-language') &&
-  fixedBottomNavTsxContent.includes('grid-cols-4') &&
+  fixedBottomNavTsxContent.includes('grid-cols-5') &&
   fixedBottomNavTsxContent.includes('env(safe-area-inset-bottom)'),
-  '15.4 FixedBottomNav strictly renders ONLY 4 items (Products, Packages, Wishlist, Account) with Safe Area inset padding'
+  '15.4 FixedBottomNav restores the original items and retains direct Packages access (5 items) with Safe Area inset padding'
 );
 
 assert(

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Gift, Heart, User as UserIcon } from 'lucide-react';
+import { Home, LayoutGrid, Gift, Heart, User as UserIcon } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 
 interface FixedBottomNavProps {
@@ -19,12 +19,13 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
   if (hidden) return null;
 
   const isHomeActive = currentTab === 'home';
+  const isCategoriesActive = currentTab === 'categories' || currentTab.startsWith('cat_');
   const isPackagesActive = currentTab === 'packages';
   const isWishlistActive = currentTab === 'wishlist';
   const isAccountActive = currentTab === 'account';
 
   const itemClass = (active: boolean) =>
-    `relative min-h-[50px] min-w-[44px] py-1.5 px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 transition cursor-pointer select-none ${
+    `relative min-h-[50px] min-w-[44px] py-1.5 px-1 sm:px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 transition cursor-pointer select-none ${
       active
         ? 'text-[#AD647D] bg-[#FFF0F4]/95'
         : 'text-[#4A2030]/80 hover:text-[#AD647D] hover:bg-[#FFF9FA]'
@@ -35,9 +36,9 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
       aria-label={isEn ? 'Bottom Navigation Bar' : 'شريط التنقل السفلي'}
       data-testid="fixed-bottom-nav"
       dir={isEn ? 'ltr' : 'rtl'}
-      className="fixed bottom-0 inset-x-0 md:bottom-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-auto md:min-w-[440px] md:max-w-[540px] z-40 bg-white/95 backdrop-blur-md border-t md:border border-[#F8DDE6] md:rounded-2xl shadow-[0_-6px_24px_rgba(45,20,30,0.08)] md:shadow-[0_12px_36px_rgba(173,100,125,0.16)] pb-[env(safe-area-inset-bottom)] md:pb-0"
+      className="fixed bottom-0 inset-x-0 md:bottom-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-auto md:min-w-[500px] md:max-w-[640px] z-40 bg-white/95 backdrop-blur-md border-t md:border border-[#F8DDE6] md:rounded-2xl shadow-[0_-6px_24px_rgba(45,20,30,0.08)] md:shadow-[0_12px_36px_rgba(173,100,125,0.16)] pb-[env(safe-area-inset-bottom)] md:pb-0"
     >
-      <div className="grid grid-cols-4 items-center gap-1 px-2 py-1 md:px-3 md:py-1.5">
+      <div className="grid grid-cols-5 items-center gap-0.5 sm:gap-1 px-1.5 py-1 md:px-3 md:py-1.5">
         {/* 1. الرئيسية (Home) */}
         <button
           type="button"
@@ -48,12 +49,27 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
         >
           <Home className="w-[18px] h-[18px] shrink-0" />
           <span className="text-[11px] font-bold leading-tight whitespace-nowrap truncate max-w-full">
-            {isEn ? 'Products' : 'المنتجات'}
+            {isEn ? 'Home' : 'الرئيسية'}
           </span>
           {isHomeActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
         </button>
 
-        {/* 2. البكجات (Packages) */}
+        {/* 2. الأقسام (Categories) — restored navigation */}
+        <button
+          type="button"
+          data-testid="bottom-nav-categories"
+          onClick={() => onNavigate('categories')}
+          className={itemClass(isCategoriesActive)}
+          aria-current={isCategoriesActive ? 'page' : undefined}
+        >
+          <LayoutGrid className="w-[18px] h-[18px] shrink-0" />
+          <span className="text-[11px] font-bold leading-tight whitespace-nowrap truncate max-w-full">
+            {isEn ? 'Categories' : 'الأقسام'}
+          </span>
+          {isCategoriesActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
+        </button>
+
+        {/* 3. البكجات (Packages) */}
         <button
           type="button"
           data-testid="bottom-nav-packages"
@@ -68,7 +84,7 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
           {isPackagesActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
         </button>
 
-        {/* 3. المفضلة (Wishlist) */}
+        {/* 4. المفضلة (Wishlist) */}
         <button
           type="button"
           data-testid="bottom-nav-wishlist"
@@ -90,7 +106,7 @@ export const FixedBottomNav: React.FC<FixedBottomNavProps> = ({
           {isWishlistActive && <span className="w-5 h-0.5 rounded-full bg-[#C9A46A] mt-0.5" />}
         </button>
 
-        {/* 4. حسابي (Account) */}
+        {/* 5. حسابي (Account) */}
         <button
           type="button"
           data-testid="bottom-nav-account"
