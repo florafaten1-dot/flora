@@ -579,8 +579,8 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                     <ShieldCheck className="w-4 h-4 shrink-0 text-[#C9A46A]" />
                     <span>
                       {isEn
-                        ? 'Your information is protected and used strictly to coordinate delivery updates.'
-                        : 'بياناتك محمية وتستخدم فقط للتواصل معك بشأن تحديثات الشحنة.'}
+                        ? 'We use your information to prepare and deliver your order and for the services explained in our privacy policy.'
+                        : 'نستخدم بياناتك لتجهيز طلبك وتوصيله وللخدمات الموضحة في سياسة الخصوصية.'}
                     </span>
                   </div>
 
