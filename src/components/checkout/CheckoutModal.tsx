@@ -16,6 +16,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { GoogleCustomerReviews } from './GoogleCustomerReviews';
 import { AppLanguage, PaymentMethod, Order } from '../../types';
 import { roundCurrency } from '../../lib/discountUtils';
 import { getMakkahDeliveryRange, validateAndFormatSaudiPhone } from '../../lib/dateUtils';
@@ -60,8 +61,10 @@ function getTimeSlotDisplay(canonicalValue: string, language: AppLanguage): stri
   return TIME_SLOTS.find((s) => s.value === canonicalValue)?.labelEn || canonicalValue;
 }
 
-export const CheckoutModal: React.FC<CheckoutModalProps> = ({
-  isOpen,
+export const CheckoutModal: React.FC<CheckoutModalProps> = (props) =>
+  props.isOpen ? <CheckoutModalContent {...props} /> : null;
+
+const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
   onClose,
   onOrderCompleted
 }) => {
@@ -78,8 +81,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   } = useStore();
   const isEn = language === 'en';
   const currency = (val: number) => formatCurrencyLabel(val, language);
-
-  if (!isOpen) return null;
 
   // Checkout Form State
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -518,6 +519,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               </div>
 
+              <GoogleCustomerReviews key={completedOrder.id} order={completedOrder} isEn={isEn} />
+
               {/* Action Buttons */}
               <div className="flex flex-col sm:flex-row gap-3 justify-center pt-3 max-w-md mx-auto">
                 <button
@@ -619,11 +622,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       </label>
                       <input
                         type="email"
+                        autoComplete="email"
+                        maxLength={200}
                         placeholder="faten@example.com"
                         value={customerEmail}
                         onChange={(e) => setCustomerEmail(e.target.value)}
                         className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4] focus:outline-hidden"
                       />
+                      <p className="mt-2 text-[11px] text-gray-600 leading-relaxed">
+                        {isEn
+                          ? 'If you provide an email, we may share it with Google along with the order ID, delivery country and estimated delivery date for Google Customer Reviews. You can decline the survey invitation after checkout.'
+                          : 'عند إدخال بريد إلكتروني، قد نشارك البريد ومعرّف الطلب وبلد التوصيل وتاريخ التسليم المتوقع مع Google ضمن برنامج آراء العملاء. يمكنك رفض دعوة الاستبيان بعد إتمام الطلب.'}
+                        {' '}
+                        <a href="/?tab=privacy" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">
+                          {isEn ? 'Privacy policy' : 'سياسة الخصوصية'}
+                        </a>
+                      </p>
                       <label className="mt-2.5 flex items-center gap-2 text-[11px] text-[#5D2B3D] cursor-pointer select-none">
                         <input
                           type="checkbox"

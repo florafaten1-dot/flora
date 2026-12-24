@@ -428,6 +428,7 @@ export const PrivacyPolicyView: React.FC = () => {
           </p>
           <ul className={`list-disc list-inside space-y-1 text-gray-600 ${isEn ? 'pl-2' : 'pr-2'}`}>
             <li>{isEn ? 'Name and mobile number to coordinate delivery.' : 'الاسم ورقم الجوال للتواصل وتنسيق التسليم.'}</li>
+            <li>{isEn ? 'Optional email for digital invoices and Google Customer Reviews.' : 'البريد الإلكتروني الاختياري للفواتير الإلكترونية وآراء العملاء عبر Google.'}</li>
             <li>{isEn ? 'Delivery district and address inside Makkah Al-Mukarramah.' : 'عنوان التوصيل (الحي والشارع في مكة المكرمة).'}</li>
             <li>{isEn ? 'Recipient details and greeting card note when sending as a gift.' : 'بيانات المستلم وعبارة كرت الإهداء في حال اختيار إرسال الطلب كهدية.'}</li>
           </ul>
@@ -453,8 +454,8 @@ export const PrivacyPolicyView: React.FC = () => {
           </h3>
           <p>
             {isEn
-              ? 'We never sell, rent, or share customer data with advertising agencies or unrelated third parties. Personal customer data is never sent to AI translation services.'
-              : 'نؤكد التزامنا الصارم بعدم بيع، تأجير، أو مشاركة بيانات عملائنا مع أي جهة إعلانية أو طرف ثالث غير ذي صلة. لا يتم تزويد مندوب التوصيل إلا بالاسم ورقم الهاتف والعنوان المطلوب لتسليم الشحنة فقط.'}
+              ? 'We do not sell or rent customer data. We share information only with relevant service providers for the purposes described in this policy, including the Google Customer Reviews program below. Personal customer data is never sent to AI translation services.'
+              : 'لا نبيع أو نؤجر بيانات العملاء. نشارك البيانات مع مزوّدي الخدمات المعنيين بالأغراض الموضحة في هذه السياسة، بما في ذلك برنامج آراء العملاء عبر Google الموضح أدناه. لا يتم إرسال البيانات الشخصية للعملاء إلى خدمات الترجمة بالذكاء الاصطناعي، ولا يتم تزويد المندوب إلا بالبيانات اللازمة للتسليم.'}
           </p>
         </section>
 
@@ -469,9 +470,24 @@ export const PrivacyPolicyView: React.FC = () => {
         </section>
 
         <section className="space-y-2 pt-4 border-t border-pink-50">
+          <h3 className="font-bold text-sm text-[#AD647D]">
+            {isEn ? '5. Google Customer Reviews' : '5. آراء العملاء عبر Google'}
+          </h3>
+          <p>{isEn
+            ? 'On order confirmation, we use Google Customer Reviews to offer an optional survey about your shopping experience. When an email is provided, Google may receive your order ID, email, delivery country, and estimated delivery date to offer the survey. We do not include your name, phone number, street address, gift message or payment information in this integration. You can decline the survey without affecting your order; Google may send the survey after the expected delivery date only when you opt in.'
+            : 'نستخدم برنامج آراء العملاء عبر Google في شاشة تأكيد الطلب لإتاحة استبيان اختياري عن تجربة الشراء. عند تقديم بريد إلكتروني، قد تتلقى Google معرّف الطلب وبريدك الإلكتروني وبلد التوصيل وتاريخ التسليم المتوقع لعرض دعوة الاستبيان. لا يتضمن هذا الربط اسمك أو رقم جوالك أو عنوانك التفصيلي أو رسالة الإهداء أو معلومات الدفع. يمكنك رفض الاستبيان دون التأثير على طلبك؛ وقد ترسل Google الاستبيان بعد موعد التسليم المتوقع إذا وافقت على تلقيه.'}</p>
+          <p>{isEn
+            ? 'Google and other third parties may place or read cookies, use web beacons or similar technologies in connection with the program. You can manage, block or delete cookies in your browser settings; blocking them may prevent the invitation from appearing. Google processes information in accordance with its privacy policy.'
+            : 'قد تضع Google وأطراف ثالثة ملفات تعريف الارتباط أو تقرؤها، وقد تستخدم إشارات الويب وتقنيات مشابهة ضمن البرنامج. يمكنك إدارة ملفات تعريف الارتباط أو حظرها أو حذفها من إعدادات متصفحك، وقد يؤدي حظرها إلى عدم ظهور الدعوة. تتعامل Google مع المعلومات وفق سياسة الخصوصية الخاصة بها.'}</p>
+          <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">{isEn ? 'Google Privacy Policy' : 'سياسة خصوصية Google'}</a>
+          {' • '}
+          <a href="https://policies.google.com/technologies/cookies" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">{isEn ? 'About Google cookies' : 'ملفات تعريف الارتباط لدى Google'}</a>
+        </section>
+
+        <section className="space-y-2 pt-4 border-t border-pink-50">
           <h3 className="font-bold text-sm text-[#AD647D] flex items-center gap-1.5">
             <FileText className="w-4 h-4" />
-            {isEn ? '5. Your Rights' : '5. حقوقك القانونية'}
+            {isEn ? '6. Your Rights' : '6. حقوقك القانونية'}
           </h3>
           <p>
             {isEn

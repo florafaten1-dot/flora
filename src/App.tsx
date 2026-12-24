@@ -264,6 +264,11 @@ const MainAppContent: React.FC = () => {
         setCurrentTab('unsubscribe');
         return;
       }
+      if (tabParam === 'privacy' && !pathIsAdmin && !hashIsAdmin) {
+        ownerPausedAutoAdminRef.current = true;
+        setCurrentTab('privacy');
+        return;
+      }
       if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
         ownerPausedAutoAdminRef.current = false;
         setCurrentTab('admin');

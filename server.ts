@@ -185,9 +185,9 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:" + (HAS_LOCAL_EMULATOR ? ' http://127.0.0.1:* http://localhost:*' : ''),
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app wss://*.firebaseio.com" +
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app wss://*.firebaseio.com https://apis.google.com https://www.google.com" +
     (HAS_LOCAL_EMULATOR ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''),
-  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com",
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://www.google.com",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'self'",
