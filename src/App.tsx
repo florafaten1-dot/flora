@@ -981,7 +981,7 @@ const MainAppContent: React.FC = () => {
       </main>
 
       {/* Bottom Navigation Links Section (Directly before Footer) */}
-      {!loadingData && currentTab !== 'admin' && (
+      {!loadingData && currentTab !== 'admin' && currentTab !== 'home' && (
         <BottomNavSection
           onNavigate={handleNavigate}
           onSelectProduct={handleSelectProduct}

@@ -546,9 +546,21 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     // Home banner visible
     await expect(page.getByText('أجمل باقات الورد المكية').first()).toBeVisible();
 
-    // Wishlist & Compare on product card
-    await page.locator('button[aria-label="المفضلة"]').first().click();
-    await page.locator('button[aria-label="مقارنة المنتج"]').first().click();
+    // Home must display both featured and non-featured active products.
+    await expect(page.getByRole('heading', { name: 'جميع المنتجات', exact: true })).toBeVisible();
+    const bouquetCard = page.getByTestId('home-product-prod_e2e_bouquet');
+    await expect(bouquetCard).toBeVisible();
+    await expect(page.getByTestId('home-product-prod_e2e_single')).toBeVisible();
+    await expect(page.locator('#packages-section')).toBeVisible();
+    await expect(page.getByText('منتجات مميزة مختارة من إدارة البوتيك', { exact: false })).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('home-all-products')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Wishlist & Compare on the same product card, independent of catalog order.
+    await bouquetCard.locator('button[aria-label="المفضلة"]').click();
+    await bouquetCard.locator('button[aria-label="مقارنة المنتج"]').click();
     await page.getByTestId('bottom-nav-wishlist').click();
     await expect(page.getByText('باقة الجوري الوردي الملكي').first()).toBeVisible();
 

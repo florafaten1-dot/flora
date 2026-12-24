@@ -46,10 +46,10 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </div>
             <div className="min-w-0 flex-1">
               <h4 className="text-xs font-bold text-[#2D141E] truncate">
-                {isEn ? 'Daily Fresh Blooms' : 'ورود طبيعية قطف يومي'}
+                {isEn ? 'Handcrafted Satin Roses' : 'ورد ساتان دائم'}
               </h4>
               <p className="text-[10px] sm:text-[11px] text-[#AD647D]/80 leading-relaxed">
-                {isEn ? 'Finest Dutch & luxury satin roses' : 'أجود أنواع الزهور الهولندية الفاخرة'}
+                {isEn ? 'Handcrafted floral gifts made to order' : 'تنسيقات ورد دائمة مصنوعة يدوياً حسب الطلب'}
               </p>
             </div>
           </div>

@@ -410,11 +410,14 @@ const homeViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/hom
 const idxHero = homeViewSrc.indexOf('<HeroBannerSlider');
 const idxProducts = homeViewSrc.indexOf('id="products-section"');
 const idxPackages = homeViewSrc.indexOf('id="packages-section"');
-const idxIntro = homeViewSrc.indexOf('LUXURY BOUTIQUE INTRO');
-const idxOccasions = homeViewSrc.indexOf('<OccasionsSection');
 assert(
-  idxHero !== -1 && idxProducts > idxHero && idxPackages > idxProducts && idxIntro > idxPackages && idxOccasions > idxIntro,
-  '10.16 HomeView section order is strictly HeroBannerSlider -> #products-section -> #packages-section -> Remaining sections'
+  idxHero !== -1 && idxProducts > idxHero && idxPackages > idxProducts &&
+  homeViewSrc.includes('visibleProducts.map((product)') &&
+  homeViewSrc.includes('visiblePackages.length > 0 &&') &&
+  homeViewSrc.includes('visiblePackages.map((pkg)') &&
+  !homeViewSrc.includes('getBestSellerProducts') && !homeViewSrc.includes('.slice(') &&
+  !homeViewSrc.includes('<OccasionsSection'),
+  '10.16 Home shows all visible products directly after the banner, only available packages, and no duplicate promotional sections'
 );
 
 const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf-8');
@@ -422,8 +425,9 @@ const idxMainEnd = appSrc.indexOf('</main>');
 const idxBottomNav = appSrc.indexOf('<BottomNavSection');
 const idxFooter = appSrc.indexOf('<Footer');
 assert(
-  idxMainEnd !== -1 && idxBottomNav > idxMainEnd && idxFooter > idxBottomNav,
-  '10.17 App.tsx places BottomNavSection directly after main content and directly before Footer'
+  idxMainEnd !== -1 && idxBottomNav > idxMainEnd && idxFooter > idxBottomNav &&
+  appSrc.includes("currentTab !== 'admin' && currentTab !== 'home' && (\n        <BottomNavSection"),
+  '10.17 App keeps the directory before the footer on other pages but removes the duplicate directory from the homepage'
 );
 
 // --- 11. Customer Service AI Support, Business-Day ETA & Email Notification Integrity ---
@@ -2900,9 +2904,8 @@ assert(
   latestAppTsxContent.includes('testId="admin-flora-loading-screen"') &&
   catalogViewContent.includes('<FloraLoadingScreen') &&
   catalogViewContent.includes('testId="catalog-loading-screen"') &&
-  homeViewContent.includes('<FloraLoadingScreen') &&
-  homeViewContent.includes('testId="home-packages-loading-screen"'),
-  '26.5 StoreContext, App, ProductsCatalogView, and HomeView wire bounded watchdog, auto-reconnect, retry recovery, and branded FloraLoadingScreen across all loading views'
+  homeViewContent.includes('visiblePackages.length > 0 &&'),
+  '26.5 StoreContext, App and ProductsCatalogView wire loading/recovery; HomeView does not show an empty package section'
 );
 
 // --- SECTION 27: Flora Faten Email Center (Resend SDK, Templates, Security, Webhooks & Campaigns) ---
