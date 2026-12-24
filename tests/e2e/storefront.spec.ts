@@ -543,9 +543,14 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await page.goto('/');
     await waitForStoreReady(page);
 
-    // The simple shop starts immediately with products instead of a promotional banner.
+    // The active banner is restored on the homepage with a taller, responsive image.
     await expect(page.getByTestId('simple-storefront')).toBeVisible();
-    await expect(page.getByText('أجمل باقات الورد المكية')).toHaveCount(0);
+    await expect(page.getByTestId('hero-banner-slider')).toBeVisible();
+    await expect(page.getByText('أجمل باقات الورد المكية').first()).toBeVisible();
+    const heroVisual = page.getByTestId('hero-banner-visual').first();
+    const desktopBanner = await heroVisual.boundingBox();
+    expect(desktopBanner).not.toBeNull();
+    expect(desktopBanner!.height / desktopBanner!.width).toBeGreaterThanOrEqual(0.50);
 
     // Home must display both featured and non-featured active products.
     await expect(page.getByRole('heading', { name: 'جميع المنتجات', exact: true })).toBeVisible();
@@ -553,10 +558,11 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await expect(bouquetCard).toBeVisible();
     await expect(page.getByTestId('home-product-prod_e2e_single')).toBeVisible();
     await expect(page.locator('#packages-section')).toBeVisible();
-    const getSectionOrder = () => page.getByTestId('simple-storefront').locator(':scope > section').evaluateAll(nodes => nodes.map(node => node.id));
+    const getSectionOrder = () => page.getByTestId('simple-storefront').locator(':scope > section[id]').evaluateAll(nodes => nodes.map(node => node.id));
     expect(await getSectionOrder()).toEqual(['products-section', 'packages-section']);
     await page.getByTestId('bottom-nav-packages').click();
     await expect(page.getByRole('heading', { level: 1, name: 'جميع البكجات' })).toBeVisible();
+    await expect(page.getByTestId('hero-banner-slider')).toHaveCount(0);
     expect(await getSectionOrder()).toEqual(['packages-section', 'products-section']);
     await expect(page.getByTestId('home-package-pkg_e2e_1')).toBeVisible();
     await page.getByTestId('bottom-nav-home').click();
@@ -564,6 +570,9 @@ test.describe('Flora Faten End-to-End Storefront & Security Gate', () => {
     await expect(page.getByText('منتجات مميزة مختارة من إدارة البوتيك', { exact: false })).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId('home-all-products')).toBeVisible();
+    const mobileBanner = await heroVisual.boundingBox();
+    expect(mobileBanner).not.toBeNull();
+    expect(mobileBanner!.height / mobileBanner!.width).toBeGreaterThanOrEqual(0.70);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.setViewportSize({ width: 1440, height: 900 });
 

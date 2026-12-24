@@ -2,20 +2,25 @@ import React from 'react';
 import { useStore } from '../../context/StoreContext';
 import { ProductCard } from '../products/ProductCard';
 import { PackageCard } from '../packages/PackageCard';
+import { HeroBannerSlider } from './HeroBannerSlider';
 import { Product, GiftPackage } from '../../types';
 
 interface HomeViewProps {
   packagesFirst?: boolean;
+  onNavigate: (tab: string) => void;
+  onSelectProduct: (productId: string) => void;
   onOpenProductDetails: (product: Product) => void;
   onOpenPackageDetails: (pkg: GiftPackage) => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   packagesFirst = false,
+  onNavigate,
+  onSelectProduct,
   onOpenProductDetails,
   onOpenPackageDetails
 }) => {
-  const { visibleProducts, visiblePackages, packagesLoading, language } = useStore();
+  const { visibleProducts, visiblePackages, packagesLoading, activeBanners, language } = useStore();
   const isEn = language === 'en';
   const ProductHeading = packagesFirst ? 'h2' : 'h1';
   const PackageHeading = packagesFirst ? 'h1' : 'h2';
@@ -71,6 +76,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div data-testid="simple-storefront" className="space-y-7 sm:space-y-10 py-4 sm:py-6 w-full max-w-full overflow-hidden">
+      {!packagesFirst && activeBanners.length > 0 && (
+        <HeroBannerSlider onNavigate={onNavigate} onSelectProduct={onSelectProduct} />
+      )}
       {packagesFirst ? [packagesSection, productsSection] : [productsSection, packagesSection]}
     </div>
   );

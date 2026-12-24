@@ -213,13 +213,13 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
     );
   }
 
-  const aspectClass = 'aspect-[16/9] sm:aspect-[21/9] max-h-[540px]';
+  const aspectClass = 'aspect-[4/3] sm:aspect-[16/9] max-h-[640px]';
 
   return (
     <section
       aria-label={isRtl ? 'البنرات الترويجية الرئيسية' : 'Featured Storefront Banners'}
       data-testid="hero-banner-slider"
-      className="w-full max-w-full overflow-hidden pt-2 sm:pt-4 pb-4 sm:pb-8"
+      className="w-full max-w-full overflow-hidden"
       onMouseEnter={() => bannerSliderSettings.pauseOnHover && setIsPaused(true)}
       onMouseLeave={() => bannerSliderSettings.pauseOnHover && setIsPaused(false)}
     >
@@ -258,6 +258,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
 
                 const slideVisual = (
                   <div
+                    data-testid="hero-banner-visual"
                     className={`relative w-full ${aspectClass} overflow-hidden bg-gradient-to-tr from-[#FFF0F4] to-[#F8DDE6]`}
                   >
                     {banner.imageUrl ? (

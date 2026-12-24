@@ -640,6 +640,8 @@ const MainAppContent: React.FC = () => {
       return (
         <HomeView
           packagesFirst={currentTab === 'packages'}
+          onNavigate={handleNavigate}
+          onSelectProduct={handleSelectProduct}
           onOpenProductDetails={handleOpenProduct}
           onOpenPackageDetails={handleOpenPackage}
         />
@@ -886,6 +888,8 @@ const MainAppContent: React.FC = () => {
 
     return (
       <HomeView
+        onNavigate={handleNavigate}
+        onSelectProduct={handleSelectProduct}
         onOpenProductDetails={handleOpenProduct}
         onOpenPackageDetails={handleOpenPackage}
       />

@@ -412,13 +412,15 @@ const idxPackages = homeViewSrc.indexOf('id="packages-section"');
 assert(
   idxProducts !== -1 && idxPackages !== -1 &&
   homeViewSrc.includes('packagesFirst ? [packagesSection, productsSection] : [productsSection, packagesSection]') &&
-  !homeViewSrc.includes('<HeroBannerSlider') &&
+  homeViewSrc.includes('!packagesFirst && activeBanners.length > 0 &&') &&
+  homeViewSrc.includes('<HeroBannerSlider') &&
+  homeViewSrc.indexOf('<HeroBannerSlider') < homeViewSrc.indexOf('{packagesFirst ? [packagesSection, productsSection]') &&
   homeViewSrc.includes('visibleProducts.map((product)') &&
   homeViewSrc.includes('packagesFirst || visiblePackages.length > 0') &&
   homeViewSrc.includes('visiblePackages.map((pkg)') &&
   !homeViewSrc.includes('getBestSellerProducts') && !homeViewSrc.includes('.slice(') &&
   !homeViewSrc.includes('<OccasionsSection'),
-  '10.16 Home shows every visible item and switches section order without featured filtering or duplicate promotional sections'
+  '10.16 Home shows the active banner above all products, with packages-first ordering on the packages view'
 );
 
 const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf-8');
