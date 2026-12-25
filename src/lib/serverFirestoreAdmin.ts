@@ -480,6 +480,79 @@ function extractRestErrorStatus(errBody: string): string {
   return '';
 }
 
+// The Firebase Auth principal must use the client SDK's optimistic transactions.
+// The administrative REST beginTransaction endpoint requires IAM; do not grant IAM
+// or weaken Firestore Security Rules. The SDK retries on document version conflicts.
+let workerDbPromise: Promise<{ db: import('firebase/firestore/lite').Firestore; sdk: typeof import('firebase/firestore/lite') }> | null = null;
+async function getOrderWorkerFirestore() {
+  if (!workerDbPromise) {
+    workerDbPromise = (async () => {
+      const c = getOrderWorkerCredentials();
+      if (!c) throw new Error('Order worker is not configured');
+      const [appSdk, authSdk, sdk] = await Promise.all([import('firebase/app'), import('firebase/auth'), import('firebase/firestore/lite')]);
+      const name = 'flora-restricted-order-worker';
+      const app = appSdk.getApps().find(a => a.name === name) || appSdk.initializeApp(firebaseConfig, name);
+      const auth = authSdk.getAuth(app);
+      let user = auth.currentUser;
+      if (!user || user.uid !== c.uid) user = (await authSdk.signInWithEmailAndPassword(auth, c.email, c.password)).user;
+      const result = await user.getIdTokenResult();
+      if (user.uid !== c.uid || result.claims.aud !== firebaseConfig.projectId ||
+          result.claims.iss !== `https://securetoken.google.com/${firebaseConfig.projectId}` || result.signInProvider !== 'password') {
+        await authSdk.signOut(auth);
+        throw new Error('Order worker identity mismatch');
+      }
+      return { db: sdk.getFirestore(app, firebaseConfig.firestoreDatabaseId || '(default)'), sdk };
+    })().catch(() => { workerDbPromise = null; throw new Error('Order worker SDK authentication failed'); });
+  }
+  return workerDbPromise;
+}
+
+// Adapter is exported for a network-free unit test with a fake SDK transaction.
+export function createOrderWorkerTransactionAdapter(
+  tx: Pick<import('firebase/firestore/lite').Transaction, 'get' | 'set' | 'update'>,
+  ref: (collection: string, id: string) => import('firebase/firestore/lite').DocumentReference
+): FirestoreAdminTransactionContext {
+  const allowedRead = new Set(['orders', 'products', 'packages', 'coupons', 'storeSettings']);
+  const allowedUpdate = new Set(['orders', 'products', 'coupons']);
+  const reads = new Map<string, boolean>();
+  const key = (c: string, id: string) => `${c}/${id}`;
+  const clean = (d: Record<string, any>): Record<string, any> => JSON.parse(JSON.stringify(d));
+  return {
+    async get<D = Record<string, any>>(collection: string, id: string): Promise<D | null> {
+      if (!allowedRead.has(collection)) throw new Error('Order worker collection access denied');
+      const snapshot = await tx.get(ref(collection, id));
+      reads.set(key(collection, id), snapshot.exists());
+      return snapshot.exists() ? ({ ...snapshot.data(), id: snapshot.data()?.id ?? snapshot.id } as D) : null;
+    },
+    async query<D = Record<string, any>>(): Promise<D[]> { throw new Error('Order worker queries are restricted'); },
+    create(collection: string, id: string, data: Record<string, any>) {
+      if (collection === 'orders') {
+        // The prior missing-document read binds the write to an exists=false precondition.
+        if (reads.get(key(collection, id)) !== false) throw new Error('Order worker must read missing order before creating it');
+      } else if (collection !== 'adminAuditLogs') throw new Error('Order worker create denied');
+      // Audit records are create-only under Security Rules: existing IDs cannot be overwritten.
+      tx.set(ref(collection, id), clean(data));
+    },
+    set() { throw new Error('Order worker unrestricted set denied'); },
+    update(collection: string, id: string, data: Record<string, any>) {
+      if (!allowedUpdate.has(collection) || reads.get(key(collection, id)) !== true) throw new Error('Order worker update denied');
+      tx.update(ref(collection, id), clean(data));
+    },
+    delete() { throw new Error('Order worker delete denied'); }
+  };
+}
+
+async function runOrderWorkerSdkTransaction<T>(fn: (tx: FirestoreAdminTransactionContext) => Promise<T>, maxAttempts: number): Promise<T> {
+  const { db, sdk } = await getOrderWorkerFirestore();
+  try {
+    return await sdk.runTransaction(db, async tx => fn(createOrderWorkerTransactionAdapter(tx, (c, id) => sdk.doc(db, c, id))), { maxAttempts });
+  } catch (e: any) {
+    if (e?.code === 'aborted' || e?.code === 'failed-precondition') throw new FirestoreTransactionConflictError('تعارض متزامن أثناء حفظ الطلب. يرجى إعادة المحاولة.');
+    if (e?.code === 'permission-denied') throw new Error('تعذر حفظ الطلب بأمان: قواعد قاعدة البيانات رفضت المعاملة.');
+    throw e;
+  }
+}
+
 export async function runFirestoreAdminTransaction<T>(
   fn: (tx: FirestoreAdminTransactionContext) => Promise<T>,
   options?: {
@@ -493,6 +566,9 @@ export async function runFirestoreAdminTransaction<T>(
 
   const maxAttempts = Math.min(10, Math.max(1, options?.maxAttempts ?? 5));
   const authCtx: ServerAuthContext = options?.ctx ?? { preferServiceAccount: true };
+  if (authCtx.useOrderWorker && authCtx.preferServiceAccount !== false && !hasServerFirestorePrivilege() && getOrderWorkerCredentials()) {
+    return runOrderWorkerSdkTransaction(fn, maxAttempts);
+  }
   const authHeader = await resolveAuthHeader(authCtx);
   if (!authHeader) {
     throw new Error('بوابة الخادم الموثوقة لقاعدة البيانات غير مهيأة (FIREBASE_SERVICE_ACCOUNT_JSON).');
