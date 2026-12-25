@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, collection, getDocs, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
-import { reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
+import { fetchReportingOrders, reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
 import { catalogProductIsPublished, makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
@@ -5220,15 +5220,14 @@ app.post('/api/admin/reporting/sync', async (req, res) => {
   const auth = await requireAdminOrOwnerAuth(req, res);
   if (!auth) return;
   const config = reportingConfig();
-  if (!config || !hasServerFirestorePrivilege()) {
+  if (!config) {
     return res.status(503).json({ success: false, code: 'REPORTING_NOT_CONFIGURED', error: 'ربط SQL الآمن غير مهيأ بعد.' });
   }
   try {
     const limit = 2001;
-    // The strict transaction query fails on connection errors rather than treating failure as zero sales.
-    const orders = await runFirestoreAdminTransaction(tx => tx.query<Order>('orders', {
-      limit
-    }), { ctx: { preferServiceAccount: true } });
+    // Read-only, projected Firestore query using the verified administrator's token.
+    // Fail closed on query errors; never write a zero report based on failed reads.
+    const orders = await fetchReportingOrders(getFirestoreRestBase(), auth.token, limit);
     if (orders.length >= limit) {
       return res.status(409).json({ success: false, code: 'REPORT_TOO_LARGE', error: 'يلزم تقسيم قراءة الطلبات قبل المزامنة لتجنب تقرير ناقص.' });
     }

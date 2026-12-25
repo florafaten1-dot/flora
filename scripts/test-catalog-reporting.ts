@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { normalizeBulkDraftForSave, validateBulkProductDraft, matchImagesToDrafts, mapRowsToBulkDrafts } from '../src/lib/bulkProductUtils.js';
 import { makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from '../src/lib/googleCatalogFeed.js';
-import { summarizeDailyOrders, upsertDailyReport } from '../src/lib/serverReporting.js';
+import { fetchReportingOrders, summarizeDailyOrders, upsertDailyReport } from '../src/lib/serverReporting.js';
 import { buildProductJsonLd } from '../src/lib/seoMeta.js';
 import type { Order, Product } from '../src/types/index.js';
 
@@ -147,3 +147,66 @@ try {
   assert.equal(calls, 1);
 } finally { globalThis.fetch = originalFetch; }
 console.log('PASS: Riyadh daily aggregation, no duplicate or unpaid revenue and aggregate-only SQL payload');
+
+
+// Verify the new secret key format and caller-authorized, projection-only Firestore read.
+const projectedOrder = {
+  document: {
+    name: 'projects/test/databases/test/documents/orders/order-1',
+    fields: {
+      createdAt: { timestampValue: '2026-12-23T03:00:00Z' },
+      status: { stringValue: 'completed' },
+      paymentStatus: { stringValue: 'paid' },
+      total: { integerValue: '23' },
+      customerPhone: { stringValue: 'not-copied' }
+    }
+  }
+};
+try {
+  const reportBase = 'https://firestore.googleapis.com/v1/projects/test/databases/test/documents';
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, reportBase + ':runQuery');
+    assert.equal(options?.method, 'POST');
+    assert.equal((options?.headers as Record<string, string>).Authorization, 'Bearer verified-admin-test-token');
+    assert.equal(options?.redirect, 'error');
+    const query = JSON.parse(String(options?.body)).structuredQuery;
+    assert.deepEqual(query.from, [{ collectionId: 'orders' }]);
+    assert.deepEqual(query.select.fields.map((f: { fieldPath: string }) => f.fieldPath), ['createdAt', 'status', 'paymentStatus', 'total']);
+    assert.equal(query.limit, 2001);
+    return Response.json([projectedOrder]);
+  };
+  assert.deepEqual(await fetchReportingOrders(reportBase, 'verified-admin-test-token'), [{
+    id: 'order-1', createdAt: '2026-12-23T03:00:00Z', status: 'completed', paymentStatus: 'paid', total: 23
+  }]);
+  globalThis.fetch = async () => Response.json([{ readTime: '2026-12-23T03:00:00Z' }]);
+  assert.deepEqual(await fetchReportingOrders(reportBase, 'verified-admin-test-token'), []);
+  globalThis.fetch = async () => new Response(null, { status: 403 });
+  await assert.rejects(fetchReportingOrders(reportBase, 'verified-admin-test-token'));
+  globalThis.fetch = async () => new Response('not-json');
+  await assert.rejects(fetchReportingOrders(reportBase, 'verified-admin-test-token'));
+  globalThis.fetch = async () => Response.json([{ error: { status: 'UNAVAILABLE' } }]);
+  await assert.rejects(fetchReportingOrders(reportBase, 'verified-admin-test-token'));
+  globalThis.fetch = async () => Response.json([]);
+  await assert.rejects(fetchReportingOrders(reportBase, 'verified-admin-test-token'));
+  globalThis.fetch = async () => Response.json([{ document: { name: projectedOrder.document.name, fields: {} } }]);
+  await assert.rejects(fetchReportingOrders(reportBase, 'verified-admin-test-token'));
+  await assert.rejects(fetchReportingOrders(reportBase, ''));
+  globalThis.fetch = async (_url, options) => {
+    const headers = options?.headers as Record<string, string>;
+    assert.equal(headers.apikey, 'sb_secret_test-only');
+    assert.equal(headers.Authorization, undefined);
+    assert.equal(options?.redirect, 'error');
+    return new Response(null, { status: 201 });
+  };
+  await upsertDailyReport({ origin: 'https://test.supabase.co', key: 'sb_secret_test-only' }, rows);
+  globalThis.fetch = async (_url, options) => {
+    const headers = options?.headers as Record<string, string>;
+    assert.equal(headers.apikey, 'legacy-test-key');
+    assert.equal(headers.Authorization, 'Bearer legacy-test-key');
+    return new Response(null, { status: 201 });
+  };
+  await upsertDailyReport({ origin: 'https://test.supabase.co', key: 'legacy-test-key' }, rows);
+  globalThis.fetch = async () => new Response(null, { status: 401 });
+  await assert.rejects(upsertDailyReport({ origin: 'https://test.supabase.co', key: 'sb_secret_test-only' }, rows));
+} finally { globalThis.fetch = originalFetch; }
+console.log('PASS: restricted Firestore read with verified admin token, fail-closed errors, new/legacy Supabase key headers');
