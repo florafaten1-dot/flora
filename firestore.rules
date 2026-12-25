@@ -24,8 +24,66 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Reserved Firebase Auth UID; no staff or ordinary customer permissions.
+    function isOrderWorker() {
+      return request.auth != null && request.auth.uid == 'ViFiHfDUCthq18EyigLxtIZoeL72';
+    }
+
+    function workerOrderCreate(id, d) {
+      return isOrderWorker() && isValidId(id) && d.id == id &&
+        d.keys().hasAll(['id', 'orderNumber', 'userId', 'customerName', 'customerPhone', 'deliveryCity', 'deliveryDistrict', 'deliveryAddress', 'deliveryDate', 'items', 'subtotal', 'discountAmount', 'deliveryFee', 'total', 'paymentMethod', 'paymentStatus', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'orderNumber', 'userId', 'customerName', 'customerPhone', 'customerEmail', 'isGift', 'recipientName', 'recipientPhone', 'recipientAddress', 'deliveryCity', 'deliveryDistrict', 'deliveryAddress', 'deliveryAddressSnapshot', 'deliveryDate', 'deliveryTimeSlot', 'giftCardMessage', 'giftSenderName', 'surpriseRecipient', 'notes', 'items', 'itemProductIds', 'subtotal', 'deliveryFee', 'discountAmount', 'couponCode', 'tax', 'total', 'status', 'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+        d.orderNumber is string && d.orderNumber.size() <= 64 &&
+        (d.userId == null || (d.userId is string && d.userId.size() <= 128 && d.userId != request.auth.uid)) &&
+        d.customerName is string && d.customerName.size() >= 2 && d.customerName.size() <= 150 &&
+        d.customerPhone is string && d.customerPhone.size() >= 9 && d.customerPhone.size() <= 30 &&
+        d.deliveryCity is string && d.deliveryCity.size() <= 150 && d.deliveryCity.matches('.*مكة.*') &&
+        d.deliveryDistrict is string && d.deliveryDistrict.size() >= 2 && d.deliveryDistrict.size() <= 150 &&
+        d.deliveryAddress is string && d.deliveryAddress.size() >= 3 && d.deliveryAddress.size() <= 500 &&
+        d.deliveryDate is string && d.deliveryDate.size() <= 64 &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 50 && d.items[0] is map &&
+        d.subtotal is number && d.subtotal >= 0 && d.subtotal <= 500000 &&
+        d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
+        d.deliveryFee is number && d.deliveryFee >= 0 && d.deliveryFee <= 1000 &&
+        d.total is number && d.total >= 0 && d.total <= 501000 &&
+        d.paymentMethod == 'cod' && d.paymentStatus == 'unpaid' && d.status == 'new' &&
+        d.createdAt is string && d.createdAt.size() <= 64 && d.updatedAt is string && d.updatedAt.size() <= 64;
+    }
+    function workerStockUpdate(d, old) {
+      return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['stock', 'colors', 'lastOrderId', 'updatedAt']) &&
+        'lastOrderId' in d && isValidId(d.lastOrderId) &&
+        (!('stock' in d) || (d.stock is number && d.stock >= 0 && (!('stock' in old) || d.stock <= old.stock))) &&
+        (!d.diff(old).affectedKeys().hasAny(['colors']) || ('colors' in old && d.colors is list && old.colors is list && d.colors.size() == old.colors.size() && d.colors.size() <= 100)) &&
+        !exists(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        existsAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data.id == d.lastOrderId;
+    }
+    function workerCouponUpdate(id, d, old) {
+      return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['usageCount', 'lastOrderId', 'updatedAt']) &&
+        'lastOrderId' in d && isValidId(d.lastOrderId) && d.usageCount is number &&
+        d.usageCount == (('usageCount' in old) ? old.usageCount + 1 : 1) &&
+        !exists(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        existsAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data.couponCode == id;
+    }
+    function workerStatusUpdate(d, old) {
+      return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        d.status in ['new', 'pending_payment', 'paid', 'processing', 'out_for_delivery', 'completed', 'cancelled', 'refunded'] &&
+        d.updatedAt is string && d.updatedAt.size() <= 64;
+    }
+    function workerOrderAudit(id, d) {
+      return isOrderWorker() && isValidId(id) && d.id == id &&
+        d.keys().hasAll(['id', 'actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'previousValue', 'newValue', 'details', 'createdAt']) &&
+        d.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'previousValue', 'newValue', 'details', 'createdAt']) &&
+        isValidId(d.actorUid) && d.actorRole in ['owner','admin','employee'] && d.action == 'update_order_status' &&
+        d.targetCollection == 'orders' && isValidId(d.targetId) &&
+        existsAfter(/databases/$(database)/documents/orders/$(d.targetId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(d.targetId)).data.status == d.newValue &&
+        d.createdAt is string && d.createdAt.size() <= 64;
+    }
+
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && request.auth.uid != 'ViFiHfDUCthq18EyigLxtIZoeL72';
     }
 
     function isEmailVerified() {
@@ -862,7 +920,7 @@ service cloud.firestore {
       allow get: if isValidId(productId);
       allow list: if true;
       allow create: if isValidId(productId) && isStaff() && isValidProduct(incoming());
-      allow update: if isValidId(productId) && isStaff() && isValidProduct(incoming());
+      allow update: if isValidId(productId) && ((isStaff() && isValidProduct(incoming())) || workerStockUpdate(incoming(), existing()));
       allow delete: if isValidId(productId) && isStaff();
     }
 
@@ -909,10 +967,10 @@ service cloud.firestore {
     // 6. Coupons & Discounts (Staff read-only for employees, Admin CRUD; checkout validated server-side)
     // ==========================================
     match /coupons/{couponId} {
-      allow get: if isStaff() && isValidId(couponId);
+      allow get: if isValidId(couponId) && (isStaff() || isOrderWorker());
       allow list: if isStaff();
       allow create: if isValidId(couponId) && isAdmin() && isValidCoupon(incoming());
-      allow update: if isValidId(couponId) && isAdmin() && isValidCoupon(incoming());
+      allow update: if isValidId(couponId) && ((isAdmin() && isValidCoupon(incoming())) || workerCouponUpdate(couponId, incoming(), existing()));
       allow delete: if isValidId(couponId) && isAdmin();
     }
 
@@ -920,19 +978,19 @@ service cloud.firestore {
     // 7. Orders (Server-Only Creation & Status Transitions via /api/orders/*; Strict PII Read Isolation)
     // ==========================================
     match /orders/{orderId} {
-      allow create: if false;
+      allow create: if workerOrderCreate(orderId, incoming());
 
-      allow list: if isStaff() || (
+      allow list: if isOrderWorker() || isStaff() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
       );
 
       allow get: if isValidId(orderId) && (
-        isStaff() || (
+        isOrderWorker() || isStaff() || (
           isAuthenticated() && existing().userId == request.auth.uid
         )
       );
 
-      allow update: if false;
+      allow update: if isValidId(orderId) && workerStatusUpdate(incoming(), existing());
       allow delete: if isValidId(orderId) && isAdmin();
     }
 
@@ -1225,11 +1283,9 @@ service cloud.firestore {
 
     match /adminAuditLogs/{logId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(logId) &&
-        isAdmin() &&
-        isValidAdminAuditLog(incoming()) &&
-        incoming().id == logId &&
-        incoming().actorUid == request.auth.uid;
+      allow create: if workerOrderAudit(logId, incoming()) || (isValidId(logId) &&
+        isAdmin() && isValidAdminAuditLog(incoming()) &&
+        incoming().id == logId && incoming().actorUid == request.auth.uid);
       allow update, delete: if false;
     }
 
@@ -1255,3 +1311,4 @@ service cloud.firestore {
     }
   }
 }
+

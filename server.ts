@@ -130,6 +130,8 @@ import {
   getFirestoreEmulatorHost,
   getFirestoreRestBase,
   hasServerFirestorePrivilege,
+  hasOrderFirestorePrivilege,
+  isOrderWorkerUid,
   listFirestoreCollectionServer,
   patchFirestoreDocServer,
   runFirestoreAdminTransaction,
@@ -446,6 +448,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     throw new TokenVerificationError('Firebase ID token subject (uid) is missing.');
   }
 
+  if (isOrderWorkerUid(payload.sub)) throw new TokenVerificationError('This identity is reserved for server orders.');
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
@@ -1224,7 +1227,7 @@ app.post('/api/orders/create', async (req, res) => {
     }
 
     // 4. Require authoritative server-side database privilege for transactional order creation
-    if (!hasServerFirestorePrivilege()) {
+    if (!hasOrderFirestorePrivilege()) {
       return res.status(503).json({
         success: false,
         code: 'ORDER_SERVICE_UNCONFIGURED',
@@ -1232,7 +1235,7 @@ app.post('/api/orders/create', async (req, res) => {
       });
     }
 
-    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true, useOrderWorker: true };
 
     // 5. Identifiers
     const timestamp = new Date().toISOString();
@@ -1263,7 +1266,7 @@ app.post('/api/orders/create', async (req, res) => {
     try {
       await runFirestoreAdminTransaction(
         async (tx) => {
-          let minOrderAmount = 20;
+          let minOrderAmount = 0;
           let freeDeliveryThreshold = 120;
           let deliveryFeeDefault = 20;
           let storeCities: any[] = [];
@@ -1390,6 +1393,8 @@ app.post('/api/orders/create', async (req, res) => {
           let affiliateDoc: Record<string, any> | null = null;
           let affiliateFromCouponField = false;
           if (affiliateLookupCode && /^[A-Z0-9_-]{2,64}$/.test(affiliateLookupCode)) {
+            // The limited identity must never read private affiliate bank details.
+            if (!hasServerFirestorePrivilege()) throw new Error('تعذر التحقق من كود المسوق حالياً. يرجى المحاولة لاحقاً.');
             const affMatches = await tx.query<Record<string, any>>('affiliates', {
               whereField: 'referralCode',
               whereOp: 'EQUAL',
@@ -2012,8 +2017,8 @@ app.post('/api/coupons/validate', async (req, res) => {
 
     let cData: any = null;
     let couponId = rawCode;
-    if (hasServerFirestorePrivilege()) {
-      cData = await getFirestoreDocServer<any>('coupons', rawCode, { preferServiceAccount: true }).catch(() => null);
+    if (hasOrderFirestorePrivilege()) {
+      cData = await getFirestoreDocServer<any>('coupons', rawCode, { preferServiceAccount: true, useOrderWorker: true }).catch(() => null);
     }
     if (!cData) {
       const serverDb = getServerFirestore();
@@ -2189,7 +2194,7 @@ app.post('/api/orders/track', async (req, res) => {
       });
     }
 
-    if (!hasServerFirestorePrivilege()) {
+    if (!hasOrderFirestorePrivilege()) {
       // Fallback for signed-in own orders when SA is absent
       if (authUser) {
         const ctx: ServerAuthContext = { userIdToken: authUser.token, preferServiceAccount: false };
@@ -2216,7 +2221,7 @@ app.post('/api/orders/track', async (req, res) => {
       });
     }
 
-    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true, useOrderWorker: true };
     let candidate: Order | null = null;
     if (/^[a-zA-Z0-9_-]{1,128}$/.test(rawTerm)) {
       candidate = await getFirestoreDocServer<Order>('orders', rawTerm, adminCtx).catch(() => null);
@@ -2285,14 +2290,14 @@ app.post('/api/orders/status', async (req, res) => {
     if (!(ALLOWED_ORDER_STATUSES as readonly string[]).includes(nextStatus)) {
       return res.status(400).json({ success: false, error: 'حالة الطلب المطلوبة غير صالحة.' });
     }
-    if (!hasServerFirestorePrivilege()) {
+    if (!hasOrderFirestorePrivilege()) {
       return res.status(503).json({
         success: false,
         error: 'بوابة تحديث الطلبات على الخادم غير مهيأة حالياً.'
       });
     }
 
-    const adminCtx: ServerAuthContext = { preferServiceAccount: true };
+    const adminCtx: ServerAuthContext = { preferServiceAccount: true, useOrderWorker: true };
     const nowIso = new Date().toISOString();
 
     let updatedOrderSnapshot: Record<string, any> | null = null;
@@ -2320,6 +2325,7 @@ app.post('/api/orders/status', async (req, res) => {
         let ledgerDoc: Record<string, any> | null = null;
 
         if (affId && commission > 0) {
+          if (!hasServerFirestorePrivilege()) throw new Error('تعذر تعديل طلب مرتبط بعمولة مسوق حتى تفعيل الهوية المالية المخصصة.');
           affDoc = await tx.get<Record<string, any>>('affiliates', affId);
           ledgerDoc = await tx.get<Record<string, any>>('affiliateTransactions', ledgerId);
         }
@@ -5440,3 +5446,4 @@ if (!process.env.VERCEL && !process.env.SKIP_SERVER_LISTEN) {
 }
 
 export default app;
+

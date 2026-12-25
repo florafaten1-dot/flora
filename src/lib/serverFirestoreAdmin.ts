@@ -32,6 +32,60 @@ export function getEmailServiceAccount(): ServiceAccountCredentials | null {
   return null;
 }
 
+// A deliberately separate Firebase Authentication identity. It does not carry IAM
+// or shop staff privileges: Firestore Security Rules authorize only order operations.
+interface OrderWorkerCredentials { uid: string; email: string; password: string }
+let workerToken: { token: string; uid: string; expiresAtMs: number } | null = null;
+let pendingWorkerToken: Promise<string> | null = null;
+function getOrderWorkerCredentials(): OrderWorkerCredentials | null {
+  try {
+    const c = JSON.parse(process.env.FIREBASE_ORDER_WORKER_JSON || 'null');
+    if (c && typeof c.uid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(c.uid) &&
+        typeof c.email === 'string' && c.email.endsWith('@florafaten.store') &&
+        typeof c.password === 'string' && c.password.length >= 32 &&
+        firebaseConfig.projectId && firebaseConfig.apiKey) return c;
+  } catch { /* Missing or invalid secret means not configured. */ }
+  return null;
+}
+export function isOrderWorkerUid(uid: string): boolean {
+  return getOrderWorkerCredentials()?.uid === uid;
+}
+export function hasOrderFirestorePrivilege(): boolean {
+  return hasServerFirestorePrivilege() || Boolean(getOrderWorkerCredentials());
+}
+async function getOrderWorkerIdToken(): Promise<string> {
+  const c = getOrderWorkerCredentials();
+  if (!c) throw new Error('Order worker is not configured');
+  const now = Date.now();
+  if (workerToken?.uid === c.uid && workerToken.expiresAtMs > now + 60_000) return workerToken.token;
+  if (pendingWorkerToken) return pendingWorkerToken;
+  pendingWorkerToken = (async () => {
+    let response: Response;
+    try {
+      response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseConfig.apiKey)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: c.email, password: c.password, returnSecureToken: true }),
+        signal: AbortSignal.timeout(8000), redirect: 'error'
+      });
+    } catch { throw new Error('Order worker authentication unavailable'); }
+    if (!response.ok) throw new Error(`Order worker authentication failed (${response.status})`);
+    const data = await response.json();
+    if (data.localId !== c.uid || typeof data.idToken !== 'string') throw new Error('Order worker identity mismatch');
+    const exp = Number(data.expiresIn);
+    if (!Number.isFinite(exp) || exp <= 60 || exp > 3600) throw new Error('Order worker token expiry invalid');
+    let claims: any;
+    try { const parts = data.idToken.split('.'); if (parts.length !== 3) throw new Error(); claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); }
+    catch { throw new Error('Order worker token invalid'); }
+    if (claims.sub !== c.uid || claims.aud !== firebaseConfig.projectId ||
+        claims.iss !== `https://securetoken.google.com/${firebaseConfig.projectId}` ||
+        claims.firebase?.sign_in_provider !== 'password') throw new Error('Order worker token identity mismatch');
+    // Firestore verifies the ID token signature and applies the exact UID rules.
+    workerToken = { token: data.idToken, uid: c.uid, expiresAtMs: now + exp * 1000 };
+    return workerToken.token;
+  })();
+  try { return await pendingWorkerToken; } finally { pendingWorkerToken = null; }
+}
+
 export function getFirestoreEmulatorHost(): string | null {
   const raw = process.env.FIRESTORE_EMULATOR_HOST?.trim();
   if (!raw) return null;
@@ -196,6 +250,8 @@ export interface ServerAuthContext {
   bearerToken?: string | null;
   userIdToken?: string | null;
   preferServiceAccount?: boolean;
+  /** Opt-in only for the checkout, tracking, ordinary coupon and order-status endpoints. */
+  useOrderWorker?: boolean;
 }
 
 async function resolveAuthHeader(ctx?: ServerAuthContext): Promise<string | null> {
@@ -209,6 +265,9 @@ async function resolveAuthHeader(ctx?: ServerAuthContext): Promise<string | null
     if (getFirestoreEmulatorHost()) {
       return 'Bearer owner';
     }
+  }
+  if (ctx?.useOrderWorker === true && ctx.preferServiceAccount !== false && getOrderWorkerCredentials()) {
+    return `Bearer ${await getOrderWorkerIdToken()}`;
   }
   const callerToken = ctx?.bearerToken || ctx?.userIdToken;
   if (callerToken) {
@@ -235,6 +294,7 @@ export async function getFirestoreDocServer<T = Record<string, any>>(
     signal: AbortSignal.timeout(8000)
   });
 
+  if (res.status === 403 && ctx?.useOrderWorker) throw new Error('Order worker access denied');
   if (res.status === 404 || res.status === 403) return null;
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -368,6 +428,7 @@ export async function listFirestoreCollectionServer<T = Record<string, any>>(
   });
 
   if (!res.ok) {
+    if (ctx?.useOrderWorker) throw new Error(`Order worker query failed (${res.status})`);
     return [];
   }
 
@@ -645,3 +706,4 @@ export async function runFirestoreAdminTransaction<T>(
 
   throw new FirestoreTransactionConflictError('تجاوزت المعاملة الحد الأقصى لمحاولات التزامن.');
 }
+
