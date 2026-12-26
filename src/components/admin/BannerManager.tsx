@@ -111,7 +111,7 @@ export const BannerManager: React.FC = () => {
     isActive: true,
     startDate: '',
     endDate: '',
-    objectFit: 'cover'
+    objectFit: 'contain'
   });
 
   const desktopFileInputRef = useRef<HTMLInputElement>(null);
@@ -152,7 +152,7 @@ export const BannerManager: React.FC = () => {
       isActive: true,
       startDate: '',
       endDate: '',
-      objectFit: 'cover'
+      objectFit: 'contain'
     });
     setErrorMessage(null);
     setIsModalOpen(true);
@@ -178,7 +178,7 @@ export const BannerManager: React.FC = () => {
       isActive: banner.isActive !== false,
       startDate: banner.startDate ? banner.startDate.slice(0, 10) : '',
       endDate: banner.endDate ? banner.endDate.slice(0, 10) : '',
-      objectFit: banner.objectFit || 'cover'
+      objectFit: 'contain'
     });
     setErrorMessage(null);
     setIsModalOpen(true);
@@ -600,7 +600,7 @@ export const BannerManager: React.FC = () => {
                     <img
                       src={banner.imageUrl}
                       alt={banner.altText}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain"
                     />
                     {banner.mobileImageUrl && (
                       <span
@@ -783,7 +783,7 @@ export const BannerManager: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
                       <Monitor className="w-4 h-4 text-[#AD647D]" />
-                      <span>1. صورة البنر للكمبيوتر (مطلوبة - المقاس المثالي 1920×820 أو 21:9)</span>
+                      <span>1. صورة البنر للكمبيوتر (مطلوبة — تُعرض كاملة دون قص)</span>
                     </label>
                     <button
                       type="button"
@@ -831,7 +831,7 @@ export const BannerManager: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
                       <Smartphone className="w-4 h-4 text-[#C9A46A]" />
-                      <span>صورة خاصة للجوال (اختيارية - نسبة 16:9)</span>
+                      <span>صورة خاصة للجوال (اختيارية — مناسبة للصور الطولية)</span>
                     </label>
                     <button
                       type="button"
@@ -1233,33 +1233,35 @@ export const BannerManager: React.FC = () => {
                   </div>
 
                   <div
-                    className={`mx-auto rounded-2xl overflow-hidden border border-[#F8DDE6] shadow-md relative bg-black/10 transition-all ${
-                      previewMode === 'mobile' ? 'max-w-xs aspect-[16/9]' : 'w-full aspect-[21/9]'
-                    }`}
+                    dir="rtl"
+                    className={`mx-auto rounded-2xl overflow-hidden border border-[#F8DDE6] shadow-sm bg-[#FFFDFD] grid ${previewMode === 'mobile' ? 'max-w-xs grid-cols-1' : (formData.title || formData.subtitle || (formData.showCtaButton && formData.linkType !== 'none' && formData.buttonText.trim())) ? 'w-full grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]' : 'w-full grid-cols-1'}`}
                   >
-                    <img
-                      src={
-                        previewMode === 'mobile' && formData.mobileImageUrl
-                          ? formData.mobileImageUrl
-                          : formData.imageUrl
-                      }
-                      alt="معاينة"
-                      className="w-full h-full object-cover"
-                    />
+                    <div className={`flex items-center justify-center min-w-0 overflow-hidden bg-gradient-to-br from-[#F3E3E4] via-[#FCF6F2] to-[#EFDCE5] p-2 ${previewMode === 'mobile' ? 'h-[340px]' : 'order-2 h-72'}`}>
+                      <img
+                        src={
+                          previewMode === 'mobile' && formData.mobileImageUrl
+                            ? formData.mobileImageUrl
+                            : formData.imageUrl
+                        }
+                        alt="معاينة"
+                        className="block max-w-full max-h-full w-auto h-auto object-contain object-center shadow-sm"
+                      />
+                    </div>
                     {(formData.title ||
                       formData.subtitle ||
                       (formData.showCtaButton && formData.linkType !== 'none' && formData.buttonText.trim())) && (
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/20 to-transparent flex flex-col justify-end p-4 text-white text-right">
+                      <div className={`flex flex-col justify-center min-w-0 gap-2 p-4 text-right bg-[#FFFDFD] ${previewMode === 'mobile' ? 'border-t border-[#F0DAE2]' : 'order-1'}`}>
+                        <div className="h-px w-8 bg-[#C9A46A]" aria-hidden="true" />
                         {formData.title && (
-                          <h4 className="text-sm sm:text-base font-bold font-serif-lux">{formData.title}</h4>
+                          <h4 className="text-base font-bold font-serif-lux text-[#2D141E] break-words">{formData.title}</h4>
                         )}
                         {formData.subtitle && (
-                          <p className="text-[10px] sm:text-xs text-pink-100 line-clamp-1">{formData.subtitle}</p>
+                          <p className="text-xs text-[#6B4050] leading-relaxed break-words">{formData.subtitle}</p>
                         )}
                         {formData.showCtaButton &&
                           formData.linkType !== 'none' &&
                           formData.buttonText.trim() && (
-                            <span className="mt-1.5 text-[10px] font-bold px-3 py-1 bg-gradient-to-r from-[#AD647D] to-[#E7A0B4] rounded-full self-start">
+                            <span className="mt-1 text-xs font-bold px-4 py-2 bg-[#AD647D] rounded-full self-start text-white break-words max-w-full">
                               {formData.buttonText.trim()}
                             </span>
                           )}

@@ -213,8 +213,6 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
     );
   }
 
-  const aspectClass = 'aspect-[4/3] sm:aspect-[16/9] max-h-[640px]';
-
   return (
     <section
       aria-label={isRtl ? 'البنرات الترويجية الرئيسية' : 'Featured Storefront Banners'}
@@ -237,7 +235,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                 bannerSliderSettings.transitionEffect === 'slide'
                   ? 'transition-transform duration-500 ease-out'
                   : 'transition-all duration-700 ease-in-out'
-              }`}
+              } motion-reduce:transition-none`}
               style={{
                 transform: `translateX(${isRtl ? currentIndex * 100 : -currentIndex * 100}%)`
               }}
@@ -256,62 +254,62 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                     ? ArrowLeft
                     : ArrowRight;
 
+                const hasCopy = Boolean(localizedTitle || localizedSubtitle || showCtaButton);
                 const slideVisual = (
                   <div
                     data-testid="hero-banner-visual"
-                    className={`relative w-full ${aspectClass} overflow-hidden bg-gradient-to-tr from-[#FFF0F4] to-[#F8DDE6]`}
+                    className={`grid min-w-0 w-full bg-[#FFF9FA] ${hasCopy ? 'md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]' : 'grid-cols-1'}`}
                   >
-                    {banner.imageUrl ? (
-                      <picture>
-                        {banner.mobileImageUrl && (
-                          <source media="(max-width: 640px)" srcSet={banner.mobileImageUrl} />
-                        )}
-                        <img
-                          src={banner.imageUrl}
-                          alt={localizedAlt || localizedTitle || 'Flora Faten'}
-                          loading={index === 0 ? 'eager' : 'lazy'}
-                          decoding="async"
-                          {...(index === 0 ? { fetchPriority: 'high' as const } : {})}
-                          className="w-full h-full object-cover group-hover:scale-[1.015] transition-transform duration-700 ease-out pointer-events-none"
-                          style={{ objectFit: banner.objectFit || 'cover' }}
-                        />
-                      </picture>
-                    ) : (
-                      <div className="w-full h-full bg-gradient-to-r from-[#2D141E] via-[#4A2030] to-[#5D2B3D] flex items-center justify-center p-8 relative overflow-hidden">
-                        <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#FFF_1px,transparent_1px)] [background-size:20px_20px]" />
-                      </div>
-                    )}
+                    {/* Product photograph: never crop or stretch, including older banners. */}
+                    <div
+                      className={`relative flex min-w-0 h-[clamp(300px,106vw,475px)] md:h-[clamp(420px,43vw,560px)] items-center justify-center overflow-hidden bg-gradient-to-br from-[#F3E3E4] via-[#FCF6F2] to-[#EFDCE5] p-2 sm:p-4 ${hasCopy ? 'md:order-2' : ''}`}
+                    >
+                      {banner.imageUrl ? (
+                        <picture className="flex w-full h-full min-w-0 items-center justify-center">
+                          {banner.mobileImageUrl && (
+                            <source media="(max-width: 767px)" srcSet={banner.mobileImageUrl} />
+                          )}
+                          <img
+                            src={banner.imageUrl}
+                            alt={localizedAlt || localizedTitle || 'Flora Faten'}
+                            loading={index === 0 ? 'eager' : 'lazy'}
+                            decoding="async"
+                            {...(index === 0 ? { fetchPriority: 'high' as const } : {})}
+                            data-testid="hero-banner-image"
+                            className="block w-auto h-auto max-w-full max-h-full object-contain object-center shadow-sm pointer-events-none"
+                          />
+                        </picture>
+                      ) : (
+                        <Sparkles className="w-12 h-12 text-[#C9A46A]" aria-hidden="true" />
+                      )}
+                    </div>
 
-                    {/* Text & CTA Overlay */}
-                    {(localizedTitle || localizedSubtitle || showCtaButton) && (
+                    {/* A separate text area keeps the entire product image visible. */}
+                    {hasCopy && (
                       <div
-                        className={`absolute inset-0 bg-gradient-to-t from-black/65 via-black/25 to-transparent flex flex-col justify-end sm:justify-center p-4 sm:p-8 md:p-12 text-white text-start ${
-                          isRtl
-                            ? 'sm:bg-gradient-to-l sm:from-black/65 sm:via-black/25 sm:to-transparent'
-                            : 'sm:bg-gradient-to-r sm:from-black/65 sm:via-black/25 sm:to-transparent'
-                        }`}
+                        className="relative flex min-w-0 flex-col justify-center text-start bg-[#FFFDFD] border-t md:border-t-0 border-[#F0DAE2] px-5 py-5 sm:px-8 sm:py-7 md:order-1 md:px-10 lg:px-14"
+                        dir={isRtl ? 'rtl' : 'ltr'}
                       >
-                        <div className="max-w-xl space-y-2 sm:space-y-3 animate-fadeIn">
+                        <div className="w-full min-w-0 space-y-2.5 md:space-y-5">
+                          <div className="w-9 h-px bg-[#C9A46A] md:w-14" aria-hidden="true" />
                           {localizedTitle && (
-                            <h2 className="text-base sm:text-2xl md:text-3xl lg:text-4xl font-black font-serif-lux leading-tight drop-shadow-md">
+                            <h2 className="text-xl sm:text-2xl md:text-3xl lg:text-4xl font-bold font-serif-lux leading-tight text-[#2D141E] break-words">
                               {localizedTitle}
                             </h2>
                           )}
-
                           {localizedSubtitle && (
-                            <p className="text-xs sm:text-sm md:text-base text-pink-100/95 line-clamp-2 max-w-lg drop-shadow-sm font-medium">
+                            <p className="text-sm sm:text-base text-[#6B4050] leading-relaxed max-w-lg break-words">
                               {localizedSubtitle}
                             </p>
                           )}
-
                           {showCtaButton && (
-                            <div className="pt-1.5 sm:pt-2">
+                            <div className="pt-1 sm:pt-2">
                               <span
                                 data-testid={`banner-cta-${banner.id}`}
-                                className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-gradient-to-r from-[#AD647D] to-[#E7A0B4] text-white text-[11px] sm:text-xs font-bold shadow-md hover:brightness-110 active:scale-95 transition-all"
+                                className="inline-flex min-h-11 max-w-full items-center gap-2.5 px-5 sm:px-6 py-2.5 rounded-full bg-[#AD647D] text-white text-sm font-bold shadow-sm transition-colors group-hover:bg-[#94536B]"
                               >
-                                <span>{trimmedButtonText}</span>
-                                <CtaArrow className="w-3.5 h-3.5 shrink-0" />
+                                <span className="min-w-0 break-words">{trimmedButtonText}</span>
+                                <CtaArrow className="w-4 h-4 shrink-0" />
                               </span>
                             </div>
                           )}
@@ -326,6 +324,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                     key={banner.id}
                     data-testid={`hero-banner-slide-${index}`}
                     className="w-full min-w-full shrink-0 relative overflow-hidden"
+                    aria-hidden={index !== currentIndex}
                   >
                     {dest.isExternalHttp ? (
                       <a
@@ -333,7 +332,8 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label={localizedTitle || trimmedButtonText || 'Flora Faten'}
-                        className="block w-full h-full focus:outline-hidden"
+                        className="block w-full h-full focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-[#AD647D]"
+                        tabIndex={index === currentIndex ? 0 : -1}
                       >
                         {slideVisual}
                       </a>
@@ -341,7 +341,7 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
                       <div
                         onClick={() => hasClickAction && handleInternalBannerClick(banner)}
                         role={hasClickAction ? 'button' : undefined}
-                        tabIndex={hasClickAction ? 0 : undefined}
+                        tabIndex={hasClickAction ? (index === currentIndex ? 0 : -1) : undefined}
                         onKeyDown={(e) => {
                           if (hasClickAction && (e.key === 'Enter' || e.key === ' ')) {
                             e.preventDefault();
@@ -359,82 +359,54 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
             </div>
           </div>
 
-          {/* Navigation Arrows */}
-          {bannerSliderSettings.showArrows && totalBanners > 1 && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  goToPrev();
-                }}
-                className={`absolute ${
-                  isRtl ? 'right-2 sm:right-4' : 'left-2 sm:left-4'
-                } top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/85 hover:bg-white text-[#AD647D] backdrop-blur-md shadow-md flex items-center justify-center transition-all opacity-85 hover:opacity-100 hover:scale-105 active:scale-95 z-20 cursor-pointer`}
-                aria-label={isRtl ? 'البنر السابق' : 'Previous banner'}
-              >
-                {isRtl ? (
-                  <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
-                ) : (
-                  <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
-                )}
-              </button>
+          {/* Controls stay outside the photograph and CTA on every screen size. */}
+          {totalBanners > 1 && (bannerSliderSettings.showArrows || bannerSliderSettings.showDots) && (
+            <div className="flex items-center justify-center gap-3 sm:gap-5 border-t border-[#F0DAE2] bg-[#FFFDFD] px-3 py-2.5">
+              {bannerSliderSettings.showArrows && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); goToPrev(); }}
+                  className="shrink-0 w-11 h-11 rounded-full border border-[#E9CBD5] text-[#AD647D] hover:bg-[#FFF0F4] focus-visible:ring-2 focus-visible:ring-[#AD647D] flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label={isRtl ? 'البنر السابق' : 'Previous banner'}
+                >
+                  {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  goToNext();
-                }}
-                className={`absolute ${
-                  isRtl ? 'left-2 sm:left-4' : 'right-2 sm:right-4'
-                } top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/85 hover:bg-white text-[#AD647D] backdrop-blur-md shadow-md flex items-center justify-center transition-all opacity-85 hover:opacity-100 hover:scale-105 active:scale-95 z-20 cursor-pointer`}
-                aria-label={isRtl ? 'البنر التالي' : 'Next banner'}
-              >
-                {isRtl ? (
-                  <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
-                ) : (
-                  <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
-                )}
-              </button>
-            </>
-          )}
+              {bannerSliderSettings.showDots && (
+                <div className="flex min-w-0 flex-wrap items-center justify-center gap-0.5">
+                  {activeBanners.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); goToIndex(idx); }}
+                      className="inline-flex items-center justify-center min-w-8 h-10 px-1.5 rounded-full focus-visible:ring-2 focus-visible:ring-[#AD647D] cursor-pointer"
+                      aria-current={idx === currentIndex ? 'true' : undefined}
+                      aria-label={isRtl ? `الانتقال إلى البنر ${idx + 1}` : `Go to slide ${idx + 1}`}
+                    >
+                      <span className={`h-2 rounded-full transition-all duration-300 ${idx === currentIndex ? 'w-6 bg-[#AD647D]' : 'w-2 bg-[#E6C9D3] hover:bg-[#C9A46A]'}`} />
+                    </button>
+                  ))}
+                </div>
+              )}
 
-          {/* Dot Indicators */}
-          {bannerSliderSettings.showDots && totalBanners > 1 && (
-            <div className="absolute bottom-2.5 sm:bottom-4 inset-x-0 flex items-center justify-center gap-1.5 sm:gap-2 z-20 pointer-events-none">
-              <div className="flex items-center gap-1.5 p-1 rounded-full bg-black/25 backdrop-blur-md pointer-events-auto">
-                {activeBanners.map((_, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      goToIndex(idx);
-                    }}
-                    className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                      idx === currentIndex
-                        ? 'w-6 bg-[#C9A46A] shadow-xs'
-                        : 'w-2 bg-white/60 hover:bg-white'
-                    }`}
-                    aria-label={isRtl ? `الانتقال إلى البنر ${idx + 1}` : `Go to slide ${idx + 1}`}
-                  />
-                ))}
-              </div>
+              {bannerSliderSettings.showArrows && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); goToNext(); }}
+                  className="shrink-0 w-11 h-11 rounded-full border border-[#E9CBD5] text-[#AD647D] hover:bg-[#FFF0F4] focus-visible:ring-2 focus-visible:ring-[#AD647D] flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label={isRtl ? 'البنر التالي' : 'Next banner'}
+                >
+                  {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
+                </button>
+              )}
+
+              {!bannerSliderSettings.showDots && (
+                <span className="text-xs text-[#6B4050] tabular-nums" dir="ltr">{currentIndex + 1} / {totalBanners}</span>
+              )}
+              {isPaused && <Pause className="w-3 h-3 text-[#C9A46A] shrink-0" aria-hidden="true" />}
             </div>
           )}
-
-          {/* Slide Counter */}
-          <div
-            className={`absolute top-2.5 sm:top-3 ${
-              isRtl ? 'left-2.5 sm:left-3' : 'right-2.5 sm:right-3'
-            } bg-black/40 backdrop-blur-md text-white text-[10px] sm:text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1.5 z-20 pointer-events-none tabular-nums`}
-          >
-            <span>
-              {currentIndex + 1} / {totalBanners}
-            </span>
-            {isPaused && <Pause className="w-2.5 h-2.5 text-amber-300 animate-pulse" />}
-          </div>
         </div>
       </div>
     </section>
