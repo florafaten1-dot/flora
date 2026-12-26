@@ -32,7 +32,7 @@ service cloud.firestore {
     function workerOrderCreate(id, d) {
       return isOrderWorker() && isValidId(id) && d.id == id &&
         d.keys().hasAll(['id', 'orderNumber', 'userId', 'customerName', 'customerPhone', 'deliveryCity', 'deliveryDistrict', 'deliveryAddress', 'deliveryDate', 'items', 'subtotal', 'discountAmount', 'deliveryFee', 'total', 'paymentMethod', 'paymentStatus', 'status', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['id', 'orderNumber', 'userId', 'customerName', 'customerPhone', 'customerEmail', 'isGift', 'recipientName', 'recipientPhone', 'recipientAddress', 'deliveryCity', 'deliveryDistrict', 'deliveryAddress', 'deliveryAddressSnapshot', 'deliveryDate', 'deliveryTimeSlot', 'giftCardMessage', 'giftSenderName', 'surpriseRecipient', 'notes', 'items', 'itemProductIds', 'subtotal', 'deliveryFee', 'discountAmount', 'couponCode', 'tax', 'total', 'status', 'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['id', 'orderNumber', 'userId', 'customerName', 'customerPhone', 'customerEmail', 'isGift', 'recipientName', 'recipientPhone', 'recipientAddress', 'deliveryCity', 'deliveryDistrict', 'deliveryAddress', 'deliveryAddressSnapshot', 'deliveryDate', 'deliveryTimeSlot', 'giftCardMessage', 'giftSenderName', 'surpriseRecipient', 'notes', 'items', 'itemProductIds', 'inventoryReservation', 'subtotal', 'deliveryFee', 'discountAmount', 'couponCode', 'tax', 'total', 'status', 'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt']) &&
         d.orderNumber is string && d.orderNumber.size() <= 64 &&
         (d.userId == null || (d.userId is string && d.userId.size() <= 128 && d.userId != request.auth.uid)) &&
         d.customerName is string && d.customerName.size() >= 2 && d.customerName.size() <= 150 &&
@@ -42,6 +42,8 @@ service cloud.firestore {
         d.deliveryAddress is string && d.deliveryAddress.size() >= 3 && d.deliveryAddress.size() <= 500 &&
         d.deliveryDate is string && d.deliveryDate.size() <= 64 &&
         d.items is list && d.items.size() >= 1 && d.items.size() <= 50 && d.items[0] is map &&
+        (!('inventoryReservation' in d) || (d.inventoryReservation is map &&
+          d.inventoryReservation.size() >= 1 && d.inventoryReservation.size() <= 200)) &&
         d.subtotal is number && d.subtotal >= 0 && d.subtotal <= 500000 &&
         d.discountAmount is number && d.discountAmount >= 0 && d.discountAmount <= d.subtotal &&
         d.deliveryFee is number && d.deliveryFee >= 0 && d.deliveryFee <= 1000 &&
@@ -49,14 +51,57 @@ service cloud.firestore {
         d.paymentMethod == 'cod' && d.paymentStatus == 'unpaid' && d.status == 'new' &&
         d.createdAt is string && d.createdAt.size() <= 64 && d.updatedAt is string && d.updatedAt.size() <= 64;
     }
-    function workerStockUpdate(d, old) {
+    function workerStockUpdate(productId, d, old) {
       return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['stock', 'colors', 'lastOrderId', 'updatedAt']) &&
         'lastOrderId' in d && isValidId(d.lastOrderId) &&
         (!('stock' in d) || (d.stock is number && d.stock >= 0 && (!('stock' in old) || d.stock <= old.stock))) &&
         (!d.diff(old).affectedKeys().hasAny(['colors']) || ('colors' in old && d.colors is list && old.colors is list && d.colors.size() == old.colors.size() && d.colors.size() <= 100)) &&
         !exists(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
         existsAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
-        getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data.id == d.lastOrderId;
+        getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data.id == d.lastOrderId &&
+        reservationDeductionMatches(productId, d, old, getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data);
+    }
+    function reservationDeductionMatches(productId, d, old, order) {
+      return !('inventoryReservation' in order) ||
+        (productId in order.inventoryReservation &&
+          order.inventoryReservation[productId] is map &&
+          order.inventoryReservation[productId].stock is int &&
+          order.inventoryReservation[productId].stock >= 0 &&
+          order.inventoryReservation[productId].colors is map &&
+          (order.inventoryReservation[productId].stock == 0
+            ? d.get('stock', null) == old.get('stock', null)
+            : ('stock' in old && 'stock' in d && d.stock == old.stock - order.inventoryReservation[productId].stock)));
+    }
+
+    function workerStockRestore(productId, d, old) {
+      return isOrderWorker() &&
+        d.diff(old).affectedKeys().hasOnly(['stock', 'colors', 'lastOrderId', 'updatedAt']) &&
+        'lastOrderId' in d && isValidId(d.lastOrderId) &&
+        exists(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        existsAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)) &&
+        reservationRestoreMatches(productId, d, old,
+          get(/databases/$(database)/documents/orders/$(d.lastOrderId)).data,
+          getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data);
+    }
+
+    function reservationRestoreMatches(productId, d, old, order, after) {
+      return order.status in ['new', 'pending_payment', 'paid', 'processing', 'out_for_delivery'] &&
+        !('inventoryRestoredAt' in order) && after.status == 'cancelled' &&
+        after.inventoryRestoredAt is string && after.inventoryRestoredAt == after.updatedAt &&
+        'inventoryReservation' in order && order.inventoryReservation is map &&
+        after.inventoryReservation == order.inventoryReservation &&
+        productId in order.inventoryReservation &&
+        order.inventoryReservation[productId] is map &&
+        order.inventoryReservation[productId].stock is int &&
+        order.inventoryReservation[productId].stock >= 0 &&
+        order.inventoryReservation[productId].colors is map &&
+        (order.inventoryReservation[productId].stock == 0
+          ? d.get('stock', null) == old.get('stock', null)
+          : ('stock' in old && 'stock' in d && d.stock == old.stock + order.inventoryReservation[productId].stock)) &&
+        (!d.diff(old).affectedKeys().hasAny(['colors']) ||
+          (order.inventoryReservation[productId].colors.size() > 0 &&
+            'colors' in old && d.colors is list && old.colors is list &&
+            d.colors.size() == old.colors.size() && d.colors.size() <= 100));
     }
     function workerCouponUpdate(id, d, old) {
       return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['usageCount', 'lastOrderId', 'updatedAt']) &&
@@ -67,9 +112,17 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/orders/$(d.lastOrderId)).data.couponCode == id;
     }
     function workerStatusUpdate(d, old) {
-      return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+      return isOrderWorker() && d.diff(old).affectedKeys().hasOnly(['status', 'updatedAt', 'inventoryRestoredAt']) &&
         d.status in ['new', 'pending_payment', 'paid', 'processing', 'out_for_delivery', 'completed', 'cancelled', 'refunded'] &&
-        d.updatedAt is string && d.updatedAt.size() <= 64;
+        d.updatedAt is string && d.updatedAt.size() <= 64 &&
+        (old.status == 'cancelled'
+          ? d.status == 'cancelled' && !d.diff(old).affectedKeys().hasAny(['inventoryRestoredAt'])
+          : (d.status == 'cancelled' ?
+            (('inventoryReservation' in old && old.inventoryReservation is map &&
+              !('inventoryRestoredAt' in old) && d.inventoryRestoredAt == d.updatedAt &&
+              old.status in ['new', 'pending_payment', 'paid', 'processing', 'out_for_delivery']) ||
+             (!('inventoryReservation' in old) && !('inventoryRestoredAt' in d)))
+            : !d.diff(old).affectedKeys().hasAny(['inventoryRestoredAt'])));
     }
     function workerOrderAudit(id, d) {
       return isOrderWorker() && isValidId(id) && d.id == id &&
@@ -920,7 +973,7 @@ service cloud.firestore {
       allow get: if isValidId(productId);
       allow list: if true;
       allow create: if isValidId(productId) && isStaff() && isValidProduct(incoming());
-      allow update: if isValidId(productId) && ((isStaff() && isValidProduct(incoming())) || workerStockUpdate(incoming(), existing()));
+      allow update: if isValidId(productId) && ((isStaff() && isValidProduct(incoming())) || workerStockUpdate(productId, incoming(), existing()) || workerStockRestore(productId, incoming(), existing()));
       allow delete: if isValidId(productId) && isStaff();
     }
 
@@ -1051,6 +1104,23 @@ service cloud.firestore {
     // ==========================================
     // 9. Users Profiles & Strict Tiered Anti-Privilege Escalation
     // ==========================================
+    function safeSelfProfileUpdate(userId, d, old) {
+      let changed = d.diff(old).affectedKeys();
+      return isAuthenticated() && request.auth.uid == userId &&
+        (!('status' in old) || old.status != 'suspended') &&
+        changed.hasOnly(['displayName', 'phone', 'addresses', 'defaultAddress', 'district', 'photoURL', 'wishlist', 'emailVerified', 'marketingOptIn', 'updatedAt']) &&
+        (!changed.hasAny(['displayName']) || (d.displayName is string && d.displayName.size() <= 150)) &&
+        (!changed.hasAny(['phone']) || (d.phone is string && d.phone.size() <= 30)) &&
+        (!changed.hasAny(['addresses']) || (d.addresses is list && d.addresses.size() <= 30)) &&
+        (!changed.hasAny(['defaultAddress']) || (d.defaultAddress is string && d.defaultAddress.size() <= 500)) &&
+        (!changed.hasAny(['district']) || (d.district is string && d.district.size() <= 150)) &&
+        (!changed.hasAny(['photoURL']) || (d.photoURL is string && d.photoURL.size() <= 1000)) &&
+        (!changed.hasAny(['wishlist']) || (d.wishlist is list && d.wishlist.size() <= 200)) &&
+        (!changed.hasAny(['marketingOptIn']) || d.marketingOptIn is bool) &&
+        (!changed.hasAny(['emailVerified']) || (d.emailVerified == true && isEmailVerified())) &&
+        (!changed.hasAny(['updatedAt']) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isAuthenticated() && (request.auth.uid == userId || isStaff());
       allow list: if isStaff();
@@ -1066,7 +1136,7 @@ service cloud.firestore {
         );
 
       allow update: if isValidId(userId) &&
-        isValidUserProfile(incoming()) && (
+        (safeSelfProfileUpdate(userId, incoming(), existing()) || (isValidUserProfile(incoming()) && (
           isSuperAdmin() || (
             isOwner() &&
             existing().role != 'owner' &&
@@ -1075,17 +1145,8 @@ service cloud.firestore {
             isAdmin() &&
             !(existing().role in ['owner', 'admin']) &&
             !(incoming().role in ['owner', 'admin'])
-          ) || (
-            isAuthenticated() &&
-            request.auth.uid == userId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'phone', 'addresses', 'defaultAddress',
-              'district', 'photoURL', 'wishlist', 'emailVerified', 'marketingOptIn', 'updatedAt'
-            ]) &&
-            incoming().role == existing().role &&
-            (!('status' in incoming()) || !('status' in existing()) || incoming().status == existing().status)
           )
-        );
+        )));
 
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
@@ -1311,4 +1372,5 @@ service cloud.firestore {
     }
   }
 }
+
 

@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, collection, getDocs, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
+import { inventoryDelta, restoreInventory, cancellationReservation, type InventoryReservation } from './src/lib/orderInventory.js';
 import { fetchReportingOrders, reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
 import { catalogProductIsPublished, makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
@@ -1636,6 +1637,7 @@ app.post('/api/orders/create', async (req, res) => {
           }
 
           // G. Verify total stock & per-color stock BEFORE any write
+          const inventoryReservation: InventoryReservation = Object.create(null);
           const productStockUpdates: { prodId: string; newStock?: number; newColors?: any[] }[] = [];
 
           for (const [prodId, demand] of demandByProduct.entries()) {
@@ -1670,6 +1672,10 @@ app.post('/api/orders/create', async (req, res) => {
               newStock: typeof currentStock === 'number' ? Math.max(0, currentStock - demand.totalQty) : undefined,
               newColors: updatedColors
             });
+          }
+
+          for (const update of productStockUpdates) {
+            inventoryReservation[update.prodId] = inventoryDelta(productMap.get(update.prodId)!, update);
           }
 
           // H. Authoritative discount & affiliate commission computation
@@ -1832,6 +1838,7 @@ app.post('/api/orders/create', async (req, res) => {
               ? { notes: payload.notes.trim().slice(0, 500) }
               : {}),
             items: verifiedItems,
+            inventoryReservation,
             itemProductIds,
             subtotal: verifiedSubtotal,
             deliveryFee: verifiedDeliveryFee,
@@ -2311,8 +2318,22 @@ app.post('/api/orders/status', async (req, res) => {
         }
 
         previousStatus = String(order.status || 'new');
+        if (previousStatus === nextStatus) {
+          updatedOrderSnapshot = order;
+          return;
+        }
+        const reservation = cancellationReservation(order, nextStatus);
+        const restoration: { id: string; fields: Record<string, any> }[] = [];
+        if (reservation) {
+          for (const [id, delta] of Object.entries(reservation)) {
+            const product = await tx.get<Record<string, any>>('products', id);
+            if (!product) throw new Error('INVENTORY_REVIEW_REQUIRED');
+            restoration.push({ id, fields: restoreInventory(product, delta) });
+          }
+        }
         const updates: Record<string, any> = {
           status: nextStatus,
+          ...(reservation ? { inventoryRestoredAt: nowIso } : {}),
           updatedAt: nowIso
         };
 
@@ -2398,6 +2419,11 @@ app.post('/api/orders/status', async (req, res) => {
           }
         }
 
+        for (const entry of restoration) {
+          if (Object.keys(entry.fields).length) {
+            tx.update('products', entry.id, { ...entry.fields, lastOrderId: orderId, updatedAt: nowIso });
+          }
+        }
         tx.update('orders', orderId, updates);
 
         const auditId = `adm_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
@@ -2435,6 +2461,12 @@ app.post('/api/orders/status', async (req, res) => {
       order: updatedOrderSnapshot
     });
   } catch (error: any) {
+    if (['INVENTORY_REVIEW_REQUIRED', 'INVALID_INVENTORY_RESERVATION'].includes(error?.message)) {
+      return res.status(409).json({ success: false, error: 'هذا الطلب يحتاج مراجعة المخزون يدوياً قبل الإلغاء؛ لم تتغير حالته أو كمياته.' });
+    }
+    if (error?.message === 'CANCELLED_ORDER_TERMINAL') {
+      return res.status(409).json({ success: false, error: 'الطلب الملغى لا يمكن إعادة تنشيطه؛ أنشئ طلباً جديداً.' });
+    }
     if (error?.message === 'ORDER_NOT_FOUND') {
       return res.status(404).json({ success: false, error: 'الطلب غير موجود.' });
     }
@@ -4348,15 +4380,18 @@ app.post('/api/email/admin/test-connection', async (req, res) => {
 
     const transport = createOfficialResendTransport();
     const domainsRes = transport?.listDomains ? await transport.listDomains() : { domains: [], error: 'SDK error' };
+    const sendOnly = /restricted to only send emails/i.test(domainsRes.error || '');
     return res.status(200).json({
       success: !domainsRes.error,
+      ...(sendOnly ? { sendingKeyRestricted: true } : {}),
       connected: !domainsRes.error,
       hasApiKey: true,
       hasWebhookSecret: envSummary.hasWebhookSecret,
       envEnabled: envSummary.envEnabled,
       domains: domainsRes.domains,
-      message: domainsRes.error
-        ? redactSensitiveError(domainsRes.error)
+      message: sendOnly
+        ? 'المفتاح مخصص للإرسال فقط (صلاحيات محدودة وآمنة). لا يمكنه عرض النطاقات؛ أرسل رسالة اختبارية من إنشاء رسالة للتحقق من الإرسال.'
+        : domainsRes.error ? redactSensitiveError(domainsRes.error)
         : `تم الاتصال بنجاح بحساب Resend (${domainsRes.domains.length} نطاق مسجل).`
     });
   } catch (error: any) {
@@ -5446,4 +5481,5 @@ if (!process.env.VERCEL && !process.env.SKIP_SERVER_LISTEN) {
 }
 
 export default app;
+
 

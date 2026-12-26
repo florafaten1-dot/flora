@@ -27,6 +27,7 @@ import {
   query,
   where,
   writeBatch,
+  runTransaction,
   deleteField
 } from 'firebase/firestore';
 import { 
@@ -703,6 +704,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: typeof base.createdAt === 'string' && base.createdAt ? base.createdAt : new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
+    if (typeof base.marketingOptIn === 'boolean') sanitized.marketingOptIn = base.marketingOptIn;
     if (typeof base.affiliateId === 'string' && base.affiliateId) sanitized.affiliateId = base.affiliateId;
     if (Array.isArray(base.addresses)) sanitized.addresses = base.addresses;
     if (typeof base.defaultAddress === 'string') sanitized.defaultAddress = base.defaultAddress;
@@ -2078,22 +2080,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const updateUserProfile = async (data: Partial<UserProfile>) => {
-    if (!currentUser) return;
-    try {
-      const safeData = sanitizeProfileUpdatePayload(data);
-      const updatedAt = new Date().toISOString();
-      const ref = doc(db, 'users', currentUser.uid);
-      await updateDoc(ref, {
-        ...safeData,
-        updatedAt
-      });
-      setUserProfile((prev) =>
-        prev ? { ...prev, ...(safeData as Partial<UserProfile>), updatedAt } : null
-      );
-    } catch (err) {
-      console.error('Update profile error:', err);
-      throw err;
-    }
+    const user = auth.currentUser;
+    if (!user || currentUser?.uid !== user.uid) throw new Error('auth/requires-recent-login');
+    const safeData = sanitizeProfileUpdatePayload(data);
+    // Email verification comes only from Firebase Auth, not form input.
+    delete safeData.emailVerified;
+    const updatedAt = new Date().toISOString();
+    const ref = doc(db, 'users', user.uid);
+    const saved = await runTransaction(db, async tx => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        tx.update(ref, { ...safeData, updatedAt });
+        return { ...existing, ...safeData, uid: user.uid, updatedAt } as UserProfile;
+      }
+      // A previously interrupted profile initialization must not make the form unsavable.
+      const profile = buildSanitizedUserProfile(user, safeData as Partial<UserProfile>,
+        user.emailVerified && user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() ? 'owner' : 'customer', 'active');
+      tx.set(ref, profile);
+      return profile;
+    });
+    if (auth.currentUser?.uid === user.uid) setUserProfile(saved);
   };
 
   // Update user role (by Owner or Admin via verified server endpoint)
@@ -4535,3 +4542,4 @@ export const useStore = () => {
   }
   return context;
 };
+
