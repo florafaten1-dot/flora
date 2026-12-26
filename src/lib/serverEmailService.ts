@@ -367,6 +367,8 @@ export async function loadEmailSettingsServer(ctx?: ServerAuthContext): Promise<
     stored = null;
   }
 
+  if (ctx?.useOrderWorker && !stored) throw new Error('تعذر قراءة إعدادات بريد الطلبات الآمنة.');
+
   const merged: EmailSettings = {
     ...DEFAULT_EMAIL_SETTINGS,
     ...(stored || {}),
@@ -736,7 +738,8 @@ export async function dispatchEmailWithCenter(
 
   if (sendOutcome.error || !sendOutcome.id) {
     const safeError = redactSensitiveError(sendOutcome.error || 'تعذر الإرسال عبر Resend.');
-    const shouldQueue = !input.skipQueueOnFailure;
+    // Restricted order identity cannot create arbitrary queued messages. Failures remain visible for the owner.
+    const shouldQueue = !input.skipQueueOnFailure && input.authCtx?.useOrderWorker !== true;
 
     const failedOrQueuedLog: EmailLogRecord = {
       id: logId,
@@ -794,7 +797,7 @@ export async function dispatchEmailWithCenter(
     }
 
     // Trigger Admin system failure notification (skip recursion if this IS already a system alert)
-    if (input.templateKey !== 'admin_email_system_issue' && emailSettings.adminNotifications.emailSystemIssue) {
+    if (!input.authCtx?.useOrderWorker && input.templateKey !== 'admin_email_system_issue' && emailSettings.adminNotifications.emailSystemIssue) {
       void notifyAdminEmailSystemIssue({
         templateKey: String(input.templateKey),
         targetEmail: cleanTo,
@@ -1964,3 +1967,4 @@ export function computeEmailOverviewStats(
     inboundUnread: inbound.filter((i) => !i.isRead && !i.isArchived).length
   };
 }
+

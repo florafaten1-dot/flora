@@ -1129,11 +1129,13 @@ app.post('/api/orders/create', async (req, res) => {
 
     // 0. If userId is supplied, verify caller's Firebase ID Token to prevent spoofing
     let verifiedUid: string | null = null;
+    let verifiedOwner = false;
     const token = extractBearerToken(req);
     if (token) {
       try {
         const decoded = await verifyFirebaseIdToken(token);
         verifiedUid = decoded.uid;
+        verifiedOwner = decoded.emailVerified && decoded.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
       } catch {
         return res.status(401).json({
           success: false,
@@ -1885,10 +1887,10 @@ app.post('/api/orders/create', async (req, res) => {
     }
 
     // Non-blocking order confirmation + admin alert via Flora Faten Email Center
-    // Bounded to 2500ms so slow/unavailable SMTP never hangs or delays order confirmation
+    // Bounded after the transaction commits, independent of order success.
     if (createdOrder && !createdOrder.isDuplicate) {
       const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
-      const authCtx: ServerAuthContext | undefined = token ? { userIdToken: token } : undefined;
+      const authCtx: ServerAuthContext = verifiedOwner && token ? { userIdToken: token } : { preferServiceAccount: true, useOrderWorker: true };
       const emailPromise = triggerOrderCreatedEmails({
         order: createdOrder as Order,
         settings: storeSettingsObj,
@@ -1899,7 +1901,7 @@ app.post('/api/orders/create', async (req, res) => {
       });
       await Promise.race([
         emailPromise,
-        new Promise<void>((resolve) => setTimeout(resolve, 2500))
+        new Promise<void>((resolve) => setTimeout(resolve, 8000))
       ]);
     }
 
@@ -2448,12 +2450,17 @@ app.post('/api/orders/status', async (req, res) => {
 
     if (updatedOrderSnapshot && previousStatus !== nextStatus) {
       const siteOrigin = process.env.APP_URL || extractSafeRequestOrigin(req);
-      void triggerOrderStatusChangeEmails({
-        order: updatedOrderSnapshot as Order,
-        language,
-        siteOrigin,
-        authCtx: { userIdToken: auth.token }
-      }).catch(() => {});
+      await Promise.race([
+        triggerOrderStatusChangeEmails({
+          order: updatedOrderSnapshot as Order,
+          language,
+          siteOrigin,
+          authCtx: auth.staff.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() && auth.staff.role === 'owner'
+            ? { userIdToken: auth.token }
+            : { preferServiceAccount: true, useOrderWorker: true }
+        }).catch(() => {}),
+        new Promise<void>(resolve => setTimeout(resolve, 8000))
+      ]);
     }
 
     return res.status(200).json({

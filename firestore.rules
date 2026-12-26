@@ -1282,22 +1282,51 @@ service cloud.firestore {
     // ==========================================
     // 14. Flora Faten Email Center & Admin Audit Logs
     // ==========================================
+    // Scoped order-only email service. No listing, marketing, subscriber, or general email administration.
+    function isOrderEmailTemplate(key) {
+      return key in ['order_confirmation', 'order_accepted', 'order_processing', 'order_out_for_delivery',
+        'order_completed', 'order_cancelled', 'order_status_updated', 'review_reminder', 'admin_new_order', 'admin_order_cancelled'];
+    }
+    function workerOrderMailRecord(d) {
+      return isOrderWorker() && 'orderId' in d && isValidId(d.orderId) &&
+        'orderNumber' in d && isOrderEmailTemplate(d.templateKey) &&
+        !('campaignId' in d) && !('ticketId' in d) &&
+        exists(/databases/$(database)/documents/orders/$(d.orderId)) &&
+        workerOrderMailDestination(d, get(/databases/$(database)/documents/orders/$(d.orderId)).data);
+    }
+    function workerOrderMailDestination(d, order) {
+      return d.orderNumber == order.orderNumber &&
+        ((d.category == 'transactional' && !(d.templateKey in ['admin_new_order', 'admin_order_cancelled']) &&
+           'customerEmail' in order && order.customerEmail is string &&
+           d.toEmail.lower() == order.customerEmail.lower()) ||
+         (d.category == 'admin_alert' && d.templateKey in ['admin_new_order', 'admin_order_cancelled'] &&
+           d.toEmail.lower() == get(/databases/$(database)/documents/emailSettings/general).data.adminNotificationEmail.lower()));
+    }
+
     match /emailSettings/{settingId} {
-      allow get: if isValidId(settingId) && isStaff();
+      allow get: if isValidId(settingId) && (isStaff() || (isOrderWorker() && settingId == 'general'));
       allow list: if isStaff();
       allow create, update: if isValidId(settingId) && isAdmin() && isValidEmailSettings(incoming()) && incoming().id == settingId;
       allow delete: if isValidId(settingId) && isAdmin();
     }
 
     match /emailTemplates/{templateKey} {
-      allow get: if isValidId(templateKey) && isStaff();
+      allow get: if isValidId(templateKey) && (isStaff() || (isOrderWorker() && isOrderEmailTemplate(templateKey)));
       allow list: if isStaff();
       allow create, update: if isValidId(templateKey) && isAdmin() && isValidEmailTemplate(incoming()) && incoming().id == templateKey && incoming().templateKey == templateKey;
       allow delete: if isValidId(templateKey) && isAdmin();
     }
 
     match /emailLogs/{logId} {
-      allow get: if isValidId(logId) && isStaff();
+      allow create: if isValidId(logId) && workerOrderMailRecord(incoming()) &&
+        isValidEmailLog(incoming()) && incoming().id == logId;
+      allow update: if isValidId(logId) && workerOrderMailRecord(incoming()) && workerOrderMailRecord(existing()) &&
+        isValidEmailLog(incoming()) && incoming().id == logId &&
+        incoming().orderId == existing().orderId && incoming().templateKey == existing().templateKey &&
+        incoming().toEmail == existing().toEmail && incoming().idempotencyKey == existing().idempotencyKey &&
+        existing().status in ['failed', 'queued'];
+
+      allow get: if isValidId(logId) && (isStaff() || workerOrderMailRecord(existing()));
       allow list: if isStaff();
       allow create, update: if isValidId(logId) && isStaff() && isValidEmailLog(incoming()) && incoming().id == logId;
       allow delete: if isValidId(logId) && isAdmin();
