@@ -38,7 +38,7 @@ export function initWhatsAppClickTracking(): void {
       const link = target?.closest?.('a[href]') as HTMLAnchorElement | null;
       if (!link) return;
       const href = link.href || '';
-      if (/(^|\.)wa\.me\/|api\.whatsapp\.com\/|web\.whatsapp\.com\//i.test(href)) {
+      if (/(wa\.me|api\.whatsapp\.com|web\.whatsapp\.com)\//i.test(href)) {
         trackGAEvent('whatsapp_click', {
           link_url: href.split('?')[0],
           page_path: window.location.pathname
