@@ -23,6 +23,7 @@ import { roundCurrency } from '../../lib/discountUtils';
 import { getMakkahDeliveryRange, validateAndFormatSaudiPhone } from '../../lib/dateUtils';
 import { formatCustomerAddressLine, sanitizeCustomerAddresses } from '../../lib/authHelpers';
 import { formatCurrencyLabel, getLocalizedPackageName, getLocalizedProductName } from '../../lib/i18nHelpers';
+import { trackGAEvent } from '../../lib/gaEvents';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -93,6 +94,25 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
   // Checkout Form State
   const [step, setStep] = useState<1 | 2 | 3>(1);
+
+  // GA4: checkout started (fires once when the checkout modal opens)
+  const beginCheckoutSentRef = React.useRef(false);
+  React.useEffect(() => {
+    if (beginCheckoutSentRef.current || cart.length === 0) return;
+    beginCheckoutSentRef.current = true;
+    trackGAEvent('begin_checkout', {
+      currency: 'SAR',
+      value: cartSubtotal,
+      coupon: appliedCoupon?.code,
+      items: cart.map((item) => ({
+        item_id: item.itemType === 'package' ? item.giftPackage?.id || item.product.id : item.product.id,
+        item_name: item.product.name,
+        price: item.unitPrice,
+        quantity: item.quantity
+      }))
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlightSubmitRef = React.useRef(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
@@ -454,6 +474,21 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
       setCompletedOrder(newOrder);
       onOrderCompleted(newOrder);
+
+      // GA4: completed purchase (cash on delivery order confirmed)
+      trackGAEvent('purchase', {
+        transaction_id: newOrder.orderNumber,
+        currency: 'SAR',
+        value: total,
+        shipping: deliveryFee,
+        coupon: appliedCoupon?.code,
+        items: orderItems.map((item) => ({
+          item_id: item.productId,
+          item_name: item.name,
+          price: item.unitPrice,
+          quantity: item.quantity
+        }))
+      });
 
       // Optional non-blocking save of a new address to the customer's account (never for gift recipients)
       if (currentUser && !isGift && saveAddressToAccount && deliveryAddress.trim()) {
