@@ -430,7 +430,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <form onSubmit={handleApplyCoupon} className="flex gap-2">
                     <input
                       type="text"
-                      placeholder={isEn ? 'Promo code (e.g. FATEN10)' : 'كود الخصم (جرب FATEN10 أو WELCOME)'}
+                      placeholder={isEn ? 'Promo code (e.g. F10)' : 'كود الخصم (جرب F10)'}
                       value={couponCodeInput}
                       onChange={(e) => setCouponCodeInput(e.target.value)}
                       className="flex-1 bg-white border border-[#F8DDE6] rounded-xl px-3 py-2 text-xs uppercase placeholder-gray-400 focus:outline-hidden focus:border-[#E7A0B4]"

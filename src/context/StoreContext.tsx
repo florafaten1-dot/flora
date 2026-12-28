@@ -3824,13 +3824,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const saveCoupon = async (couponData: Partial<Coupon> & { code: string; discountValue: number }) => {
-    const couponId = couponData.id || `coup_${Date.now()}`;
+    const couponId = couponData.code.trim().toUpperCase();
     const fullCoupon: Coupon = stripUndefinedDeep({
       id: couponId,
       code: couponData.code.toUpperCase(),
       discountType: couponData.discountType || 'percentage',
       discountValue: Number(couponData.discountValue),
-      minOrderAmount: Number(couponData.minOrderAmount || 100),
+      minOrderAmount: Number(couponData.minOrderAmount ?? 0),
       isActive: couponData.isActive ?? true,
       usageCount: couponData.usageCount || 0,
       ...(couponData.expiresAt ? { expiresAt: couponData.expiresAt } : {}),

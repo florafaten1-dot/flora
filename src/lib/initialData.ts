@@ -447,11 +447,11 @@ export const DEFAULT_ANNOUNCEMENT_SETTINGS: AnnouncementSettings = {
     },
     {
       id: 'ann-2',
-      text: 'استخدم كود الخصم FATEN10 واحصل على خصم 10% على باقات الورد والبوكسات',
+      text: 'استخدم كود الخصم F10 واحصل على خصم 10% على باقات الورد والبوكسات',
       badge: 'كود خصم 10%',
       icon: 'tag',
       linkType: 'coupon',
-      linkValue: 'FATEN10',
+      linkValue: 'F10',
       linkText: 'نسخ الكود',
       isActive: true
     },
@@ -763,11 +763,11 @@ export const INITIAL_BANNERS: Banner[] = [
 
 export const INITIAL_COUPONS: Coupon[] = [
   {
-    id: 'coup-faten10',
-    code: 'FATEN10',
+    id: 'F10',
+    code: 'F10',
     discountType: 'percentage',
     discountValue: 10,
-    minOrderAmount: 150,
+    minOrderAmount: 0,
     isActive: true,
     usageCount: 14
   },
