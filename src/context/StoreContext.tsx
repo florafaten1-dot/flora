@@ -3840,6 +3840,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       await setDoc(doc(db, 'coupons', couponId), fullCoupon);
+      if (couponData.id && couponData.id !== couponId) {
+        await deleteDoc(doc(db, 'coupons', couponData.id)).catch(() => undefined);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `coupons/${couponId}`);
       throw error;

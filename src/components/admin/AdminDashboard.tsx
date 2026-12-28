@@ -2005,6 +2005,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       onClick={() => {
                         if (confirm(`هل أنت متأكد من حذف كود الخصم "${c.code}"؟`)) {
                           deleteCoupon(c.id);
+                          if (c.id !== c.code) deleteCoupon(c.code);
                         }
                       }}
                       className="text-gray-400 hover:text-red-500"
@@ -4804,7 +4805,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <input
                 type="number"
                 placeholder="الحد الأدنى للطلب (ر.س)"
-                value={editingCoupon.minOrderAmount || 100}
+                value={editingCoupon.minOrderAmount ?? ''}
                 onChange={(e) => setEditingCoupon({ ...editingCoupon, minOrderAmount: Number(e.target.value) })}
                 className="w-full border rounded-xl p-2.5"
               />
