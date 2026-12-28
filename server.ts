@@ -5236,10 +5236,12 @@ app.get('/sitemap.xml', async (req, res) => {
     }
 
     try {
-      const [products, packages] = await Promise.all([
-        listFirestoreCollectionServer<Record<string, any>>('products').catch(() => []),
-        listFirestoreCollectionServer<Record<string, any>>('packages').catch(() => [])
+      const [productsSnap, packagesSnap] = await Promise.all([
+        getDocs(collection(getServerFirestore(), 'products')).catch(() => null),
+        getDocs(collection(getServerFirestore(), 'packages')).catch(() => null)
       ]);
+      const products = productsSnap ? productsSnap.docs.map(d => ({ ...d.data(), id: d.id })) : [];
+      const packages = packagesSnap ? packagesSnap.docs.map(d => ({ ...d.data(), id: d.id })) : [];
       for (const p of products) {
         if (p?.id && p.isActive !== false) {
           const id = encodeURIComponent(String(p.id));
@@ -5247,7 +5249,7 @@ app.get('/sitemap.xml', async (req, res) => {
         }
       }
       for (const pkg of packages) {
-        if (pkg?.id && pkg.isActive === true) {
+        if (pkg?.id && pkg.isActive !== false) {
           const id = encodeURIComponent(String(pkg.id));
           pushPair(`${origin}/package/${id}`, `${origin}/en/package/${id}`, 'weekly', '0.8');
         }
