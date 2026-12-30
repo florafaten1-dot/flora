@@ -5391,6 +5391,61 @@ function shouldRenderItemOpenGraph(req: express.Request) {
   return parseDirectItemRoute(reqPath, search, '');
 }
 
+
+// On Vercel the SPA catch-all rewrite would serve static index.html for
+// product/package pages, so the server-side title/meta never reaches Google.
+// vercel.json routes those paths to this handler instead; it injects the same
+// title the browser sets, and falls back to the plain template on any error.
+app.get(/^\/(?:(?:ar|en)\/)?(?:product|package)\/[^/]+$/i, async (req, res, next) => {
+  const match = shouldRenderItemOpenGraph(req);
+  if (!match) return next();
+  const origin = process.env.APP_URL || extractSafeRequestOrigin(req);
+  let template: string | null = null;
+  for (const candidate of [
+    path.resolve(__dirname, 'dist/index.html'),
+    path.resolve(__dirname, 'index.html')
+  ]) {
+    try {
+      template = fs.readFileSync(candidate, 'utf-8');
+      break;
+    } catch {}
+  }
+  if (!template && origin) {
+    try {
+      const fetched = await fetch(`${origin.replace(/\/+$/, '')}/index.html`, {
+        signal: AbortSignal.timeout(5000)
+      });
+      if (fetched.ok) template = await fetched.text();
+    } catch {}
+  }
+  if (!template) return next();
+  try {
+    const pathLang = extractLanguageFromPath(req.path || '/').lang;
+    const lang: 'ar' | 'en' = pathLang === 'en' ? 'en' : 'ar';
+    const meta = await Promise.race([
+      resolveItemOpenGraphMeta({
+        db: getServerFirestore(),
+        match,
+        requestOrigin: origin,
+        language: lang
+      }),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('open graph meta timeout')), 5000)
+      )
+    ]);
+    template = injectOpenGraphIntoHtml(template, meta);
+  } catch (err) {
+    console.warn('Item OpenGraph SSR fallback:', err);
+  }
+  return res
+    .status(200)
+    .set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=0, must-revalidate'
+    })
+    .end(template);
+});
+
 // Setup Vite in development or static serving in production
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';

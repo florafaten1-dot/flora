@@ -65,6 +65,10 @@
       "destination": "/api/index?__path=$1"
     },
     {
+      "source": "/((?:ar/|en/)?(?:product|package)/[^/]+)",
+      "destination": "/api/index?__item=$1"
+    },
+    {
       "source": "/((?!(?:api|catalog|_vercel)(?:/|$)).*)",
       "destination": "/index.html"
     }

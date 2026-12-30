@@ -4,6 +4,12 @@ import app from '../server.js';
 export function normalizeVercelApiRequestUrl(rawUrl = '/'): string {
   try {
     const parsed = new URL(rawUrl, 'http://localhost');
+    const itemPath = parsed.searchParams.get('__item');
+    if (itemPath !== null) {
+      parsed.searchParams.delete('__item');
+      const qs = parsed.searchParams.toString();
+      return `/${itemPath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
+    }
     const rewrittenSubpath = parsed.searchParams.get('__path');
     if (rewrittenSubpath !== null) {
       parsed.searchParams.delete('__path');
