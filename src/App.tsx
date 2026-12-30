@@ -427,7 +427,9 @@ const MainAppContent: React.FC = () => {
       const localizedDesc =
         truncateDescription(getLocalizedProductDescription(selectedProduct, language), 155) ||
         defaultSeo.description;
-      const title = `${localizedName} — ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`;
+      const title = language === 'en'
+        ? `${localizedName} — Permanent satin roses in Makkah for ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`
+        : `${localizedName} — ورد ساتان دائم في مكة بـ${formatCurrencyLabel(currentPrice, language)} | فلورا فاتن`;
       applyBilingualSeoTags({
         language,
         title,
@@ -471,7 +473,9 @@ const MainAppContent: React.FC = () => {
       const localizedDesc =
         truncateDescription(getLocalizedPackageDescription(selectedPackageForModal, language), 155) ||
         defaultSeo.description;
-      const title = `${localizedName} — ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`;
+      const title = language === 'en'
+        ? `${localizedName} — Permanent satin roses in Makkah for ${formatCurrencyLabel(currentPrice, language)} | Flora Faten`
+        : `${localizedName} — ورد ساتان دائم في مكة بـ${formatCurrencyLabel(currentPrice, language)} | فلورا فاتن`;
       applyBilingualSeoTags({
         language,
         title,

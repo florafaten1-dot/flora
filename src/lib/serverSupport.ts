@@ -93,8 +93,8 @@ export async function resolveItemOpenGraphMeta(params: {
 
           return {
             title: isEn
-              ? `${displayName} — ${currentPrice} SAR | Flora Faten`
-              : `${displayName} — ${currentPrice} ر.س | Flora Faten`,
+              ? `${displayName} — Permanent satin roses in Makkah for ${currentPrice} SAR | Flora Faten`
+              : `${displayName} — ورد ساتان دائم في مكة بـ${currentPrice} ر.س | فلورا فاتن`,
             description: isEn
               ? `${shortDesc} | Price: ${currentPrice} SAR`
               : `${shortDesc} | السعر الحالي: ${currentPrice} ر.س`,
@@ -149,8 +149,8 @@ export async function resolveItemOpenGraphMeta(params: {
 
         return {
           title: isEn
-            ? `${displayName} — ${currentPrice} SAR | Flora Faten`
-            : `${displayName} — ${currentPrice} ر.س | Flora Faten`,
+            ? `${displayName} — Permanent satin roses in Makkah for ${currentPrice} SAR | Flora Faten`
+            : `${displayName} — ورد ساتان دائم في مكة بـ${currentPrice} ر.س | فلورا فاتن`,
           description: isEn
             ? `${shortDesc} | Price: ${currentPrice} SAR`
             : `${shortDesc} | السعر الحالي: ${currentPrice} ر.س`,
