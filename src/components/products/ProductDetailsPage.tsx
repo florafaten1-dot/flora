@@ -816,6 +816,20 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             </div>
           )}
 
+          {liveProduct.videoUrl && (
+            <div className="rounded-3xl overflow-hidden border border-[#F8DDE6] bg-black shadow-sm">
+              <video
+                src={liveProduct.videoUrl}
+                controls
+                playsInline
+                preload="metadata"
+                poster={activeImage || undefined}
+                className="w-full max-h-[520px] object-contain"
+                aria-label={isEn ? 'Product video' : 'فيديو المنتج'}
+              />
+            </div>
+          )}
+
           {/* Guarantees Strip (Desktop visible cleanly under gallery; visible on mobile cleanly too) */}
           <div className="grid grid-cols-2 gap-2.5 text-[11px] sm:text-xs text-[#5D2B3D]">
             <div className="p-3 rounded-2xl bg-[#FFF9FA] border border-[#F8DDE6] flex items-center gap-2.5">

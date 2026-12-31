@@ -107,6 +107,7 @@ import {
   DEFAULT_MAX_IMAGE_BYTES,
   StoreMediaUploadResult,
   UploadProgressInfo,
+  classifyFirebaseStorageError,
   compressImageToSafeDataUrlInBrowser,
   uploadStoreMediaAsset
 } from '../lib/mediaUpload';
@@ -414,6 +415,10 @@ interface StoreContextType {
   uploadProductImage: (
     file: File,
     options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
+  ) => Promise<string>;
+  uploadProductVideo: (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void }
   ) => Promise<string>;
   uploadCategoryImage: (
     file: File,
@@ -3262,6 +3267,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : {}),
       image: cleanImg,
       images: cleanImgs.length ? cleanImgs : (cleanImg ? [cleanImg] : []),
+      ...(((productData.videoUrl ?? prevProd?.videoUrl) || '').trim()
+        ? { videoUrl: ((productData.videoUrl ?? prevProd?.videoUrl) || '').trim() }
+        : {}),
       stock: computedStock,
       colors: normalizedColors,
       isActive: productData.isActive ?? true,
@@ -4159,6 +4167,61 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return uploadImageFile(file, 'products', options);
   };
 
+  const uploadProductVideo = async (
+    file: File,
+    options?: { onProgress?: (progress: UploadProgressInfo) => void }
+  ): Promise<string> => {
+    if (!isStaff || !serverStaffVerified || !currentUser) {
+      throw new Error('غير مصرح لك برفع فيديوهات المنتجات. سجّلي الدخول بحساب إدارة المتجر.');
+    }
+    const ext = (file.name.toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+    const mimeByExt: Record<string, string> = {
+      mp4: 'video/mp4',
+      webm: 'video/webm',
+      mov: 'video/quicktime'
+    };
+    const contentType = mimeByExt[ext];
+    if (!contentType || (file.type && !file.type.startsWith('video/'))) {
+      throw new Error('صيغة الفيديو غير مدعومة. الصيغ المسموحة: MP4 أو WebM أو MOV.');
+    }
+    const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+    if (!file.size || file.size > MAX_VIDEO_BYTES) {
+      throw new Error('حجم الفيديو يتجاوز الحد الأقصى (50 ميجابايت). اختاري فيديو أقصر أو مضغوطًا.');
+    }
+    const storagePath = `product-videos/video_${Date.now()}_${Math.random().toString(36).substring(2, 10)}.${ext}`;
+    options?.onProgress?.({ percent: 0, bytesTransferred: 0, totalBytes: file.size });
+    try {
+      const task = uploadBytesResumable(storageRef(storage, storagePath), file, {
+        contentType,
+        customMetadata: { uploadedBy: currentUser.email || 'staff', app: 'Flora Faten Store' }
+      });
+      await new Promise<void>((resolve, reject) => {
+        task.on(
+          'state_changed',
+          (snapshot) => {
+            const total = snapshot.totalBytes || file.size || 1;
+            options?.onProgress?.({
+              percent: Math.min(99, Math.round((snapshot.bytesTransferred / total) * 100)),
+              bytesTransferred: snapshot.bytesTransferred,
+              totalBytes: total
+            });
+          },
+          reject,
+          () => resolve()
+        );
+      });
+      const url = await getDownloadURL(task.snapshot.ref);
+      options?.onProgress?.({ percent: 100, bytesTransferred: file.size, totalBytes: file.size });
+      return url;
+    } catch (err) {
+      const classified = classifyFirebaseStorageError(err, firebaseConfig.storageBucket || '');
+      if (classified.isPermissionError) throw new Error(classified.userMessageAr);
+      throw new Error(
+        'تعذر رفع الفيديو إلى التخزين السحابي. غالبًا Firebase Storage غير مفعّل بعد في وحدة تحكم Firebase؛ فعّليه ثم أعيدي المحاولة، أو الصقي رابط فيديو مباشر في الحقل.'
+      );
+    }
+  };
+
   const uploadPackageImage = async (
     file: File,
     options?: { onProgress?: (progress: UploadProgressInfo) => void; onResult?: (res: StoreMediaUploadResult) => void }
@@ -4523,6 +4586,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       moderateProductReview,
       deleteProductReview,
       uploadProductImage,
+      uploadProductVideo,
       uploadCategoryImage,
       clearAllMockImages,
       resetToInitialData,

@@ -307,7 +307,7 @@ service cloud.firestore {
           'price', 'salePrice',
           'discountEnabled', 'discountStartDate', 'discountEndDate', 'discountNoEndDate',
           'category', 'categoryName', 'categoryNameEn',
-          'image', 'images', 'stock', 'colors', 'isActive', 'featured', 'isBestSeller', 'isNew',
+          'image', 'images', 'videoUrl', 'stock', 'colors', 'isActive', 'featured', 'isBestSeller', 'isNew',
           'flowerType', 'sizes', 'addons', 'occasions', 'rating', 'reviewsCount',
           'allowCardMessage', 'lastOrderId', 'translationMeta', 'createdAt', 'updatedAt'
         ]) &&
@@ -323,6 +323,7 @@ service cloud.firestore {
         data.get('categoryNameEn', '') is string &&
         data.get('image', '') is string && data.get('image', '').size() <= 2000000 &&
         data.get('images', []) is list && data.get('images', []).size() <= 20 &&
+        data.get('videoUrl', '') is string && data.get('videoUrl', '').size() <= 2000 &&
         data.get('stock', 0) is number && data.get('stock', 0) >= 0 && data.get('stock', 0) <= 100000 &&
         data.get('colors', []) is list && data.get('colors', []).size() <= 30 &&
         data.get('sizes', []) is list && data.get('sizes', []).size() <= 20 &&

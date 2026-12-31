@@ -166,6 +166,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     moderateProductReview,
     deleteProductReview,
     uploadProductImage,
+    uploadProductVideo,
     clearAllMockImages
   } = useStore();
 
@@ -199,6 +200,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [productImageProgress, setProductImageProgress] = useState<number | null>(null);
   const [productImageError, setProductImageError] = useState<string | null>(null);
   const [productImageNotice, setProductImageNotice] = useState<string | null>(null);
+  const productVideoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [isUploadingProductVideo, setIsUploadingProductVideo] = useState(false);
+  const [productVideoProgress, setProductVideoProgress] = useState<number | null>(null);
+  const [productVideoError, setProductVideoError] = useState<string | null>(null);
   const [isCleaningMockImages, setIsCleaningMockImages] = useState(false);
   const [cleaningResultMsg, setCleaningResultMsg] = useState<string | null>(null);
 
@@ -480,6 +485,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     await runProductImageUpload(file);
+  };
+
+  const handleProductVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProductVideoError(null);
+    try {
+      setIsUploadingProductVideo(true);
+      setProductVideoProgress(0);
+      const url = await uploadProductVideo(file, {
+        onProgress: (info) => setProductVideoProgress(info.percent)
+      });
+      setEditingProduct(prev => prev ? { ...prev, videoUrl: url } : null);
+    } catch (err: any) {
+      setProductVideoError(err?.message || 'فشل رفع فيديو المنتج. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsUploadingProductVideo(false);
+      setProductVideoProgress(null);
+      if (productVideoInputRef.current) productVideoInputRef.current.value = '';
+    }
   };
 
   const handleClearAllMockImages = async () => {
@@ -4598,6 +4623,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>إزالة الصورة</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-bold">فيديو المنتج (اختياري، MP4 أو WebM أو MOV، حتى 50 ميجابايت)</label>
+                  <button
+                    type="button"
+                    onClick={() => productVideoInputRef.current?.click()}
+                    disabled={isUploadingProductVideo}
+                    className="text-xs font-bold text-[#AD647D] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {isUploadingProductVideo ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                    <span>
+                      {isUploadingProductVideo && productVideoProgress !== null
+                        ? `جاري الرفع ${productVideoProgress}%`
+                        : 'رفع فيديو من جهازك'}
+                    </span>
+                  </button>
+                  <input
+                    type="file"
+                    ref={productVideoInputRef}
+                    accept="video/mp4,video/webm,video/quicktime"
+                    className="hidden"
+                    onChange={handleProductVideoUpload}
+                  />
+                </div>
+                {productVideoError && (
+                  <div className="mb-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{productVideoError}</span>
+                  </div>
+                )}
+                <input
+                  type="url"
+                  placeholder="https://... رابط فيديو مباشر أو اضغط 'رفع فيديو من جهازك'"
+                  value={editingProduct.videoUrl || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, videoUrl: e.target.value })}
+                  className="w-full border border-[#F8DDE6] rounded-xl p-2.5 font-mono text-[11px]"
+                />
+                {editingProduct.videoUrl && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <video src={editingProduct.videoUrl} controls className="w-32 rounded-xl border border-[#F8DDE6] bg-black" />
+                    <button
+                      type="button"
+                      onClick={() => setEditingProduct({ ...editingProduct, videoUrl: '' })}
+                      className="text-xs text-red-600 font-bold hover:underline flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إزالة الفيديو</span>
                     </button>
                   </div>
                 )}

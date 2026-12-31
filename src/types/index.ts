@@ -267,6 +267,7 @@ export interface Product {
   categoryNameEn?: string;
   image: string;
   images: string[];
+  videoUrl?: string;
   stock: number;
   colors?: ProductColor[];
   isActive?: boolean;

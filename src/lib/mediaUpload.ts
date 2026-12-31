@@ -387,10 +387,12 @@ export async function uploadStoreMediaAsset(params: {
   } catch (err) {
     const classified = classifyFirebaseStorageError(err, params.transport.bucketName);
 
-    // Strictly fail closed on permission errors, network failures, or when fallback is disabled
+    // Fail closed on permission errors or when fallback is disabled. A missing/unenabled
+    // Storage bucket surfaces as bucket-not-found, storage/unknown, or an upload timeout
+    // depending on the SDK path, so any non-permission failure falls back to the
+    // compressed inline copy instead of blocking the admin.
     if (
       classified.isPermissionError ||
-      !classified.isBucketNotFoundError ||
       params.allowInlineFallbackWhenBucketMissing !== true ||
       !params.transport.compressForInlineFallback
     ) {
@@ -418,7 +420,7 @@ export async function uploadStoreMediaAsset(params: {
       mimeType: validation.normalizedMime,
       byteLength: compressedDataUrl.length,
       warningAr:
-        `${classified.userMessageAr} تم تحسين ضغط الصورة وحفظها مباشرة في قاعدة بيانات المتجر لضمان عدم توقف العمل.`
+        `تعذر الرفع إلى التخزين السحابي، فتم ضغط الصورة وحفظها مباشرة في قاعدة بيانات المتجر. الصورة ستظهر للعملاء، وللرفع السحابي فعّلي Firebase Storage من وحدة تحكم Firebase.`
     };
   }
 }
