@@ -53,6 +53,14 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/index?__item=sitemap.xml"
+    },
+    {
+      "source": "/((?:ar/|en/)?blog(?:/[a-z0-9-]+)?)",
+      "destination": "/api/index?__item=$1"
+    },
+    {
       "source": "/catalog-sitemap.xml",
       "destination": "/api/index?__path=catalog-sitemap.xml"
     },

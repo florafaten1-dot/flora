@@ -123,6 +123,11 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </h5>
             <ul className="space-y-2.5 text-xs">
               <li>
+                <button type="button" onClick={() => onNavigate('blog')} className="hover:text-[#AD647D] transition cursor-pointer">
+                  {isEn ? 'Blog' : 'المدونة'}
+                </button>
+              </li>
+              <li>
                 <button type="button" onClick={() => onNavigate('tracking')} className="hover:text-[#AD647D] transition cursor-pointer">
                   {isEn ? 'Track Your Order' : 'تتبع حالة الطلب'}
                 </button>

@@ -35,6 +35,8 @@ import {
   DeliveryReturnPolicyView
 } from './components/pages/StaticPages';
 import { UnsubscribeView } from './components/pages/UnsubscribeView';
+import { BlogListView, BlogPostView } from './components/pages/BlogView';
+import { parseBlogRoute, getBlogPost, blogPostSeoTitle, BLOG_LIST_SEO_TITLE, BLOG_LIST_SEO_DESCRIPTION } from './lib/blogPosts';
 import { Product, GiftPackage, Order } from './types';
 import {
   findProductByIdOrSlug,
@@ -90,6 +92,7 @@ const MainAppContent: React.FC = () => {
 
   // Active navigation tab
   const [currentTab, setCurrentTab] = useState<string>('home');
+  const [blogRoute, setBlogRoute] = useState(() => parseBlogRoute(typeof window !== 'undefined' ? window.location.pathname : ''));
   const [searchQuery, setSearchQuery] = useState('');
 
   // Page & Modal route state
@@ -172,6 +175,14 @@ const MainAppContent: React.FC = () => {
     if (isOwner) {
       ownerPausedAutoAdminRef.current = true;
     }
+    if (tab === 'blog') {
+      try { window.history.pushState({ tab }, '', buildUrlPreservingReferral('/blog')); } catch {}
+      setBlogRoute({ type: 'list' });
+      setCurrentTab('blog');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setBlogRoute(null);
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const pathIsAdmin = window.location.pathname.toLowerCase().endsWith('/admin');
@@ -182,7 +193,7 @@ const MainAppContent: React.FC = () => {
       );
       if (urlParams.get('tab') === 'admin' || pathIsAdmin) {
         window.history.replaceState({}, '', buildUrlPreservingReferral('/'));
-      } else if (directMatch) {
+      } else if (directMatch || parseBlogRoute(window.location.pathname)) {
         window.history.pushState({ tab }, '', buildUrlPreservingReferral('/'));
       }
     } catch {}
@@ -345,6 +356,13 @@ const MainAppContent: React.FC = () => {
 
     return () => clearInterval(interval);
   }, [currentTab, authLoading, adminCheckLoading, adminVerifyLoading, adminWatchdogTimedOut]);
+
+  // Keep blog route (/blog, /blog/<slug>) in sync with back/forward navigation
+  React.useEffect(() => {
+    const syncBlogRoute = () => setBlogRoute(parseBlogRoute(window.location.pathname));
+    window.addEventListener('popstate', syncBlogRoute);
+    return () => window.removeEventListener('popstate', syncBlogRoute);
+  }, []);
 
   // Handle Deep Linking for Products (/product/:id, ?product=, #/product/) and Packages (/package/:id, ?package=, #/package/)
   React.useEffect(() => {
@@ -527,6 +545,22 @@ const MainAppContent: React.FC = () => {
       return;
     }
 
+    if (blogRoute) {
+      const post = blogRoute.type === 'post' ? getBlogPost(blogRoute.slug) : undefined;
+      const origin = defaultSeo.arUrl.replace(/\/ar\/?$/, '');
+      const blogPath = blogRoute.type === 'post' ? `/blog/${blogRoute.slug}` : '/blog';
+      applyBilingualSeoTags({
+        language,
+        title: post ? blogPostSeoTitle(post) : BLOG_LIST_SEO_TITLE,
+        description: post ? post.description : BLOG_LIST_SEO_DESCRIPTION,
+        canonicalUrl: `${origin}${blogPath}`,
+        arUrl: `${origin}${blogPath}`,
+        enUrl: `${origin}/en${blogPath}`,
+        configuredPublicSiteUrl: settings.publicSiteUrl
+      });
+      return;
+    }
+
     applyBilingualSeoTags({
       language,
       title: defaultSeo.title,
@@ -536,7 +570,7 @@ const MainAppContent: React.FC = () => {
       enUrl: defaultSeo.enUrl,
       configuredPublicSiteUrl: settings.publicSiteUrl
     });
-  }, [selectedProduct, selectedPackageForModal, unavailableDirectItem, settings.publicSiteUrl, language]);
+  }, [selectedProduct, selectedPackageForModal, unavailableDirectItem, blogRoute, settings.publicSiteUrl, language]);
 
   // Open standalone Product Details Page with canonical /product/:id URL & history state
   const handleOpenProduct = (product: Product) => {
@@ -635,6 +669,10 @@ const MainAppContent: React.FC = () => {
       typeof window !== 'undefined'
         ? parseDirectItemRoute(window.location.pathname, window.location.search, window.location.hash)
         : null;
+
+    if (blogRoute) {
+      return blogRoute.type === 'post' ? <BlogPostView slug={blogRoute.slug} /> : <BlogListView />;
+    }
 
     if (directRouteMatch?.type === 'package' && packagesLoading && packages.length === 0) {
       return (

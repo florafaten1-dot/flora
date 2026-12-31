@@ -12,6 +12,7 @@ import { catalogProductIsPublished, makeCatalogSitemap, makeGoogleCatalogFeed, p
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
 import { parseDirectItemRoute, resolvePublicStoreBaseUrl } from './src/lib/shareLinks.js';
+import { BLOG_POSTS, parseBlogRoute, getBlogPost, blogPostSeoTitle, BLOG_LIST_SEO_TITLE, BLOG_LIST_SEO_DESCRIPTION } from './src/lib/blogPosts.js';
 import { isSafeNavigationUrl } from './src/lib/urlSafety.js';
 import { extractLanguageFromPath } from './src/lib/i18nHelpers.js';
 import {
@@ -5235,6 +5236,11 @@ app.get('/sitemap.xml', async (req, res) => {
       pushPair(arUrl, enUrl, r.changefreq, r.priority);
     }
 
+    pushPair(`${origin}/blog`, `${origin}/en/blog`, 'daily', '0.8');
+    for (const post of BLOG_POSTS) {
+      pushPair(`${origin}/blog/${post.slug}`, `${origin}/en/blog/${post.slug}`, 'weekly', '0.7');
+    }
+
     try {
       const [productsSnap, packagesSnap] = await Promise.all([
         getDocs(collection(getServerFirestore(), 'products')).catch(() => null),
@@ -5396,6 +5402,56 @@ function shouldRenderItemOpenGraph(req: express.Request) {
 // product/package pages, so the server-side title/meta never reaches Google.
 // vercel.json routes those paths to this handler instead; it injects the same
 // title the browser sets, and falls back to the plain template on any error.
+// Blog pages get the same server-side title/meta injection as product pages,
+// reading from src/lib/blogPosts.ts so new daily articles need no server change.
+app.get(/^\/(?:(?:ar|en)\/)?blog(?:\/[a-z0-9-]+)?\/?$/i, async (req, res, next) => {
+  const route = parseBlogRoute(req.path || '');
+  if (!route) return next();
+  const origin = resolvePublicStoreBaseUrl(undefined, process.env.APP_URL || extractSafeRequestOrigin(req));
+  let template: string | null = null;
+  for (const candidate of [
+    path.resolve(__dirname, 'dist/index.html'),
+    path.resolve(__dirname, 'index.html')
+  ]) {
+    try {
+      template = fs.readFileSync(candidate, 'utf-8');
+      break;
+    } catch {}
+  }
+  if (!template && origin) {
+    try {
+      const fetched = await fetch(`${origin.replace(/\/+$/, '')}/index.html`, {
+        signal: AbortSignal.timeout(5000)
+      });
+      if (fetched.ok) template = await fetched.text();
+    } catch {}
+  }
+  if (!template) return next();
+  try {
+    const post = route.type === 'post' ? getBlogPost(route.slug) : undefined;
+    const blogPath = route.type === 'post' ? `/blog/${route.slug}` : '/blog';
+    template = injectOpenGraphIntoHtml(template, {
+      title: post ? blogPostSeoTitle(post) : BLOG_LIST_SEO_TITLE,
+      description: post ? post.description : BLOG_LIST_SEO_DESCRIPTION,
+      url: `${origin}${blogPath}`,
+      image: post?.image,
+      ogType: post ? 'article' : 'website',
+      language: 'ar',
+      arUrl: `${origin}${blogPath}`,
+      enUrl: `${origin}/en${blogPath}`
+    } as Parameters<typeof injectOpenGraphIntoHtml>[1]);
+  } catch (err) {
+    console.warn('Blog OpenGraph SSR fallback:', err);
+  }
+  return res
+    .status(200)
+    .set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=0, must-revalidate'
+    })
+    .end(template);
+});
+
 app.get(/^\/(?:(?:ar|en)\/)?(?:product|package)\/[^/]+$/i, async (req, res, next) => {
   const match = shouldRenderItemOpenGraph(req);
   if (!match) return next();
