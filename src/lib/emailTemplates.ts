@@ -817,6 +817,14 @@ export function buildOrderConfirmationEmail(params: {
     .join('');
 
   const sar = isEn ? 'SAR' : 'ر.س';
+  const isPickupOrder = order.fulfillmentMethod === 'pickup';
+  const fulfillmentLabel = isPickupOrder
+    ? isEn
+      ? 'Store pickup — Al-Hamra, Makkah (customer collects, no delivery fee)'
+      : 'الاستلام من المتجر — حي الحمراء، مكة المكرمة (العميلة ستأتي بنفسها، دون رسوم توصيل)'
+    : isEn
+      ? 'Delivery inside Makkah'
+      : 'توصيل داخل مكة المكرمة';
   const fullAddress = `${order.deliveryCity} - ${order.deliveryDistrict} - ${order.deliveryAddress}`;
 
   const extraSectionsHtml = `
@@ -826,7 +834,8 @@ export function buildOrderConfirmationEmail(params: {
           <div><strong>${isEn ? 'Order Number:' : 'رقم الطلب:'}</strong> <span dir="ltr" style="font-family:monospace;color:#8C465F;font-weight:bold;">${escapeEmailHtml(order.orderNumber)}</span></div>
           <div><strong>${isEn ? 'Order Date:' : 'تاريخ الطلب:'}</strong> ${escapeEmailHtml(createdFormatted)}</div>
           <div><strong>${isEn ? 'Order Status:' : 'حالة الطلب:'}</strong> ${escapeEmailHtml(statusLabel)}</div>
-          <div><strong>${isEn ? 'Delivery Address:' : 'عنوان التوصيل:'}</strong> ${escapeEmailHtml(fullAddress)}</div>
+          <div><strong>${isEn ? 'Fulfillment:' : 'طريقة الاستلام:'}</strong> ${escapeEmailHtml(fulfillmentLabel)}</div>
+          <div><strong>${isPickupOrder ? (isEn ? 'Pickup Location:' : 'موقع الاستلام:') : isEn ? 'Delivery Address:' : 'عنوان التوصيل:'}</strong> ${escapeEmailHtml(fullAddress)}</div>
           <div><strong>${isEn ? 'Expected Delivery:' : 'المدة المتوقعة للتوصيل:'}</strong> ${escapeEmailHtml(deliveryWindowText)}</div>
           <div><strong>${isEn ? 'Payment Method:' : 'طريقة الدفع:'}</strong> ${isEn ? 'Cash on Delivery (COD)' : 'الدفع عند الاستلام'}</div>
         </td>
@@ -892,7 +901,8 @@ export function buildOrderConfirmationEmail(params: {
     `${isEn ? 'Order Number' : 'رقم الطلب'}: ${order.orderNumber}`,
     `${isEn ? 'Date' : 'التاريخ'}: ${createdFormatted}`,
     `${isEn ? 'Status' : 'الحالة'}: ${statusLabel}`,
-    `${isEn ? 'Delivery Address' : 'عنوان التوصيل'}: ${fullAddress}`,
+    `${isEn ? 'Fulfillment' : 'طريقة الاستلام'}: ${fulfillmentLabel}`,
+    `${isPickupOrder ? (isEn ? 'Pickup Location' : 'موقع الاستلام') : isEn ? 'Delivery Address' : 'عنوان التوصيل'}: ${fullAddress}`,
     `${isEn ? 'Expected Delivery' : 'المدة المتوقعة للتوصيل'}: ${deliveryWindowText}`,
     `${isEn ? 'Payment Method' : 'طريقة الدفع'}: ${isEn ? 'Cash on Delivery' : 'الدفع عند الاستلام'}`,
     '',

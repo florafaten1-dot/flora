@@ -124,6 +124,9 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
   const [customerEmail, setCustomerEmail] = useState(currentUser?.email || userProfile?.email || '');
   const [marketingOptIn, setMarketingOptIn] = useState(Boolean(userProfile?.marketingOptIn));
 
+  const [fulfillmentMethod, setFulfillmentMethod] = useState<'delivery' | 'pickup'>('delivery');
+  const isPickup = fulfillmentMethod === 'pickup';
+
   // Delivery & Gift (OFF by default on every new order)
   const [isGift, setIsGift] = useState(false);
   const [recipientName, setRecipientName] = useState('');
@@ -236,7 +239,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
   const netProductsAmount = Math.max(0, cartSubtotal - discountAmount);
   const isFreeDelivery = netProductsAmount >= (settings.freeDeliveryThreshold ?? 120);
-  const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+  const deliveryFee = isPickup || isFreeDelivery ? 0 : rawDeliveryFee;
 
   // Saudi 15% VAT included in gross price: extracted as Gross * 15 / 115
   const tax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
@@ -294,7 +297,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       }
 
       const effectiveAddressForCheck = isGift && recipientAddress.trim() ? recipientAddress : deliveryAddress;
-      if (!deliveryDistrict.trim() || !effectiveAddressForCheck.trim()) {
+      if (!isPickup && (!deliveryDistrict.trim() || !effectiveAddressForCheck.trim())) {
         setErrorMessage(
           isEn
             ? 'Please enter your district and detailed address inside Makkah Al-Mukarramah.'
@@ -308,7 +311,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
         'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
       ];
       const textToCheck = `${deliveryCity} ${deliveryDistrict} ${effectiveAddressForCheck}`.toLowerCase();
-      if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
+      if (!isPickup && (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة'))) {
         setErrorMessage(
           isEn
             ? 'Sorry, delivery is available exclusively within Makkah Al-Mukarramah districts.'
@@ -384,15 +387,18 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       return;
     }
 
-    const effectiveDeliveryAddress =
-      isGift && recipientAddress.trim() ? recipientAddress.trim() : deliveryAddress.trim();
+    const effectiveDeliveryAddress = isPickup
+      ? 'الاستلام من المتجر — حي الحمراء، مكة المكرمة'
+      : isGift && recipientAddress.trim()
+        ? recipientAddress.trim()
+        : deliveryAddress.trim();
     const forbiddenCities = [
       'جدة', 'الرياض', 'الدمام', 'المدينة', 'الطائف', 'الخبر',
       'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
       'jeddah', 'riyadh', 'dammam', 'taif', 'khobar', 'madinah', 'medina'
     ];
     const textToCheck = `${deliveryCity} ${deliveryDistrict} ${effectiveDeliveryAddress}`.toLowerCase();
-    if (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة')) {
+    if (!isPickup && (forbiddenCities.some((c) => textToCheck.includes(c)) || !deliveryCity.includes('مكة'))) {
       setErrorMessage(
         isEn
           ? 'Sorry, delivery is available exclusively inside Makkah Al-Mukarramah.'
@@ -422,7 +428,12 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       }));
 
       // Canonical Arabic deliveryCity is always guaranteed to include "مكة"
-      const canonicalDeliveryCity = deliveryCity.includes('مكة') ? deliveryCity : 'مكة المكرمة';
+      const canonicalDeliveryCity = isPickup
+        ? 'مكة المكرمة - حي الحمراء (الاستلام من المتجر)'
+        : deliveryCity.includes('مكة')
+          ? deliveryCity
+          : 'مكة المكرمة';
+      const canonicalDistrict = isPickup ? 'حي الحمراء' : deliveryDistrict;
       const chosenSavedAddr =
         !isGift && selectedAddressId
           ? savedAddresses.find((a) => a.id === selectedAddressId)
@@ -431,7 +442,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
         ? { ...chosenSavedAddr, city: canonicalDeliveryCity, district: deliveryDistrict }
         : {
             city: canonicalDeliveryCity,
-            district: deliveryDistrict,
+            district: canonicalDistrict,
             street: effectiveDeliveryAddress
           };
 
@@ -446,8 +457,9 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
           recipientPhone: isGift ? recipientPhone.trim() : customerPhone.trim(),
           ...(isGift && recipientAddress.trim() ? { recipientAddress: recipientAddress.trim() } : {}),
           surpriseRecipient: isGift ? surpriseRecipient : false,
+          fulfillmentMethod,
           deliveryCity: canonicalDeliveryCity,
-          deliveryDistrict,
+          deliveryDistrict: canonicalDistrict,
           deliveryAddress: effectiveDeliveryAddress,
           deliveryAddressSnapshot: addressSnapshot,
           deliveryDate,
@@ -464,10 +476,14 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
           status: paymentMethod === 'cod' ? 'new' : 'paid',
           paymentMethod,
           paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
-          notes:
+          notes: [
+            isPickup ? 'استلام من المتجر — حي الحمراء، مكة المكرمة (العميلة ستأتي بنفسها، دون رسوم توصيل)' : '',
             isGift && surpriseRecipient
               ? 'ملاحظة للإدارة والمندوب: مفاجأة - عدم إظهار اسم المرسل للمستلم'
-              : undefined
+              : ''
+          ]
+            .filter(Boolean)
+            .join(' | ') || undefined
         },
         checkoutSessionIdRef.current
       );
@@ -491,7 +507,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
       });
 
       // Optional non-blocking save of a new address to the customer's account (never for gift recipients)
-      if (currentUser && !isGift && saveAddressToAccount && deliveryAddress.trim()) {
+      if (currentUser && !isPickup && !isGift && saveAddressToAccount && deliveryAddress.trim()) {
         const newEntry: CustomerAddress = {
           id: `addr_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
           label: newAddressLabel.trim() || (isEn ? 'Saved Address' : 'عنوان جديد'),
@@ -643,9 +659,13 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                   <span className="font-bold text-[#2D141E]">{completedOrder.customerName}</span>
                 </div>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
-                  <span className="text-gray-500">{isEn ? 'Delivery Zone:' : 'مدينة التوصيل:'}</span>
+                  <span className="text-gray-500">{isEn ? 'Fulfillment:' : 'طريقة الاستلام:'}</span>
                   <span className="font-bold text-[#2D141E]">
-                    {getZoneDisplayName(completedOrder.deliveryCity, language)} - {completedOrder.deliveryDistrict}
+                    {completedOrder.fulfillmentMethod === 'pickup'
+                      ? isEn
+                        ? 'Store pickup — Al-Hamra, Makkah (no delivery fee)'
+                        : 'الاستلام من المتجر — حي الحمراء، مكة المكرمة (دون رسوم توصيل)'
+                      : `${getZoneDisplayName(completedOrder.deliveryCity, language)} - ${completedOrder.deliveryDistrict}`}
                   </span>
                 </div>
                 <div className="flex justify-between border-b border-pink-100 pb-2">
@@ -818,6 +838,35 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
               {/* STEP 2: Delivery & Gift Customization */}
               {step === 2 && (
                 <form onSubmit={handleNextStep} className="space-y-4">
+                  {/* Fulfillment: delivery or store pickup */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFulfillmentMethod('delivery')}
+                      className={`p-3 rounded-2xl border-2 text-xs font-bold flex flex-col items-center gap-1 cursor-pointer transition ${!isPickup ? 'border-[#AD647D] bg-[#FFF0F4] text-[#8C465F]' : 'border-[#F8DDE6] bg-white text-gray-500'}`}
+                    >
+                      <Truck className="w-5 h-5" />
+                      <span>{isEn ? 'Delivery in Makkah' : 'توصيل داخل مكة'}</span>
+                      <span className="text-[10px] font-medium">{isEn ? '20 SAR • free from 120 SAR' : '20 ر.س • مجاني من 120 ر.س'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFulfillmentMethod('pickup')}
+                      className={`p-3 rounded-2xl border-2 text-xs font-bold flex flex-col items-center gap-1 cursor-pointer transition ${isPickup ? 'border-[#AD647D] bg-[#FFF0F4] text-[#8C465F]' : 'border-[#F8DDE6] bg-white text-gray-500'}`}
+                    >
+                      <MapPin className="w-5 h-5" />
+                      <span>{isEn ? 'Store pickup' : 'الاستلام من المتجر'}</span>
+                      <span className="text-[10px] font-medium">{isEn ? 'Al-Hamra, Makkah • no delivery fee' : 'حي الحمراء، مكة • دون رسوم توصيل'}</span>
+                    </button>
+                  </div>
+                  {isPickup && (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 font-semibold">
+                      {isEn
+                        ? 'Store pickup — Al-Hamra district, Makkah Al-Mukarramah. Ready within 2–5 days; pay cash on pickup. Delivery fee: 0 SAR.'
+                        : 'الاستلام من المتجر — حي الحمراء، مكة المكرمة. يُجهَّز طلبك خلال 2–5 أيام، والدفع عند الاستلام. رسوم التوصيل: 0 ر.س.'}
+                    </div>
+                  )}
+
                   {/* Is Gift Toggle */}
                   <div className="p-3 bg-[#FFF9FA] rounded-2xl border border-[#F8DDE6] flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#AD647D]">
@@ -859,6 +908,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         />
                       </div>
 
+                      {!isPickup && (
                       <input
                         type="text"
                         placeholder={
@@ -870,6 +920,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         onChange={(e) => setRecipientAddress(e.target.value)}
                         className="w-full bg-white border border-[#F8DDE6] rounded-xl p-2 text-xs"
                       />
+                      )}
 
                       <label className="flex items-center gap-2 text-xs text-[#5D2B3D] cursor-pointer pt-1">
                         <input
@@ -898,7 +949,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                   )}
 
                   {/* Saved Addresses Picker for Signed-in Customers */}
-                  {currentUser && !isGift && savedAddresses.length > 0 && (
+                  {currentUser && !isPickup && !isGift && savedAddresses.length > 0 && (
                     <div className="p-3 bg-[#FFF9FA] border border-[#F8DDE6] rounded-2xl space-y-2">
                       <div className="text-[11px] font-bold text-[#4A2030] flex items-center gap-1.5">
                         <MapPin className="w-3.5 h-3.5 text-[#AD647D]" />
@@ -931,6 +982,8 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
                   {/* Address Selection */}
                   <div className="space-y-3">
+                    {!isPickup && (
+                    <>
                     <div className="p-2.5 bg-[#FFF0F4] border border-[#F8DDE6] rounded-xl text-[11px] text-[#AD647D] font-bold flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5">
                         <span>🕋</span>
@@ -970,13 +1023,13 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         </label>
                         <input
                           type="text"
-                          required
                           placeholder={
                             isEn
                               ? 'e.g., Al-Hamra, Al-Awali, Al-Shawqiyah...'
                               : 'مثال: حي الحمراء، أم الجود، الرصيفة، العوالي، الشوقية...'
                           }
                           value={deliveryDistrict}
+                          required={!isPickup}
                           onChange={(e) => setDeliveryDistrict(e.target.value)}
                           className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs focus:border-[#E7A0B4]"
                         />
@@ -1029,7 +1082,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                       </label>
                       <input
                         type="text"
-                        required
+                        required={!isPickup}
                         placeholder={
                           isEn
                             ? 'Street name, building or villa number, or maps link'
@@ -1069,6 +1122,9 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         </div>
                       )}
                     </div>
+
+                    </>
+                    )}
 
                     {/* Date & Time Slot (2 to 5 business days delivery) */}
                     <div className="space-y-2.5">
@@ -1307,16 +1363,24 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
 
                     <div className="flex justify-between text-gray-600">
                       <span>
-                        {isEn
-                          ? `Delivery (${getZoneDisplayName(deliveryCity, language)}):`
-                          : `رسوم التوصيل (${deliveryCity}):`}
+                        {isPickup
+                          ? isEn
+                            ? 'Store pickup — Al-Hamra, Makkah:'
+                            : 'الاستلام من المتجر — حي الحمراء، مكة المكرمة:'
+                          : isEn
+                            ? `Delivery (${getZoneDisplayName(deliveryCity, language)}):`
+                            : `رسوم التوصيل (${deliveryCity}):`}
                       </span>
                       <span className="font-semibold">
-                        {isFreeDelivery
+                        {isPickup
                           ? isEn
-                            ? `Free (orders ≥ ${currency(settings.freeDeliveryThreshold ?? 120)})`
-                            : `مجاناً (من ${settings.freeDeliveryThreshold ?? 120} ر.س)`
-                          : currency(deliveryFee)}
+                            ? 'Free (0 SAR)'
+                            : 'مجاناً (0 ر.س)'
+                          : isFreeDelivery
+                            ? isEn
+                              ? `Free (orders ≥ ${currency(settings.freeDeliveryThreshold ?? 120)})`
+                              : `مجاناً (من ${settings.freeDeliveryThreshold ?? 120} ر.س)`
+                            : currency(deliveryFee)}
                       </span>
                     </div>
 

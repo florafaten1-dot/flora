@@ -312,7 +312,7 @@ export const FAQView: React.FC = () => {
         },
         {
           q: 'What are the minimum order amount and delivery fees?',
-          a: `Minimum order value is ${minOrder} SAR. Standard delivery inside Makkah is ${deliveryFee} SAR (varies slightly by zone), and delivery is free on eligible orders of ${freeThreshold} SAR or more.`
+          a: `Minimum order value is ${minOrder} SAR. Standard delivery inside Makkah is ${deliveryFee} SAR (varies slightly by zone), and delivery is free on eligible orders of ${freeThreshold} SAR or more. Store pickup from Al-Hamra district in Makkah is also available with no delivery fee; your order is ready within 2–5 days and you pay on pickup.`
         }
       ]
     : [
@@ -342,7 +342,7 @@ export const FAQView: React.FC = () => {
         },
         {
           q: 'ما هو الحد الأدنى للطلب ورسوم التوصيل؟',
-          a: `الحد الأدنى للطلب في المتجر هو ${minOrder} ريال سعودي. رسوم التوصيل الافتراضية ${deliveryFee} ريال (وقد تختلف قليلاً حسب الحي داخل مكة المكرمة)، ويكون التوصيل مجانيًا تمامًا للطلبات التي تبلغ قيمتها ${freeThreshold} ريال سعودي أو أكثر.`
+          a: `الحد الأدنى للطلب في المتجر هو ${minOrder} ريال سعودي. رسوم التوصيل الافتراضية ${deliveryFee} ريال (وقد تختلف قليلاً حسب الحي داخل مكة المكرمة)، ويكون التوصيل مجانيًا تمامًا للطلبات التي تبلغ قيمتها ${freeThreshold} ريال سعودي أو أكثر. ويتوفر أيضًا الاستلام من المتجر في حي الحمراء بمكة المكرمة دون أي رسوم توصيل، ويُجهَّز الطلب خلال 2–5 أيام والدفع عند الاستلام.`
         }
       ];
 
@@ -614,8 +614,8 @@ export const DeliveryReturnPolicyView: React.FC = () => {
           </p>
           <p>
             {isEn
-              ? `• Minimum order: ${minOrder} SAR • Standard delivery fee: ${deliveryFee} SAR • Free delivery on orders of ${freeThreshold} SAR or more.`
-              : `• الحد الأدنى للطلب: ${minOrder} ر.س • رسوم التوصيل الافتراضية: ${deliveryFee} ر.س • التوصيل مجاني بالكامل لأي طلب بقيمة ${freeThreshold} ريال سعودي أو أكثر داخل مكة المكرمة.`}
+              ? `• Minimum order: ${minOrder} SAR • Standard delivery fee: ${deliveryFee} SAR • Free delivery on orders of ${freeThreshold} SAR or more. • Store pickup in Al-Hamra, Makkah: no delivery fee, ready in 2–5 days, pay on pickup.`
+              : `• الحد الأدنى للطلب: ${minOrder} ر.س • رسوم التوصيل الافتراضية: ${deliveryFee} ر.س • التوصيل مجاني بالكامل لأي طلب بقيمة ${freeThreshold} ريال سعودي أو أكثر داخل مكة المكرمة. • الاستلام من المتجر بحي الحمراء في مكة المكرمة دون رسوم توصيل، ويُجهَّز الطلب خلال 2–5 أيام والدفع عند الاستلام.`}
           </p>
         </section>
 

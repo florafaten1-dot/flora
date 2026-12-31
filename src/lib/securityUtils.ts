@@ -238,6 +238,7 @@ export function maskOrderForGuestTracking(order: Partial<Order>) {
     status: order.status || 'new',
     createdAt: order.createdAt || '',
     updatedAt: order.updatedAt || order.createdAt || '',
+    fulfillmentMethod: order.fulfillmentMethod === 'pickup' ? 'pickup' : 'delivery',
     deliveryCity: order.deliveryCity || 'مكة المكرمة',
     deliveryDistrict: order.deliveryDistrict || '',
     deliveryDate: order.deliveryDate || '',

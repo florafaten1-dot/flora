@@ -1294,7 +1294,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <span>- {ord.customerName}</span>
                         </div>
                         <span className="text-[10px] text-gray-400">
-                          {ord.deliveryCity} • {ord.items.length} منتجات • {new Date(ord.createdAt).toLocaleDateString('ar-SA')}
+                          {ord.fulfillmentMethod === 'pickup' ? '🏪 استلام من المتجر — حي الحمراء' : ord.deliveryCity} • {ord.items.length} منتجات • {new Date(ord.createdAt).toLocaleDateString('ar-SA')}
                         </span>
                       </div>
 
@@ -1452,7 +1452,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                         {/* City & Delivery Slot */}
                         <td className="py-3.5 px-4">
-                          <div className="font-semibold">{ord.deliveryCity}</div>
+                          <div className="font-semibold">{ord.fulfillmentMethod === 'pickup' ? 'الاستلام من المتجر — حي الحمراء، مكة المكرمة (دون رسوم توصيل)' : ord.deliveryCity}</div>
                           <div className="text-[10px] text-gray-500">{ord.deliveryDate}</div>
                           <div className="text-[10px] text-gray-400">{ord.deliveryTimeSlot}</div>
                         </td>
@@ -4924,7 +4924,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <div>
                 <span className="text-gray-400 block">العنوان:</span>
-                <span>{selectedOrderForInvoice.deliveryCity} - {selectedOrderForInvoice.deliveryDistrict}</span>
+                <span>{selectedOrderForInvoice.fulfillmentMethod === 'pickup' ? 'الاستلام من المتجر — حي الحمراء، مكة المكرمة' : `${selectedOrderForInvoice.deliveryCity} - ${selectedOrderForInvoice.deliveryDistrict}`}</span>
               </div>
             </div>
 

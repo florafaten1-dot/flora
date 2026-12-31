@@ -1192,9 +1192,22 @@ app.post('/api/orders/create', async (req, res) => {
       'تبوك', 'أبها', 'بريدة', 'عنيزة', 'حائل', 'جازان', 'نجران',
       'jeddah', 'riyadh', 'dammam', 'taif', 'khobar'
     ];
-    const cleanDeliveryCity = typeof payload.deliveryCity === 'string' ? payload.deliveryCity.trim().slice(0, 150) : '';
-    const cleanDeliveryDistrict = typeof payload.deliveryDistrict === 'string' ? payload.deliveryDistrict.trim().slice(0, 150) : '';
-    const cleanDeliveryAddress = typeof payload.deliveryAddress === 'string' ? payload.deliveryAddress.trim().slice(0, 500) : '';
+    const isPickupOrder = payload.fulfillmentMethod === 'pickup';
+    const cleanDeliveryCity = isPickupOrder
+      ? 'مكة المكرمة - حي الحمراء (الاستلام من المتجر)'
+      : typeof payload.deliveryCity === 'string'
+        ? payload.deliveryCity.trim().slice(0, 150)
+        : '';
+    const cleanDeliveryDistrict = isPickupOrder
+      ? 'حي الحمراء'
+      : typeof payload.deliveryDistrict === 'string'
+        ? payload.deliveryDistrict.trim().slice(0, 150)
+        : '';
+    const cleanDeliveryAddress = isPickupOrder
+      ? 'الاستلام من المتجر — حي الحمراء، مكة المكرمة'
+      : typeof payload.deliveryAddress === 'string'
+        ? payload.deliveryAddress.trim().slice(0, 500)
+        : '';
     const deliveryCity = cleanDeliveryCity.toLowerCase();
     const deliveryDistrict = cleanDeliveryDistrict.toLowerCase();
     const deliveryAddress = cleanDeliveryAddress.toLowerCase();
@@ -1742,7 +1755,7 @@ app.post('/api/orders/create', async (req, res) => {
           const rawDeliveryFee =
             matchedCity && typeof matchedCity.fee === 'number' ? matchedCity.fee : deliveryFeeDefault;
           const isFreeDelivery = netProductsAmount >= freeDeliveryThreshold;
-          const verifiedDeliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+          const verifiedDeliveryFee = isPickupOrder || isFreeDelivery ? 0 : rawDeliveryFee;
 
           // K. Inclusive 15% Saudi VAT extraction & total
           const verifiedTax = Math.round(((netProductsAmount * 15) / 115) * 100) / 100;
@@ -1837,6 +1850,7 @@ app.post('/api/orders/create', async (req, res) => {
               ? payload.giftSenderName.trim().slice(0, 150)
               : '',
             surpriseRecipient: isGiftOrder ? Boolean(payload.surpriseRecipient) : false,
+            fulfillmentMethod: isPickupOrder ? 'pickup' : 'delivery',
             ...(typeof payload.notes === 'string' && payload.notes.trim()
               ? { notes: payload.notes.trim().slice(0, 500) }
               : {}),

@@ -382,6 +382,7 @@ export interface Order {
   recipientName?: string;
   recipientPhone?: string;
   recipientAddress?: string;
+  fulfillmentMethod?: 'delivery' | 'pickup';
   deliveryCity: string;
   deliveryDistrict: string;
   deliveryAddress: string;
