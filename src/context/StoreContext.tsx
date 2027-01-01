@@ -4188,37 +4188,41 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!file.size || file.size > MAX_VIDEO_BYTES) {
       throw new Error('حجم الفيديو يتجاوز الحد الأقصى (50 ميجابايت). اختاري فيديو أقصر أو مضغوطًا.');
     }
-    const storagePath = `product-videos/video_${Date.now()}_${Math.random().toString(36).substring(2, 10)}.${ext}`;
     options?.onProgress?.({ percent: 0, bytesTransferred: 0, totalBytes: file.size });
     try {
-      const task = uploadBytesResumable(storageRef(storage, storagePath), file, {
-        contentType,
-        customMetadata: { uploadedBy: currentUser.email || 'staff', app: 'Flora Faten Store' }
+      // Free Supabase Storage via a server-signed URL; no secret in the browser
+      // and no Firebase Blaze upgrade needed.
+      const idToken = await currentUser.getIdToken();
+      const signRes = await fetch('/api/admin/product-video/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ ext, size: file.size })
       });
+      const signData = await signRes.json().catch(() => null);
+      if (!signRes.ok || !signData?.uploadUrl || !signData?.publicUrl) {
+        throw new Error(signData?.error || 'تعذر تجهيز رفع الفيديو الآن.');
+      }
       await new Promise<void>((resolve, reject) => {
-        task.on(
-          'state_changed',
-          (snapshot) => {
-            const total = snapshot.totalBytes || file.size || 1;
-            options?.onProgress?.({
-              percent: Math.min(99, Math.round((snapshot.bytesTransferred / total) * 100)),
-              bytesTransferred: snapshot.bytesTransferred,
-              totalBytes: total
-            });
-          },
-          reject,
-          () => resolve()
-        );
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', signData.uploadUrl);
+        xhr.setRequestHeader('Content-Type', contentType);
+        xhr.upload.onprogress = (event) => {
+          if (!event.lengthComputable) return;
+          options?.onProgress?.({
+            percent: Math.min(99, Math.round((event.loaded / event.total) * 100)),
+            bytesTransferred: event.loaded,
+            totalBytes: event.total
+          });
+        };
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error('upload ' + xhr.status)));
+        xhr.onerror = () => reject(new Error('upload network error'));
+        xhr.send(file);
       });
-      const url = await getDownloadURL(task.snapshot.ref);
       options?.onProgress?.({ percent: 100, bytesTransferred: file.size, totalBytes: file.size });
-      return url;
+      return signData.publicUrl as string;
     } catch (err) {
-      const classified = classifyFirebaseStorageError(err, firebaseConfig.storageBucket || '');
-      if (classified.isPermissionError) throw new Error(classified.userMessageAr);
-      throw new Error(
-        'تعذر رفع الفيديو إلى التخزين السحابي. غالبًا Firebase Storage غير مفعّل بعد في وحدة تحكم Firebase؛ فعّليه ثم أعيدي المحاولة، أو الصقي رابط فيديو مباشر في الحقل.'
-      );
+      if (err instanceof Error && /[\u0600-\u06FF]/.test(err.message)) throw err;
+      throw new Error('تعذر رفع الفيديو إلى التخزين المجاني. أعيدي المحاولة، أو الصقي رابط فيديو مباشر في الحقل.');
     }
   };
 

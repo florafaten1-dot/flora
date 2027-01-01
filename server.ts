@@ -8,6 +8,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, collection, getDocs, doc, getDoc, runTransaction, type Firestore } from 'firebase/firestore/lite';
 import { inventoryDelta, restoreInventory, cancellationReservation, type InventoryReservation } from './src/lib/orderInventory.js';
 import { fetchReportingOrders, reportingConfig, summarizeDailyOrders, upsertDailyReport } from './src/lib/serverReporting.js';
+import { createProductVideoSignedUpload, PRODUCT_VIDEO_MAX_BYTES } from './src/lib/serverVideoStorage.js';
 import { catalogProductIsPublished, makeCatalogSitemap, makeGoogleCatalogFeed, parseInlineCatalogImage } from './src/lib/googleCatalogFeed.js';
 import { SUPER_ADMIN_EMAIL } from './src/lib/constants.js';
 import { isValidMakkahDeliveryDate, validateAndFormatSaudiPhone } from './src/lib/dateUtils.js';
@@ -5306,6 +5307,27 @@ app.post('/api/admin/reporting/sync', async (req, res) => {
     return res.json({ success: true, rows });
   } catch {
     return res.status(503).json({ success: false, code: 'REPORTING_SYNC_FAILED', error: 'تعذرت مزامنة التقرير. لم يُغيّر أي طلب في Firebase.' });
+  }
+});
+
+// Admin-only signed upload URL for a product video on free Supabase Storage.
+// The service key never leaves the server; the browser PUTs the file directly.
+app.post('/api/admin/product-video/sign', async (req, res) => {
+  const auth = await requireAdminOrOwnerAuth(req, res);
+  if (!auth) return;
+  const ext = typeof req.body?.ext === 'string' ? req.body.ext.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const size = Number(req.body?.size);
+  if (!Number.isFinite(size) || size <= 0 || size > PRODUCT_VIDEO_MAX_BYTES) {
+    return res.status(400).json({ success: false, code: 'VIDEO_TOO_LARGE', error: 'حجم الفيديو يتجاوز الحد الأقصى (50 ميجابايت).' });
+  }
+  try {
+    const signed = await createProductVideoSignedUpload(ext);
+    if (!signed) {
+      return res.status(503).json({ success: false, code: 'VIDEO_STORAGE_NOT_CONFIGURED', error: 'تخزين الفيديو المجاني غير مهيأ بعد، أو صيغة الفيديو غير مدعومة (MP4 أو WebM أو MOV).' });
+    }
+    return res.json({ success: true, uploadUrl: signed.uploadUrl, publicUrl: signed.publicUrl });
+  } catch {
+    return res.status(503).json({ success: false, code: 'VIDEO_STORAGE_UNAVAILABLE', error: 'تعذر تجهيز رفع الفيديو الآن. أعيدي المحاولة، أو الصقي رابط فيديو مباشر في الحقل.' });
   }
 });
 
