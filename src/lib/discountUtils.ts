@@ -335,7 +335,9 @@ export function mergeProductDiscountSchedule<T extends Product>(
 
   // Prefer product doc fields only if product doc already carries explicit schedule AND is strictly newer than override
   if (hasExplicitProductSchedule && productUpdatedMs > overrideUpdatedMs) {
-    return product;
+    return override.videoUrl !== undefined
+      ? { ...product, videoUrl: override.videoUrl || undefined }
+      : product;
   }
 
   const merged: T = {
@@ -356,6 +358,9 @@ export function mergeProductDiscountSchedule<T extends Product>(
     delete merged.salePrice;
   }
 
+  if (override.videoUrl !== undefined) {
+    merged.videoUrl = override.videoUrl || undefined;
+  }
   if (override.discountStartDate) {
     merged.discountStartDate = override.discountStartDate;
   }

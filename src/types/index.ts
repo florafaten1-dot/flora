@@ -239,6 +239,9 @@ export interface ProductDiscountConfig {
   discountStartDate?: string;
   discountEndDate?: string;
   discountNoEndDate?: boolean;
+  // Product video URL mirrored here because live Firestore rules may reject
+  // `videoUrl` on the product document itself (see saveProduct fallback).
+  videoUrl?: string;
   updatedAt?: string;
 }
 
@@ -382,7 +385,6 @@ export interface Order {
   recipientName?: string;
   recipientPhone?: string;
   recipientAddress?: string;
-  fulfillmentMethod?: 'delivery' | 'pickup';
   deliveryCity: string;
   deliveryDistrict: string;
   deliveryAddress: string;

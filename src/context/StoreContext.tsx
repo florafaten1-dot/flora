@@ -3301,9 +3301,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const fullProduct = stripUndefinedDeep(fullProductRaw);
-    const discountCfg = stripUndefinedDeep(
-      buildStoreProductDiscountConfig(discountValidation, timestamp)
-    );
+    const discountCfg = stripUndefinedDeep({
+      ...buildStoreProductDiscountConfig(discountValidation, timestamp),
+      // Mirror videoUrl into storeSettings: live Firestore rules reject the
+      // full product document, and the legacy fallback strips videoUrl, so
+      // without this mirror the video never persists.
+      videoUrl: ((productData.videoUrl ?? prevProd?.videoUrl) || '').trim()
+    });
 
     const persistDiscountSettingsEntry = async () => {
       const nextProductDiscounts = {
@@ -3342,19 +3346,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
 
       await setDoc(doc(db, 'products', prodId), fullProduct);
-      if (settings.productDiscounts?.[prodId]) {
-        const cleanedDiscounts = { ...(settings.productDiscounts || {}) };
-        delete cleanedDiscounts[prodId];
-        await setDoc(
-          doc(db, 'storeSettings', 'general'),
-          stripUndefinedDeep({
-            storeName: settings.storeName || INITIAL_SETTINGS.storeName,
-            productDiscounts: cleanedDiscounts,
-            updatedAt: timestamp
-          }),
-          { merge: true }
-        ).catch(() => {});
-      }
+      // Always mirror discount schedule + videoUrl into storeSettings so the
+      // video survives even when live rules strip it from the product doc.
+      await persistDiscountSettingsEntry().catch(() => {});
       notifyStockChange();
       // Non-blocking background AI translation (never blocks saving the Arabic product)
       void triggerAutoTranslate('product', prodId);
