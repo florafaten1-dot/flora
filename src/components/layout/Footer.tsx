@@ -110,6 +110,21 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             <div className="pt-1 text-xs text-gray-500">
               <span>{isEn ? 'Tax Number:' : 'الرقم الضريبي:'} {settings.taxNumber}</span>
             </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              {[
+                { label: isEn ? 'Instagram' : 'إنستغرام', href: 'https://www.instagram.com/flora_faten0907' },
+                { label: isEn ? 'TikTok' : 'تيك توك', href: 'https://www.tiktok.com/@flora_faten' },
+                { label: isEn ? 'Snapchat' : 'سناب شات', href: 'https://www.snapchat.com/add/flora_faten' },
+                { label: isEn ? 'Pinterest' : 'بينتريست', href: 'https://www.pinterest.com/flora_faten/' },
+                ...((settings as any).facebookUrl ? [{ label: isEn ? 'Facebook' : 'فيسبوك', href: (settings as any).facebookUrl }] : []),
+                ...((settings as any).youtubeUrl ? [{ label: isEn ? 'YouTube' : 'يوتيوب', href: (settings as any).youtubeUrl }] : [])
+              ].map((s) => (
+                <a key={s.label} href={s.href} target="_blank" rel="noopener noreferrer" className="px-3 py-1.5 rounded-full bg-white border border-[#F8DDE6] text-[11px] font-bold text-[#AD647D] hover:bg-[#FFF0F4] transition">
+                  {s.label}
+                </a>
+              ))}
+            </div>
           </div>
 
           {/* Legal & Support Policies */}
@@ -135,6 +150,11 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <li>
                 <button type="button" onClick={() => onNavigate('faq')} className="hover:text-[#AD647D] transition cursor-pointer">
                   {isEn ? 'Frequently Asked Questions' : 'الأسئلة الشائعة'}
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('support')} className="hover:text-[#AD647D] transition cursor-pointer font-bold text-[#AD647D]">
+                  {isEn ? 'Contact Technical Support' : 'تواصل مع الدعم الفني'}
                 </button>
               </li>
               <li>

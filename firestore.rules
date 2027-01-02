@@ -267,7 +267,7 @@ service cloud.firestore {
           'deliveryFeeDefault', 'freeDeliveryThreshold', 'minOrderAmount', 'logoUrl', 'logoStoragePath',
           'publicSiteUrl', 'announcementText', 'announcementTextEn', 'announcementActive', 'announcementSettings',
           'bannerSliderSettings', 'filterSettings', 'bottomNavSettings', 'supportSettings',
-          'productDiscounts', 'packageCustomizations', 'cities', 'translationMeta', 'updatedAt'
+          'productDiscounts', 'packageCustomizations', 'cities', 'translationMeta', 'updatedAt', 'facebookUrl', 'youtubeUrl'
         ]) &&
         data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 200 &&
         (!('storeNameEn' in data) || (data.storeNameEn is string && data.storeNameEn.size() <= 200)) &&

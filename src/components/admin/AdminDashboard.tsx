@@ -2247,6 +2247,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">رابط فيسبوك (اختياري)</label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  placeholder="https://www.facebook.com/..."
+                  value={(settingsForm as any).facebookUrl || ''}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, facebookUrl: e.target.value } as any)}
+                  className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">رابط يوتيوب (اختياري)</label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  placeholder="https://www.youtube.com/@..."
+                  value={(settingsForm as any).youtubeUrl || ''}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, youtubeUrl: e.target.value } as any)}
+                  className="w-full bg-[#FFFDFD] border border-[#F8DDE6] rounded-xl p-2.5 text-xs font-mono"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1">هاتف خدمة العملاء</label>
                 <input
                   type="text"

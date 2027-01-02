@@ -3118,6 +3118,14 @@ app.post('/api/support/tickets', async (req, res) => {
     const ticketId = `tkt_${Date.now()}_${randomSuffix}`;
     const ticketNumber = `TKT-${yyyyMM}-${randomSuffix}`;
 
+    const isCustomOrderRequest = subject.startsWith('طلب خاص');
+    if (!verifiedUid && !isCustomOrderRequest) {
+      return res.status(401).json({
+        success: false,
+        error: 'سجّل دخولك أولًا للتواصل مع الدعم الفني، حتى ترتبط التذكرة بحسابك وتتابع المحادثة داخل المتجر.'
+      });
+    }
+
     const { supportSettings } = await loadStoreSettingsAndSupport(getServerFirestore());
     const adminRecipientEmail = supportSettings.supportEmail || 'floraf.aten1@gmail.com';
     const adminTicketUrl = buildTrustedAdminTicketUrl(req, ticketId);
@@ -3159,7 +3167,21 @@ app.post('/api/support/tickets', async (req, res) => {
       ticket.emailNotificationError = emailResult.error.slice(0, 1000);
     }
 
-    await createSupportTicketInFirestore(ticket, verifiedUid && token ? token : null);
+    let ticketStored = true;
+    try {
+      await createSupportTicketInFirestore(ticket, verifiedUid && token ? token : null);
+    } catch (storeErr: any) {
+      ticketStored = false;
+      console.error('[POST /api/support/tickets] Firestore save failed:', storeErr?.message || storeErr);
+      if (!emailResult.sent) {
+        return res.status(500).json({
+          success: false,
+          error: 'تعذر حفظ التذكرة وإرسال البريد حاليًا. يرجى المحاولة لاحقًا أو التواصل عبر واتساب المتجر.'
+        });
+      }
+      // The store was notified by email with the full details and a direct
+      // ticket link; do not tell the customer it failed when Flora got it.
+    }
 
     // Non-blocking customer ticket receipt + email center log
     try {
@@ -3176,7 +3198,9 @@ app.post('/api/support/tickets', async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      ticket
+      ticket,
+      stored: ticketStored,
+      emailSent: emailResult.sent
     });
   } catch (error: any) {
     console.error('Support ticket creation error:', error);

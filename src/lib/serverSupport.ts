@@ -396,6 +396,15 @@ export async function createSupportTicketInFirestore(
       // Fall through to the caller-token REST path below.
     }
   }
+  try {
+    const saved = await setFirestoreDocServer('supportTickets', ticket.id, ticket as any, {
+      preferServiceAccount: true,
+      useOrderWorker: true
+    });
+    if (saved) return;
+  } catch {
+    // Fall through to the caller-token REST path below.
+  }
   const url = `${firestoreRestBaseUrl()}/supportTickets?documentId=${encodeURIComponent(ticket.id)}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (idToken) {

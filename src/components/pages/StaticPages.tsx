@@ -795,3 +795,109 @@ export const CustomOrderView: React.FC = () => {
     </div>
   );
 };
+
+export const SupportView: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
+  const { language, currentUser, userProfile } = useStore();
+  const isEn = language === 'en';
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ticketNumber, setTicketNumber] = useState<string | null>(null);
+  const inputCls = 'w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!currentUser) { setError(isEn ? 'Please sign in first.' : 'سجّل دخولك أولًا.'); return; }
+    if (subject.trim().length < 2) { setError(isEn ? 'Please write a subject.' : 'يرجى كتابة عنوان الرسالة.'); return; }
+    if (message.trim().length < 5) { setError(isEn ? 'Please write your message.' : 'يرجى كتابة رسالتك.'); return; }
+    try {
+      setBusy(true);
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/support/tickets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({
+          customerName: userProfile?.displayName || currentUser.displayName || 'عميلة فلورا فاتن',
+          customerEmail: userProfile?.email || currentUser.email || '',
+          customerPhone: userProfile?.phone || '0545672435',
+          issueType: 'other',
+          subject: subject.trim(),
+          description: message.trim()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || (isEn ? 'Could not open the ticket.' : 'تعذر فتح التذكرة.'));
+      setTicketNumber(data.ticket?.ticketNumber || '');
+      setSubject('');
+      setMessage('');
+    } catch (err: any) {
+      setError(err?.message || (isEn ? 'Could not open the ticket.' : 'تعذر فتح التذكرة.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="w-full max-w-2xl mx-auto px-4 py-6 sm:py-8 animate-fadeIn space-y-6 overflow-hidden">
+      <div className="text-center space-y-2">
+        <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-[#E7A0B4] to-[#F8DDE6] border-2 border-[#C9A46A] flex items-center justify-center mx-auto shadow-md">
+          <HelpCircle className="w-8 h-8 text-[#AD647D]" />
+        </div>
+        <h1 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux">
+          {isEn ? 'Contact Technical Support' : 'تواصل مع الدعم الفني'}
+        </h1>
+        <p className="text-xs text-gray-500 leading-relaxed">
+          {isEn
+            ? 'Send your message and a ticket opens automatically with its own number; the conversation continues inside the store.'
+            : 'أرسلي رسالتك وتُفتح لك تذكرة تلقائيًا برقم خاص بها، وتستمر المحادثة داخل المتجر.'}
+        </p>
+      </div>
+
+      {!currentUser ? (
+        <div className="bg-white rounded-3xl border border-[#F8DDE6] p-8 shadow-xs text-center space-y-4">
+          <Lock className="w-10 h-10 text-[#AD647D] mx-auto" />
+          <p className="text-sm font-bold text-[#2D141E]">{isEn ? 'Please sign in first' : 'سجّل دخولك أولًا'}</p>
+          <p className="text-xs text-gray-500 leading-relaxed">
+            {isEn
+              ? 'So your ticket is linked to your account and you can follow the conversation, sign in first — your details are taken from your account, no need to type them.'
+              : 'حتى ترتبط التذكرة بحسابك وتتابعي المحادثة، سجّلي دخولك أولًا — وتُؤخذ معلوماتك من حسابك دون إدخالها.'}
+          </p>
+          <button type="button" onClick={() => onNavigate('account')} className="px-6 py-3 bg-[#AD647D] hover:bg-[#8C465F] text-white font-bold text-xs rounded-xl cursor-pointer">
+            {isEn ? 'Sign in' : 'تسجيل الدخول'}
+          </button>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} noValidate className="bg-white rounded-3xl border border-[#F8DDE6] p-6 sm:p-8 shadow-xs space-y-4 text-xs">
+          {ticketNumber !== null && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 font-bold leading-relaxed">
+              {isEn
+                ? `Your ticket is open. Ticket number: ${ticketNumber}. Follow the conversation from the support button (My Tickets).`
+                : `فُتحت تذكرتك بنجاح. رقم التذكرة: ${ticketNumber}. تابعي المحادثة من زر الدعم (تذاكري).`}
+            </div>
+          )}
+          {error && <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 font-bold">{error}</div>}
+          <div className="bg-[#FFF9FA] border border-pink-50 rounded-xl px-4 py-3 text-gray-600 leading-relaxed">
+            {isEn ? 'Your details from your account: ' : 'معلوماتك من حسابك: '}
+            <strong>{userProfile?.displayName || currentUser.displayName || ''}</strong>
+            {' · '}<span dir="ltr">{userProfile?.email || currentUser.email || ''}</span>
+            {userProfile?.phone ? <> {' · '}<span dir="ltr">{userProfile.phone}</span></> : null}
+          </div>
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Subject' : 'عنوان الرسالة'}</label>
+            <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} className={inputCls} placeholder={isEn ? 'e.g. Question about my order' : 'مثال: استفسار عن طلبي'} />
+          </div>
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Your message' : 'رسالتك'}</label>
+            <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} maxLength={4000} className={inputCls} placeholder={isEn ? 'Write your message…' : 'اكتبي رسالتك…'} />
+          </div>
+          <button type="submit" disabled={busy} className="w-full py-3 bg-[#AD647D] hover:bg-[#8C465F] text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer flex items-center justify-center gap-2">
+            <Send className="w-4 h-4" />
+            <span>{busy ? (isEn ? 'Opening ticket…' : 'جاري فتح التذكرة…') : (isEn ? 'Open support ticket' : 'فتح تذكرة دعم فني')}</span>
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};
