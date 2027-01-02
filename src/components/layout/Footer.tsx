@@ -118,7 +118,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 { label: isEn ? 'Snapchat' : 'سناب شات', href: 'https://www.snapchat.com/add/flora_faten' },
                 { label: isEn ? 'Pinterest' : 'بينتريست', href: 'https://www.pinterest.com/flora_faten/' },
                 ...((settings as any).facebookUrl ? [{ label: isEn ? 'Facebook' : 'فيسبوك', href: (settings as any).facebookUrl }] : []),
-                ...((settings as any).youtubeUrl ? [{ label: isEn ? 'YouTube' : 'يوتيوب', href: (settings as any).youtubeUrl }] : [])
+                { label: isEn ? 'YouTube' : 'يوتيوب', href: (settings as any).youtubeUrl || 'https://www.youtube.com/@flora_faten' }
               ].map((s) => (
                 <a key={s.label} href={s.href} target="_blank" rel="noopener noreferrer" className="px-3 py-1.5 rounded-full bg-white border border-[#F8DDE6] text-[11px] font-bold text-[#AD647D] hover:bg-[#FFF0F4] transition">
                   {s.label}
