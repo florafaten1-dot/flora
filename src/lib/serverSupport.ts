@@ -2,7 +2,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { Firestore, collection, doc, getDoc, getDocs } from 'firebase/firestore/lite';
 import { Resend } from 'resend';
 import { firebaseServerConfig as firebaseConfig } from './firebaseServerConfig.js';
-import { getFirestoreRestBase } from './serverFirestoreAdmin.js';
+import { getFirestoreRestBase, hasServerFirestorePrivilege, setFirestoreDocServer } from './serverFirestoreAdmin.js';
 import { DEFAULT_SUPPORT_SETTINGS, INITIAL_SETTINGS, STORE_OCCASIONS } from './initialData.js';
 import { calculateOrderDeliveryEstimate, getOrderStatusLabelAr } from './deliveryEstimate.js';
 import {
@@ -386,6 +386,16 @@ export async function createSupportTicketInFirestore(
   ticket: SupportTicket,
   idToken?: string | null
 ): Promise<void> {
+  // Live Firestore rules may reject unauthenticated ticket creation (custom
+  // orders come from guests), so save with server privilege when available.
+  if (hasServerFirestorePrivilege()) {
+    try {
+      const saved = await setFirestoreDocServer('supportTickets', ticket.id, ticket as any);
+      if (saved) return;
+    } catch {
+      // Fall through to the caller-token REST path below.
+    }
+  }
   const url = `${firestoreRestBaseUrl()}/supportTickets?documentId=${encodeURIComponent(ticket.id)}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (idToken) {
