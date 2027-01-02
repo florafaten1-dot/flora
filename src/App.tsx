@@ -32,7 +32,8 @@ import {
   FAQView,
   PrivacyPolicyView,
   TermsView,
-  DeliveryReturnPolicyView
+  DeliveryReturnPolicyView,
+  CustomOrderView
 } from './components/pages/StaticPages';
 import { UnsubscribeView } from './components/pages/UnsubscribeView';
 import { BlogListView, BlogPostView } from './components/pages/BlogView';
@@ -284,6 +285,11 @@ const MainAppContent: React.FC = () => {
       if (tabParam === 'privacy' && !pathIsAdmin && !hashIsAdmin) {
         ownerPausedAutoAdminRef.current = true;
         setCurrentTab('privacy');
+        return;
+      }
+      if ((tabParam === 'custom-order' || tabParam === 'delivery-policy' || tabParam === 'policy') && !pathIsAdmin && !hashIsAdmin) {
+        ownerPausedAutoAdminRef.current = true;
+        setCurrentTab(tabParam);
         return;
       }
       if (tabParam === 'admin' || pathIsAdmin || hashIsAdmin) {
@@ -973,6 +979,10 @@ const MainAppContent: React.FC = () => {
 
     if (currentTab === 'delivery-policy' || currentTab === 'policy') {
       return <DeliveryReturnPolicyView />;
+    }
+
+    if (currentTab === 'custom-order') {
+      return <CustomOrderView />;
     }
 
     if (currentTab === 'unsubscribe') {

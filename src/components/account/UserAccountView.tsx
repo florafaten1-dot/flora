@@ -262,7 +262,18 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
       );
       setTimeout(() => setAuthMode('login'), 5000);
     } catch (e: unknown) {
-      setAuthError(mapAuthError(e));
+      const code = String((e as any)?.code || (e as any)?.message || '').toLowerCase();
+      if (code.includes('user-not-found') || code.includes('invalid-credential') || code.includes('email_not_found')) {
+        // Never reveal whether the email is registered.
+        setAuthSuccess(
+          isEn
+            ? 'If this email is registered, a password reset link has been sent to your inbox.'
+            : 'إذا كان هذا البريد الإلكتروني مسجلًا لدينا، فقد أرسلنا إليه رابط إعادة تعيين كلمة المرور.'
+        );
+        setTimeout(() => setAuthMode('login'), 5000);
+      } else {
+        setAuthError(mapAuthError(e));
+      }
     } finally {
       setLoading(false);
     }
@@ -1018,7 +1029,7 @@ export const UserAccountView: React.FC<UserAccountViewProps> = ({ onNavigate }) 
 
                   <button
                     type="button"
-                    onClick={() => { setAuthMode('forgot'); setAuthError(null); setAuthSuccess(null); }}
+                    onClick={() => { if (loginEmail.trim()) setForgotEmail(loginEmail.trim()); setAuthMode('forgot'); setAuthError(null); setAuthSuccess(null); }}
                     className="text-[#AD647D] hover:underline cursor-pointer"
                   >
                     {isEn ? 'Forgot password?' : 'نسيت كلمة المرور؟'}

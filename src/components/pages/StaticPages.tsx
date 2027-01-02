@@ -13,7 +13,8 @@ import {
   HelpCircle,
   ChevronDown,
   Lock,
-  RotateCcw
+  RotateCcw,
+  Sparkles
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { pickLocalized } from '../../lib/i18nHelpers';
@@ -574,8 +575,8 @@ export const TermsView: React.FC = () => {
 export const DeliveryReturnPolicyView: React.FC = () => {
   const { language, settings } = useStore();
   const isEn = language === 'en';
-  const freeThreshold = settings.freeDeliveryThreshold ?? 300;
-  const minOrder = settings.minOrderAmount ?? 20;
+  const freeThreshold = settings.freeDeliveryThreshold ?? 120;
+  const minOrder = settings.minOrderAmount ?? 0;
   const deliveryFee = settings.deliveryFeeDefault ?? 20;
 
   return (
@@ -589,8 +590,8 @@ export const DeliveryReturnPolicyView: React.FC = () => {
         </h1>
         <p className="text-xs text-gray-500">
           {isEn
-            ? 'Compliant with Saudi Ministry of Commerce e-commerce regulations'
-            : 'تتوافق سياسات متجر Flora Faten مع أنظمة وزارة التجارة والتجارة الإلكترونية في المملكة العربية السعودية'}
+            ? 'Delivery, return and exchange terms at Flora Faten'
+            : 'شروط التوصيل والاسترجاع والاستبدال في متجر فلورا فاتن'}
         </p>
       </div>
 
@@ -625,21 +626,29 @@ export const DeliveryReturnPolicyView: React.FC = () => {
             {isEn ? '2. Return & Exchange Policy' : '2. سياسة الاستبدال والاسترجاع'}
           </h3>
           <p>
-            {isEn ? (
-              <>• <strong>Custom Handcrafted Bouquets:</strong> Under Saudi e-commerce law (Article 13), custom-made items crafted to customer specifications are non-returnable unless defective or incorrect upon delivery.</>
-            ) : (
-              <>• <strong>المنتجات المصنعة يدويًا حسب الطلب:</strong> وفقًا لنظام التجارة الإلكترونية السعودي ولائحته التنفيذية (المادة 13)، لا يحق للمستهلك فسخ العقد أو استرجاع المنتج إذا كان مصنّعًا بناءً على طلب المستهلك أو وفقًا لمواصفات حددها (مثل بوكيهات ورد الساتان المخصصة وتوزيعات المناسبات المحفورة أو المطبوعة بأسماء محددة)، إلا في حال وجود عيب مصنعي أو خطأ صريح في التنسيق من قبل المتجر.</>
-            )}
+            {isEn
+              ? '• Return period: returns are accepted within 3 days of receiving the order.'
+              : '• مدة الاسترجاع: يُقبل الاسترجاع خلال 3 أيام من تاريخ استلام الطلب.'}
           </p>
           <p>
             {isEn
-              ? '• Ready-Made Accessories: Non-custom vases and accessories may be exchanged or returned within 3 days of delivery if unused in original packaging.'
-              : '• الإكسسوارات الجاهزة: يمكن استبدال أو استرجاع الفازات والإكسسوارات غير المخصصة خلال 3 أيام من تاريخ الاستلام بشرط أن تكون بحالتها الأصلية غير المستخدمة مع عبوتها الكاملة.'}
+              ? '• A damaged product cannot be returned.'
+              : '• المنتج التالف لا يُسترجع.'}
           </p>
           <p>
             {isEn
-              ? '• Any transit damage or defect will be replaced promptly at zero additional cost.'
-              : '• في حال حدوث أي تلف أثناء التوصيل أو وجود عيب مصنعي، يتكفل متجر Flora Faten باستبدال الباقة فورًا وبدون أي تكلفة إضافية على العميل.'}
+              ? '• If the product differs from the order, the customer bears the delivery fees.'
+              : '• لو كان المنتج مختلفًا عن الطلب، يتحمل العميل رسوم التوصيل.'}
+          </p>
+          <p>
+            {isEn
+              ? '• The customer chooses either a refund of the amount or an exchange.'
+              : '• يختار العميل إما استلام المبلغ أو التبديل.'}
+          </p>
+          <p>
+            {isEn
+              ? '• Custom orders (made to the customer\'s own design) are not returnable.'
+              : '• الطلبات الخاصة (المصنوعة بتصميم العميل نفسه) غير قابلة للاسترجاع.'}
           </p>
         </section>
 
@@ -661,4 +670,128 @@ export const DeliveryReturnPolicyView: React.FC = () => {
 
 export const PolicyView: React.FC = () => {
   return <DeliveryReturnPolicyView />;
+};
+
+export const CustomOrderView: React.FC = () => {
+  const { language, currentUser, uploadSupportAttachment } = useStore();
+  const isEn = language === 'en';
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [description, setDescription] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const handleImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      setBusy(true);
+      setAttachmentUrl(await uploadSupportAttachment(file));
+    } catch (err: any) {
+      setError(err?.message || (isEn ? 'Image upload failed.' : 'فشل رفع الصورة.'));
+    } finally {
+      setBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (name.trim().length < 2) { setError(isEn ? 'Please enter your name.' : 'يرجى إدخال الاسم.'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError(isEn ? 'Please enter a valid email so we can reply with the price.' : 'يرجى إدخال بريد إلكتروني صحيح حتى نرد عليك بالسعر.'); return; }
+    if (description.trim().length < 5) { setError(isEn ? 'Please describe your custom order.' : 'يرجى وصف طلبك الخاص.'); return; }
+    try {
+      setBusy(true);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (currentUser) {
+        try { headers.Authorization = `Bearer ${await currentUser.getIdToken()}`; } catch {}
+      }
+      const res = await fetch('/api/support/tickets', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          customerName: name.trim(),
+          customerEmail: email.trim(),
+          customerPhone: phone.trim(),
+          issueType: 'other',
+          subject: `طلب خاص: ${description.trim().slice(0, 80)}`,
+          description: `طلب خاص من العميلة:\n${description.trim()}\n\nيرجى الرد على بريد العميلة بسعر الطلب. ملاحظة: الطلبات الخاصة غير قابلة للاسترجاع.`,
+          attachmentUrl: attachmentUrl || undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || (isEn ? 'Could not send your request.' : 'تعذر إرسال طلبك الخاص.'));
+      setDone(data.ticket?.ticketNumber || '');
+      setDescription('');
+      setAttachmentUrl('');
+    } catch (err: any) {
+      setError(err?.message || (isEn ? 'Could not send your request.' : 'تعذر إرسال طلبك الخاص.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inputCls = 'w-full bg-[#FFF9FA] border border-[#F8DDE6] rounded-xl py-2.5 px-3 text-xs focus:outline-hidden focus:border-[#AD647D]';
+
+  return (
+    <div className="w-full max-w-2xl mx-auto px-4 py-6 sm:py-8 animate-fadeIn space-y-6 overflow-hidden">
+      <div className="text-center space-y-2">
+        <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-[#E7A0B4] to-[#F8DDE6] border-2 border-[#C9A46A] flex items-center justify-center mx-auto shadow-md">
+          <Sparkles className="w-8 h-8 text-[#AD647D]" />
+        </div>
+        <h1 className="text-2xl sm:text-3xl font-black text-[#2D141E] font-serif-lux">
+          {isEn ? 'Custom Orders' : 'الطلبات الخاصة'}
+        </h1>
+        <p className="text-xs text-gray-500 leading-relaxed">
+          {isEn
+            ? 'Design your own order: describe what you imagine (colors, size, occasion) and we will reply to your email with the price. Custom orders are not returnable.'
+            : 'صممي طلبك بنفسك: صفي ما تتخيلينه (الألوان، الحجم، المناسبة) وسنرد على بريدك بسعر الطلب. الطلبات الخاصة غير قابلة للاسترجاع.'}
+        </p>
+      </div>
+
+      <form onSubmit={handleSubmit} noValidate className="bg-white rounded-3xl border border-[#F8DDE6] p-6 sm:p-8 shadow-xs space-y-4 text-xs">
+        {done !== null && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 font-bold">
+            {isEn
+              ? `Your custom order request has been sent${done ? ` (${done})` : ''}. We will reply to your email with the price.`
+              : `وصلنا طلبك الخاص${done ? ` (${done})` : ''}، وسنرد على بريدك الإلكتروني بسعر الطلب.`}
+          </div>
+        )}
+        {error && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 font-bold">{error}</div>
+        )}
+        <div>
+          <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Name' : 'الاسم'}</label>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={150} className={inputCls} placeholder={isEn ? 'Your name' : 'اسمك'} />
+        </div>
+        <div>
+          <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Mobile' : 'رقم الجوال'}</label>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" maxLength={30} className={inputCls} placeholder="05XXXXXXXX" />
+        </div>
+        <div>
+          <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Email (we reply with the price)' : 'البريد الإلكتروني (نرد عليه بالسعر)'}</label>
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} dir="ltr" maxLength={200} className={inputCls} placeholder="name@example.com" />
+        </div>
+        <div>
+          <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Describe your custom order' : 'وصف طلبك الخاص'}</label>
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className={inputCls}
+            placeholder={isEn ? 'e.g. A pink and white bouquet, 15 roses, for a graduation…' : 'مثال: باقة وردي وأبيض، 15 وردة، لمناسبة تخرج…'} />
+        </div>
+        <div>
+          <label className="block font-bold text-gray-700 mb-1">{isEn ? 'Inspiration photo (optional)' : 'صورة للتصميم الذي يعجبك (اختياري)'}</label>
+          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleImage} className="text-xs" />
+          {attachmentUrl && <img src={attachmentUrl} alt="" className="mt-2 w-24 h-24 object-cover rounded-xl border border-[#F8DDE6]" />}
+        </div>
+        <button type="submit" disabled={busy} className="w-full py-3 bg-[#AD647D] hover:bg-[#8C465F] text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer flex items-center justify-center gap-2">
+          <Send className="w-4 h-4" />
+          <span>{busy ? (isEn ? 'Sending…' : 'جاري الإرسال…') : (isEn ? 'Send custom order request' : 'إرسال الطلب الخاص')}</span>
+        </button>
+      </form>
+    </div>
+  );
 };

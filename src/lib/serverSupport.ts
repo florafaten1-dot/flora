@@ -799,7 +799,10 @@ export function buildNewTicketAdminEmail(ticket: SupportTicket, adminTicketUrl: 
   const safeAttachmentUrl =
     ticket.attachmentUrl && /^https:\/\//i.test(ticket.attachmentUrl) ? ticket.attachmentUrl : '';
 
-  const subject = `[تذكرة دعم جديدة ${ticket.ticketNumber}] ${ticket.subject}`;
+  const isCustomOrder = ticket.subject.startsWith('طلب خاص');
+  const subject = isCustomOrder
+    ? `[طلب خاص جديد ${ticket.ticketNumber}] ${ticket.subject} — ردّي على العميلة بالسعر`
+    : `[تذكرة دعم جديدة ${ticket.ticketNumber}] ${ticket.subject}`;
 
   const text = [
     `تذكرة دعم فني جديدة - Flora Faten Boutique`,

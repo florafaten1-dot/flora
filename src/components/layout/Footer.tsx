@@ -138,6 +138,11 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                 </button>
               </li>
               <li>
+                <button type="button" onClick={() => onNavigate('custom-order')} className="hover:text-[#AD647D] transition cursor-pointer font-bold text-[#AD647D]">
+                  {isEn ? 'Custom Orders' : 'الطلبات الخاصة'}
+                </button>
+              </li>
+              <li>
                 <button type="button" onClick={() => onNavigate('delivery-policy')} className="hover:text-[#AD647D] transition cursor-pointer">
                   {isEn ? 'Delivery & Return Policy' : 'سياسة التوصيل والاسترجاع'}
                 </button>

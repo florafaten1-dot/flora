@@ -804,6 +804,10 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = ({
                         <a href="/?tab=privacy" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">
                           {isEn ? 'Privacy policy' : 'سياسة الخصوصية'}
                         </a>
+                        {' · '}
+                        <a href="/?tab=delivery-policy" target="_blank" rel="noopener noreferrer" className="underline text-[#AD647D]">
+                          {isEn ? 'Returns within 3 days of receipt — return & exchange policy' : 'الاسترجاع خلال 3 أيام من الاستلام — سياسة الاسترجاع والاستبدال'}
+                        </a>
                       </p>
                       <label className="mt-2.5 flex items-center gap-2 text-[11px] text-[#5D2B3D] cursor-pointer select-none">
                         <input
