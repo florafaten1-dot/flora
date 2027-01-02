@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { 
   onAuthStateChanged, 
   signInWithPopup, 
@@ -553,7 +553,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_SETTINGS);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [firestoreSupportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [fallbackSupportTickets, setFallbackSupportTickets] = useState<SupportTicket[]>([]);
+  const supportTickets = useMemo(() => {
+    const byId = new Map<string, SupportTicket>();
+    for (const t of fallbackSupportTickets) byId.set(t.id, t);
+    for (const t of firestoreSupportTickets) byId.set(t.id, t);
+    return [...byId.values()].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [firestoreSupportTickets, fallbackSupportTickets]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [reviewAuditLogs, setReviewAuditLogs] = useState<ReviewAuditLog[]>([]);
   const inFlightReviewKeysRef = React.useRef<Set<string>>(new Set());
@@ -1736,6 +1745,37 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubs.forEach((unsub) => unsub());
     };
   }, [isStaff, isAdmin, currentUser]);
+  // Fallback tickets (private server store) merge with Firestore tickets
+  // until the updated Firestore rules are published live.
+  useEffect(() => {
+    if (!currentUser) {
+      setFallbackSupportTickets([]);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const idToken = await currentUser.getIdToken();
+        const res = await fetch('/api/support/tickets-list', {
+          headers: { Authorization: `Bearer ${idToken}` }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data?.tickets)) {
+          setFallbackSupportTickets(data.tickets as SupportTicket[]);
+        }
+      } catch {
+        // Firestore tickets remain the primary source.
+      }
+    };
+    load();
+    const timer = setInterval(load, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [currentUser, isStaff]);
+
 
   // Role-Scoped Real-Time Product Reviews & Moderation Audit Logs Listeners
   useEffect(() => {
@@ -4327,8 +4367,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         closedAt: status === 'closed' ? nowIso : null
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
-      throw error;
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const res = idToken
+        ? await fetch(`/api/support/tickets/${encodeURIComponent(ticketId)}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({ status })
+          }).catch(() => null)
+        : null;
+      if (!res?.ok) {
+        handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
+        throw error;
+      }
+      const data = await res.json().catch(() => null);
+      if (data?.ticket) {
+        setFallbackSupportTickets((prev) =>
+          prev.map((t) => (t.id === ticketId ? (data.ticket as SupportTicket) : t))
+        );
+      }
     }
   };
 
@@ -4391,11 +4447,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     const nextStatus: SupportTicketStatus = target.status === 'replied' ? 'in_progress' : 'new';
-    await updateDoc(doc(db, 'supportTickets', ticketId), {
-      messages: [...(target.messages || []), msg],
-      status: nextStatus,
-      updatedAt: nowIso
-    });
+    try {
+      await updateDoc(doc(db, 'supportTickets', ticketId), {
+        messages: [...(target.messages || []), msg],
+        status: nextStatus,
+        updatedAt: nowIso
+      });
+    } catch {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch(`/api/support/tickets/${encodeURIComponent(ticketId)}/follow-up`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ message: trimmed })
+      });
+      if (!res.ok) throw new Error('تعذر إرسال المتابعة حاليًا.');
+      const data = await res.json().catch(() => null);
+      if (data?.ticket) {
+        setFallbackSupportTickets((prev) =>
+          prev.map((t) => (t.id === ticketId ? (data.ticket as SupportTicket) : t))
+        );
+      }
+    }
   };
 
   const uploadSupportAttachment = async (file: File): Promise<string> => {

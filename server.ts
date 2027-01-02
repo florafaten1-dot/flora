@@ -64,6 +64,11 @@ import {
   verifyReviewerCompletedProductPurchase
 } from './src/lib/serverSupport.js';
 import {
+  getTicketFromFallbackStore,
+  listTicketsFromFallbackStore,
+  saveTicketToFallbackStore
+} from './src/lib/serverTicketStorage.js';
+import {
   MAX_SERVER_REVIEW_IMAGE_BYTES,
   validateReviewImageBuffer
 } from './src/lib/serverImageValidation.js';
@@ -3030,6 +3035,51 @@ app.post('/api/support/chat', async (req, res) => {
 });
 
 // 2. Create Support Ticket + Send Server-Side Admin Email Notification
+
+// Tickets live in Firestore when live rules allow it; until the updated
+// firestore.rules are published, a private Supabase bucket is the fallback
+// store so tickets still reach the admin panel and the customer.
+async function getTicketAnywhere(ticketId: string, staffToken: string): Promise<SupportTicket | null> {
+  const fromFirestore = await getSupportTicketAsStaff(ticketId, staffToken).catch(() => null);
+  if (fromFirestore) return fromFirestore;
+  return getTicketFromFallbackStore<SupportTicket>(ticketId).catch(() => null);
+}
+
+async function updateTicketAnywhere(
+  ticketId: string,
+  existing: SupportTicket,
+  updates: Partial<SupportTicket>,
+  staffToken: string
+): Promise<SupportTicket> {
+  try {
+    return await updateSupportTicketAsStaff(ticketId, updates, staffToken);
+  } catch {
+    const merged = { ...existing, ...updates } as SupportTicket;
+    await saveTicketToFallbackStore(merged);
+    return merged;
+  }
+}
+
+app.get('/api/support/tickets-list', async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول أولًا.' });
+    const staffAuth = await verifyStaffAuthorization(token);
+    const tickets = await listTicketsFromFallbackStore<SupportTicket>().catch(() => []);
+    if (staffAuth.authorized) {
+      return res.status(200).json({ success: true, tickets });
+    }
+    const decoded = await verifyFirebaseIdToken(token).catch(() => null);
+    if (!decoded) return res.status(401).json({ success: false, error: 'جلسة الدخول غير صالحة.' });
+    return res.status(200).json({
+      success: true,
+      tickets: tickets.filter((t) => t.userId && t.userId === decoded.uid)
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error?.message || 'تعذر جلب التذاكر.' });
+  }
+});
+
 app.post('/api/support/tickets', async (req, res) => {
   try {
     const rate = checkEmailRateLimit(`support-ticket:${getClientIpKey(req)}`, 15, 60_000);
@@ -3171,9 +3221,9 @@ app.post('/api/support/tickets', async (req, res) => {
     try {
       await createSupportTicketInFirestore(ticket, verifiedUid && token ? token : null);
     } catch (storeErr: any) {
-      ticketStored = false;
       console.error('[POST /api/support/tickets] Firestore save failed:', storeErr?.message || storeErr);
-      if (!emailResult.sent) {
+      ticketStored = await saveTicketToFallbackStore(ticket).catch(() => false);
+      if (!ticketStored && !emailResult.sent) {
         return res.status(500).json({
           success: false,
           error: 'تعذر حفظ التذكرة وإرسال البريد حاليًا. يرجى المحاولة لاحقًا أو التواصل عبر واتساب المتجر.'
@@ -3237,7 +3287,7 @@ app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
     const allowedNextStatuses: SupportTicketStatus[] = ['in_progress', 'replied', 'closed'];
     const nextStatus: SupportTicketStatus = allowedNextStatuses.includes(nextStatusRaw) ? nextStatusRaw : 'replied';
 
-    const existingTicket = await getSupportTicketAsStaff(ticketId, token);
+    const existingTicket = await getTicketAnywhere(ticketId, token);
     if (!existingTicket) {
       return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
     }
@@ -3274,8 +3324,9 @@ app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
     };
 
     const updatedMessages = [...(Array.isArray(existingTicket.messages) ? existingTicket.messages : []), newMessage];
-    const updatedTicket = await updateSupportTicketAsStaff(
+    const updatedTicket = await updateTicketAnywhere(
       ticketId,
+      existingTicket,
       {
         messages: updatedMessages,
         status: nextStatus,
@@ -3331,6 +3382,78 @@ app.post('/api/support/tickets/:ticketId/reply', async (req, res) => {
   }
 });
 
+
+app.post('/api/support/tickets/:ticketId/follow-up', async (req, res) => {
+  try {
+    const ticketId = req.params.ticketId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ success: false, error: 'معرّف التذكرة غير صالح.' });
+    }
+    const token = extractBearerToken(req);
+    if (!token) return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول أولًا.' });
+    const decoded = await verifyFirebaseIdToken(token).catch(() => null);
+    if (!decoded) return res.status(401).json({ success: false, error: 'جلسة الدخول غير صالحة.' });
+    const existing = await getTicketFromFallbackStore<SupportTicket>(ticketId).catch(() => null);
+    if (!existing || existing.userId !== decoded.uid) {
+      return res.status(404).json({ success: false, error: 'لم يتم العثور على التذكرة ضمن حسابك.' });
+    }
+    if (existing.status === 'closed') {
+      return res.status(400).json({ success: false, error: 'التذكرة مغلقة حاليًا.' });
+    }
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (message.length < 2 || message.length > 3000) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة رسالة واضحة.' });
+    }
+    const nowIso = new Date().toISOString();
+    const updated: SupportTicket = {
+      ...existing,
+      messages: [...(existing.messages || []), {
+        id: `msg_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
+        senderRole: 'customer',
+        senderName: existing.customerName,
+        message,
+        createdAt: nowIso
+      }],
+      status: existing.status === 'replied' ? 'in_progress' : 'new',
+      updatedAt: nowIso
+    };
+    await saveTicketToFallbackStore(updated);
+    return res.status(200).json({ success: true, ticket: updated });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error?.message || 'تعذر إرسال المتابعة.' });
+  }
+});
+
+app.post('/api/support/tickets/:ticketId/status', async (req, res) => {
+  try {
+    const ticketId = req.params.ticketId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ success: false, error: 'معرّف التذكرة غير صالح.' });
+    }
+    const token = extractBearerToken(req);
+    if (!token) return res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول بحساب إداري.' });
+    const staffAuth = await verifyStaffAuthorization(token);
+    if (!staffAuth.authorized) return res.status(403).json({ success: false, error: 'غير مصرح.' });
+    const status = req.body?.status;
+    if (!['new', 'in_progress', 'replied', 'closed'].includes(status)) {
+      return res.status(400).json({ success: false, error: 'حالة غير صالحة.' });
+    }
+    const existing = await getTicketFromFallbackStore<SupportTicket>(ticketId).catch(() => null);
+    if (!existing) return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
+    const nowIso = new Date().toISOString();
+    const updated: SupportTicket = {
+      ...existing,
+      status,
+      updatedAt: nowIso,
+      closedAt: status === 'closed' ? nowIso : undefined
+    };
+    await saveTicketToFallbackStore(updated);
+    return res.status(200).json({ success: true, ticket: updated });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error?.message || 'تعذر تحديث الحالة.' });
+  }
+});
+
 // 4. Resend Admin Email Notification for a Support Ticket (Staff Only)
 app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
   try {
@@ -3348,7 +3471,7 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
       return res.status(403).json({ success: false, error: 'هذا الحساب لا يملك صلاحيات إعادة إرسال الإشعارات.' });
     }
 
-    const existingTicket = await getSupportTicketAsStaff(ticketId, token);
+    const existingTicket = await getTicketAnywhere(ticketId, token);
     if (!existingTicket) {
       return res.status(404).json({ success: false, error: 'التذكرة غير موجودة.' });
     }
@@ -3367,8 +3490,9 @@ app.post('/api/support/tickets/:ticketId/resend-email', async (req, res) => {
     });
 
     const nowIso = new Date().toISOString();
-    const updatedTicket = await updateSupportTicketAsStaff(
+    const updatedTicket = await updateTicketAnywhere(
       ticketId,
+      existingTicket,
       {
         emailNotificationStatus: emailResult.sent ? 'sent' : 'failed',
         emailNotificationError: emailResult.sent ? null : (emailResult.error || 'فشل الإرسال').slice(0, 1000),
